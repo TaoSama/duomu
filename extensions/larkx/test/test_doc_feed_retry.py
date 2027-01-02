@@ -170,7 +170,8 @@ class DocumentFeedRetryTest(unittest.TestCase):
 
     def test_failed_later_page_resumes_from_its_cursor(self):
         key, saved = ACCOUNT + ":inbox", {"cursor": "7000000000000000020", "remaining": 3}
-        for failure, pulls in ((requests.Timeout(), 2), (429, 1)):
+        for failure, pulls in ((requests.Timeout(), 2), (429, 1), (http_error(408), 2),
+                               (http_error(502), 2), (http_error(503), 2), (408, 2), (502, 2), (503, 2)):
             with self.subTest(failure=repr(failure)):
                 self.inbox.checkpoints[key] = dict(saved)
                 self.failure = failure
@@ -178,6 +179,134 @@ class DocumentFeedRetryTest(unittest.TestCase):
                 self.connect()
                 self.assertEqual(self.inbox.checkpoints[key], saved)
                 self.assertEqual(len(self.pulls), pulls, "the failed page must not restart from the top")
+
+    def test_last_page_temporary_failure_backs_off_and_resumes_from_saved_cursor(self):
+        key, old_cursor = ACCOUNT + ":inbox", "7000000000000000020"
+        old_mid, head_mid = "7000000000000000011", "7000000000000000015"
+        base_api = self.backend.api
+
+        def page_api(method, params):
+            if method == "feed.PullFeedCardsRequest" and params.get("type") == 1:
+                self.backend.calls.append((method, dict(params)))
+                cursor = params.get("cursor") or ""
+                if cursor == old_cursor:
+                    feed = {"id": "1002", "token": "example_doc", "type": 8, "title": "示例文档",
+                            "unreadMessageIds": [old_mid], "lastMessageId": old_mid}
+                    msg = {"type": 2, "id": old_mid, "docFeedId": "1002", "content": "旧页评论",
+                           "fromId": "1009", "isAtMe": True}
+                    return {"docFeeds": {"1002": feed}, "docMessages": {old_mid: msg},
+                            "nextCursor": 0, "userId": "1001"}
+                feed = {"id": "1002", "token": "example_doc", "type": 8, "title": "示例文档",
+                        "unreadMessageIds": [head_mid], "lastMessageId": head_mid}
+                msg = {"type": 2, "id": head_mid, "docFeedId": "1002", "content": "首页评论",
+                       "fromId": "1009", "isAtMe": True}
+                return {"docFeeds": {"1002": feed}, "docMessages": {head_mid: msg},
+                        "nextCursor": 7000000000000000021, "userId": "1001"}
+            return base_api(method, params)
+
+        post = self.gateway
+
+        for failure in (http_error(408), http_error(502), http_error(503), 408, 502, 503):
+            with self.subTest(failure=repr(failure)):
+                saved = {"cursor": old_cursor, "remaining": 1}
+                self.inbox.clear_web_session()
+                self.inbox.checkpoints = {key: dict(saved), ACCOUNT + ":done": {"cursor": "", "remaining": 0, "complete": True}}
+                self.delivered.clear()
+                self.pulls.clear()
+                seen_cursors = []
+                fail_once = [failure]
+
+                def paged_gateway(packet):
+                    if packet.cmd == 1000:
+                        req = U.L.feed.PullFeedCardsRequest.FromString(packet.payload)
+                        if req.type == 1:
+                            cursor = str(req.cursor or "")
+                            seen_cursors.append(cursor)
+                            if cursor == old_cursor and fail_once[0] is not None:
+                                err = fail_once[0]
+                                fail_once[0] = None
+                                self.pulls.append(self.now)
+                                if isinstance(err, Exception):
+                                    raise err
+                                return U.P.Packet(status=err).SerializeToString()
+                    return post(packet)
+
+                self.backend.client._gateway_post = paged_gateway
+                with patch.object(self.backend, "api", side_effect=page_api):
+                    self.connect()
+                    self.assertEqual(seen_cursors, [old_cursor],
+                                     "temporary failure must not restart from the first page")
+                    self.assertEqual(self.inbox.checkpoints[key], saved)
+                    self.assertTrue(self.inbox.needs_reconcile)
+                    self.assertNotIn("doc:" + head_mid, {e["id"] for e in self.delivered})
+                    self.poll(30)
+                self.assertEqual(seen_cursors, [old_cursor, old_cursor])
+                self.assertIn("doc:" + old_mid, {e["id"] for e in self.delivered})
+                self.assertNotIn("doc:" + head_mid, {e["id"] for e in self.delivered})
+                self.assertTrue(self.inbox.checkpoints[key]["complete"])
+                self.assertEqual(self.inbox.checkpoints[key]["cursor"], "")
+                self.assertEqual(self.poll(3600, 30), [], "nothing is left to retry")
+        self.backend.client._gateway_post = post
+
+    def test_later_page_denied_does_not_restart_and_expired_cursor_still_restarts(self):
+        key, old_cursor = ACCOUNT + ":inbox", "7000000000000000020"
+        post = self.gateway
+
+        for failure in (401, 403, http_error(401), http_error(403)):
+            with self.subTest(denied=repr(failure)):
+                saved = {"cursor": old_cursor, "remaining": 1}
+                self.inbox.clear_web_session()
+                self.inbox.checkpoints = {key: dict(saved)}
+                seen_cursors = []
+
+                def denied_gateway(packet):
+                    if packet.cmd == 1000:
+                        req = U.L.feed.PullFeedCardsRequest.FromString(packet.payload)
+                        if req.type == 1:
+                            cursor = str(req.cursor or "")
+                            seen_cursors.append(cursor)
+                            if cursor == old_cursor:
+                                self.pulls.append(self.now)
+                                if isinstance(failure, Exception):
+                                    raise failure
+                                return U.P.Packet(status=failure).SerializeToString()
+                    return post(packet)
+
+                self.backend.client._gateway_post = denied_gateway
+                self.connect()
+                self.assertEqual(seen_cursors, [old_cursor])
+                self.assertEqual(self.inbox.checkpoints[key], saved)
+                self.assertFalse(self.inbox.needs_reconcile)
+                self.assertEqual(self.poll(3600, 30), [])
+
+        for failure in (400, http_error(400), 422, http_error(422)):
+            with self.subTest(expired=repr(failure)):
+                saved = {"cursor": old_cursor, "remaining": 2}
+                self.inbox.clear_web_session()
+                self.inbox.checkpoints = {key: dict(saved)}
+                self.delivered.clear()
+                seen_cursors = []
+
+                def expired_gateway(packet):
+                    if packet.cmd == 1000:
+                        req = U.L.feed.PullFeedCardsRequest.FromString(packet.payload)
+                        if req.type == 1:
+                            cursor = str(req.cursor or "")
+                            seen_cursors.append(cursor)
+                            if cursor == old_cursor:
+                                self.pulls.append(self.now)
+                                if isinstance(failure, Exception):
+                                    raise failure
+                                return U.P.Packet(status=failure).SerializeToString()
+                    return post(packet)
+
+                self.backend.client._gateway_post = expired_gateway
+                self.connect()
+                self.assertEqual(seen_cursors[:2], [old_cursor, ""],
+                                 "genuinely rejected cursor must restart from the first page")
+                self.assertEqual({e["id"] for e in self.delivered}, NOTICES)
+                self.assertTrue(self.inbox.checkpoints[key]["complete"])
+        self.backend.client._gateway_post = post
 
     def test_denied_sign_in_is_not_retried(self):
         for failure in (401, 403, http_error(401), http_error(403)):
