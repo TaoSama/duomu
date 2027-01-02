@@ -87,17 +87,25 @@ test("colleague search summary card and editor sheets work across phone, foldabl
 
         // Regression #3: switching language to English while sheet is open preserves draft at all three widths (1440/710/390).
         await page.evaluate(() => { globalThis.DuomuI18n?.setLang("en"); });
-        await page.waitForFunction(() => /Withheld content/.test(document.querySelector("#kb-grp-sheet h3")?.textContent || ""), null, { timeout: 5000 });
+        await page.waitForFunction(() =>
+          /Colleague search/.test(document.querySelector("#kb-group-card")?.textContent || "") &&
+          /Withheld content/.test(document.querySelector("#kb-grp-sheet h3")?.textContent || ""),
+          null, { timeout: 5000 });
         assert.equal(await dlg.isVisible(), true, `${vp.name}: sheet stays open after switching to EN`);
         assert.match(await dlg.locator("#kb-grp-block-list").textContent(), /示例屏蔽词-新/, `${vp.name}: added item survives EN switch`);
         assert.equal(await dlg.locator("#kb-grp-block-paste").inputValue(), "保留中的草稿行", `${vp.name}: paste draft survives EN switch`);
-        assert.equal(await dlg.locator("#kb-grp-recheck-note").textContent(), "Turns off search · Paid recheck · Restart manually", `${vp.name}: compact EN cost line`);
+        const recheckNote = dlg.locator("#kb-grp-recheck-note");
+        await recheckNote.waitFor({ state: "visible" });
+        assert.equal(await recheckNote.textContent(), "Turns off search · Paid recheck · Restart manually", `${vp.name}: compact EN cost line`);
         if (vp.name === "phone-390") {
-          const noteBox = await dlg.locator("#kb-grp-recheck-note").boundingBox();
+          const noteBox = await recheckNote.boundingBox();
           assert.ok(noteBox && noteBox.height <= 22, `phone-390 EN cost line must stay single-line, got height ${noteBox?.height}`);
         }
         await page.evaluate(() => { globalThis.DuomuI18n?.setLang("zh"); });
-        await page.waitForFunction(() => /不给的内容/.test(document.querySelector("#kb-grp-sheet h3")?.textContent || ""), null, { timeout: 5000 });
+        await page.waitForFunction(() =>
+          /同事搜知识库/.test(document.querySelector("#kb-group-card")?.textContent || "") &&
+          /不给的内容/.test(document.querySelector("#kb-grp-sheet h3")?.textContent || ""),
+          null, { timeout: 5000 });
         assert.equal(await dlg.locator("#kb-grp-block-paste").inputValue(), "保留中的草稿行", `${vp.name}: paste draft survives ZH switch`);
 
         // Regression #4: on a phone, opening the virtual keyboard (kb-open + --vh: 440px) lifts the sheet above the keyboard.

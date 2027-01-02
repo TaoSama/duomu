@@ -419,7 +419,7 @@ func TestKBGroupSearchOpensNothingElse(t *testing.T) {
 	r.project("clean", "压测", [2]string{kbGroupChatID("open"), "压测甲通过"})
 	r.mark("")
 	for _, path := range []string{
-		"/api/super/kb/group", "/api/super/kb/settings", "/api/super/kb/search?q=压测", "/api/super/kb/list", "/api/super/kb/show/clean",
+		"/api/super/kb/group", "/api/super/kb/group/inspect", "/api/super/kb/settings", "/api/super/kb/search?q=压测", "/api/super/kb/list", "/api/super/kb/show/clean",
 		"/api/kb/entries", "/api/kb/entries/clean", "/api/kb/search?q=压测", "/api/super/activity-logs", "/api/kb/group/search?q=压测",
 	} {
 		if code, body := r.get(path, r.token); code < 400 || strings.Contains(body, "甲通过") {

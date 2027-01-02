@@ -26,7 +26,7 @@ var kbMatrixReads = []string{
 	"/api/kb/search", "/api/kb/map", "/api/kb/tree", "/api/kb/trash",
 	"/api/super/kb/search", "/api/super/kb/list", "/api/super/kb/show/{id}",
 	"/api/super/kb/history/status", "/api/super/kb/settings", "/api/super/kb/rules",
-	"/api/super/kb/group", "/api/super/kb/group/search", "/api/super/kb/group/read",
+	"/api/super/kb/group", "/api/super/kb/group/inspect", "/api/super/kb/group/search", "/api/super/kb/group/read",
 }
 
 // kbRoutePatterns finds every route registration in the parsed files, through
@@ -369,7 +369,7 @@ func TestKBVisibilityHTTPMatrix(t *testing.T) {
 					ids = []string{"open", m.raw, m.promoted, m.oldPromotion(), "edition", "profile", "proj"}
 				}
 				panes := []string{""}
-				if strings.HasPrefix(route, "/api/super/kb/") && !strings.HasSuffix(route, "/settings") && !strings.HasSuffix(route, "/rules") && !strings.HasSuffix(route, "/group") {
+				if strings.HasPrefix(route, "/api/super/kb/") && !strings.HasSuffix(route, "/settings") && !strings.HasSuffix(route, "/rules") && !strings.HasSuffix(route, "/group") && !strings.HasSuffix(route, "/group/inspect") {
 					panes = []string{"inside", "outside"}
 				}
 				for _, pane := range panes {
@@ -470,5 +470,124 @@ func (m kbMatrix) checkRead(state, route, id, pane string) {
 	}
 	if want != "" && !strings.Contains(result, want) {
 		m.Errorf("restore failed %s: %s", path, result)
+	}
+}
+
+// TestKBGroupInspectAccessAndVisibility exercises GET /api/super/kb/group/inspect
+// with a real withheld list across all five visibility states and every caller
+// tier: outsiders, paired machines, group callers, external conversations, and
+// worker/router tokens must all be refused; only the owner may read it, and even
+// the owner response must obey trashed/sensitive/expired visibility boundaries.
+func TestKBGroupInspectAccessAndVisibility(t *testing.T) {
+	for _, state := range []string{"partial", "all", "sensitive", "expired", "restored"} {
+		t.Run(state, func(t *testing.T) {
+			m := newKBMatrix(t, state == "all")
+			switch state {
+			case "sensitive", "expired":
+				field := "sensitive"
+				if state == "expired" {
+					field = "expire_at"
+				}
+				m.exec("UPDATE kb_objects SET "+field+"=1 WHERE object_id IN (?,'edition')", m.raw)
+				m.check(m.kb.store.writeText(kbNotePath("edition"), matrixWhy))
+			default:
+				m.trash(false)
+				if state == "restored" {
+					m.trash(true)
+				}
+			}
+			// Seed a non-empty withheld list so inspect runs kbGroupUnits + verdicts.
+			m.exec(`INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)`, kbGroupSettingsKey, `{"version":1,"block":[{"text":"示例屏蔽词","mention":true}]}`)
+
+			const (
+				browserToken = "browser-owner-tok"
+				machineToken = "machine-node-tok"
+				wrongToken   = "outsider-wrong-tok"
+			)
+			m.s.auths = &Auth{
+				master: m.s.token,
+				devices: map[string]*Device{
+					hashToken(browserToken): {ID: "browser-1", Kind: "browser", Name: "owner-browser"},
+					hashToken(machineToken): {ID: "node-1", Kind: "machine", Name: "node-1"},
+				},
+			}
+			m.mu.Lock()
+			wExt := m.st.Workers["external"]
+			wLocal := m.st.Workers["local"]
+			wGroup := &Worker{Name: "group-caller", PaneID: "group-pane", Thread: "ext:larkx:oc_group_1"}
+			m.st.Workers["group-caller"] = wGroup
+			m.mu.Unlock()
+			extToken := issueWorkerTokenForTest(t, m.Super, wExt)
+			localToken := issueWorkerTokenForTest(t, m.Super, wLocal)
+			groupToken := issueWorkerTokenForTest(t, m.Super, wGroup)
+			routerToken := issueRouterTokenForTest(t, m.Super)
+
+			call := func(token, pane string) (int, string) {
+				t.Helper()
+				req, err := http.NewRequest(http.MethodGet, m.hub.URL+"/api/super/kb/group/inspect", nil)
+				m.check(err)
+				if token != "" {
+					req.Header.Set("Authorization", "Bearer "+token)
+				}
+				if pane != "" {
+					req.Header.Set(watchPaneHeader, pane)
+				}
+				resp, err := m.hub.Client().Do(req)
+				m.check(err)
+				body, err := io.ReadAll(resp.Body)
+				m.check(resp.Body.Close())
+				m.check(err)
+				return resp.StatusCode, string(body)
+			}
+
+			for _, tc := range []struct {
+				name  string
+				token string
+				pane  string
+				want  int
+			}{
+				{"outsider no token", "", "", http.StatusUnauthorized},
+				{"outsider wrong token", wrongToken, "", http.StatusUnauthorized},
+				{"group caller", groupToken, "group-pane", http.StatusForbidden},
+				{"external conversation worker", extToken, "outside", http.StatusForbidden},
+				{"local worker", localToken, "inside", http.StatusForbidden},
+				{"router caller", routerToken, "router-pane", http.StatusForbidden},
+				{"machine token plain", machineToken, "", http.StatusForbidden},
+				{"machine token outside pane", machineToken, "outside", http.StatusForbidden},
+				{"master token outside pane", m.s.token, "outside", http.StatusForbidden},
+				{"master token inside pane", m.s.token, "inside", http.StatusForbidden},
+			} {
+				code, body := call(tc.token, tc.pane)
+				if code != tc.want {
+					t.Errorf("%s: got %d, want %d: %s", tc.name, code, tc.want, body)
+				}
+				m.noHiddenText(tc.name, body)
+				if strings.Contains(body, `"items"`) {
+					t.Errorf("%s: refused caller received inspect items: %s", tc.name, body)
+				}
+			}
+
+			// Owner (both master token and paired browser device) may read inspect.
+			for _, owner := range []struct {
+				name  string
+				token string
+			}{
+				{"owner master", m.s.token},
+				{"owner browser", browserToken},
+			} {
+				code, body := call(owner.token, "")
+				if code != http.StatusOK {
+					t.Fatalf("%s: got %d %s", owner.name, code, body)
+				}
+				var rep kbGroupInspectReply
+				m.check(json.Unmarshal([]byte(body), &rep))
+				if len(rep.Items) == 0 {
+					t.Errorf("%s: expected visible inspect items in state %s, got %s", owner.name, state, body)
+				}
+				if state != "restored" {
+					m.noHiddenText(owner.name, body)
+				}
+			}
+		})
 	}
 }
