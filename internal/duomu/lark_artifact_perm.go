@@ -276,7 +276,7 @@ func classifyLarkApplyPermFailure(out larkCLIEnvelope) error {
 	}
 	code, detail := "", ""
 	if out.Error != nil {
-		code = strings.Trim(strings.TrimSpace(string(out.Error.Code)), `"`)
+		code = out.Error.code()
 		detail = strings.ToLower(strings.Join([]string{out.Error.Type, out.Error.Subtype, out.Error.Message}, " "))
 	}
 	switch {

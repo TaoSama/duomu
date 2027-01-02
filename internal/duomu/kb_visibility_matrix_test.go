@@ -26,7 +26,7 @@ var kbMatrixReads = []string{
 	"/api/kb/search", "/api/kb/map", "/api/kb/tree", "/api/kb/trash",
 	"/api/super/kb/search", "/api/super/kb/list", "/api/super/kb/show/{id}",
 	"/api/super/kb/history/status", "/api/super/kb/settings", "/api/super/kb/rules",
-	"/api/super/kb/group", "/api/super/kb/group/search",
+	"/api/super/kb/group", "/api/super/kb/group/search", "/api/super/kb/group/read",
 }
 
 // kbRoutePatterns finds every route registration in the parsed files, through
@@ -440,7 +440,7 @@ func (m kbMatrix) checkRead(state, route, id, pane string) {
 		}
 		return
 	}
-	if route == kbGroupSearchPath { // nobody's question is being answered here
+	if route == kbGroupSearchPath || route == kbGroupReadPath { // nobody's question is being answered here
 		m.noHiddenText(path+" "+pane, result)
 		if strings.Contains(result, `"title"`) {
 			m.Errorf("%s %s: %s", path, pane, result)

@@ -85,6 +85,10 @@ type Worker struct {
 	// each turn's last message goes back there instead of to the Router.
 	Conv              string    `json:"conv,omitempty"`
 	BotAgentLaunch    string    `json:"bot_agent_launch,omitempty"`
+	// SharedWith is the Feishu user whose question brought knowledge-base
+	// material into this session. Nobody else's question goes to it.
+	SharedWith        string    `json:"shared_with,omitempty"`
+	SharedPolicy      string    `json:"shared_policy,omitempty"` // digest of the settings and departments at the first lookup
 	BotAgentRetiring  bool      `json:"bot_agent_retiring,omitempty"`
 	ConvTrigger       string    `json:"conv_trigger,omitempty"`
 	ConvAttempt       uint64    `json:"conv_attempt,omitempty"`

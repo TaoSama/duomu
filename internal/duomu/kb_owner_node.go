@@ -119,7 +119,13 @@ func (o *kbOwnerRuntime) serveNode(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &in) {
 			return
 		}
-		out, err = o.groupSearch(ctx, epoch, in)
+		out, err = kbOwnerForGroup(ctx, o, epoch, in, (*kbEngine).kbGroupSearch)
+	case "group-parts":
+		var in kbGroupPartsQuery
+		if !decode(w, r, &in) {
+			return
+		}
+		out, err = kbOwnerForGroup(ctx, o, epoch, in, (*kbEngine).kbGroupParts)
 	case "reingest-failed":
 		var in kbReingestFailedRequest
 		if !decode(w, r, &in) {

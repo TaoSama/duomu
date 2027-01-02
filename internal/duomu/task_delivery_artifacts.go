@@ -117,6 +117,11 @@ func (a *deliveryArtifacts) privatePath(path string) bool {
 	if slices.ContainsFunc(a.secret, func(root string) bool { return pathWithin(root, path) }) {
 		return true
 	}
+	return credentialPath(path)
+}
+
+// credentialPath tells from the names alone.
+func credentialPath(path string) bool {
 	for part := range strings.SplitSeq(path, string(filepath.Separator)) {
 		switch part {
 		case ".git", ".ssh", ".aws", ".kube", ".gnupg", ".credentials", ".secrets", ".docker",

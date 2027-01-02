@@ -374,6 +374,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	w.BotAgentLaunch = spec.BotAgentLaunch
 	w.LarkRequestTrigger = spec.LarkRequestTrigger
 	w.Conv, w.OwnerSession = spec.Conv, spec.OwnerSession
+	if resume != "" {
+		w.SharedWith, w.SharedPolicy = sp.sessionSharingLocked(resume)
+	}
 	w.FollowedFallback = spec.FollowedFallback
 	w.FallbackGen = spec.FallbackGen
 	w.SummaryTitle = spec.SummaryTitle

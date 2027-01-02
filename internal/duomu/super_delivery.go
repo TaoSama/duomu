@@ -385,6 +385,13 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 	if w != nil && w.OwnerSession && isLarkSource(policy.effectiveExtSource()) && lark.mode != larkOwner {
 		return larkDelivery{}, false, 0, false // servesOwner
 	}
+	if w != nil && w.SharedWith != "" && isLarkSource(policy.effectiveExtSource()) {
+		if sp.sharedSessionMismatch(w, policy) || slices.ContainsFunc(list[1:], func(t *Trigger) bool {
+			return t.LarkRequest == nil || t.LarkRequest.Sender != w.SharedWith
+		}) {
+			return larkDelivery{}, false, 0, false // routing finds it another session
+		}
+	}
 	if policy.Source == larkSource && target != routerName {
 		if w != nil && w.Restricted {
 			return larkDelivery{}, false, 0, false
@@ -399,6 +406,15 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 	if t := policy; t.Source == larkSource || t.WatchOriginSource == larkSource {
 		if sp.s != nil && sp.s.ext != nil {
 			lark.instructions = sp.s.ext.larkInstructions()
+			if t.Source == larkSource && t.LarkRequest.fromColleague() {
+				raw, err := kbKVString(sp.db, kbGroupSettingsKey)
+				if err == nil {
+					// Whether the list is in order is checked when a command runs.
+					var cfg kbGroupSettings
+					cfg, err = parseKBGroupSettings(raw)
+					lark.knowledge = err == nil && cfg.Enabled
+				}
+			}
 		}
 	}
 	if t := policy; t.Source == larkBotSource || t.WatchOriginSource == larkBotSource {
