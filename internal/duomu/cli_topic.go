@@ -128,6 +128,11 @@ func runTopicCLI(args []string, call cliAPICaller, out, errOut io.Writer) error 
 	if result.DryRun {
 		action = "Would update"
 	}
+	if result.Tasks > 0 {
+		_, err = fmt.Fprintf(out, "%s %d entries, %d workers, %d timers, %d tasks to %q\n",
+			action, result.Entries, result.Workers, result.Timers, result.Tasks, result.To)
+		return err
+	}
 	_, err = fmt.Fprintf(out, "%s %d entries, %d workers, %d timers to %q\n",
 		action, result.Entries, result.Workers, result.Timers, result.To)
 	return err

@@ -400,8 +400,12 @@ func TestReboundTaskFollowsExplicitTopicChange(t *testing.T) {
 	}
 
 	// Dry-run and failed organize transactions leave stored task topics untouched.
-	if _, err := sp.organizeTopics(context.Background(), topicOrganizeRequest{From: "Release", To: "DryTarget", DryRun: true}); err != nil {
+	preview, err := sp.organizeTopics(context.Background(), topicOrganizeRequest{From: "Release", To: "DryTarget", DryRun: true})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if preview.Tasks != 1 {
+		t.Fatalf("dry-run preview tasks = %d, want 1", preview.Tasks)
 	}
 	if sp.st.TaskFollowups[reboundPath].Topic != "Release" ||
 		reorgScalar[string](t, sp.db, `SELECT COALESCE(data->>'topic','') FROM task_followups WHERE path=?`, reboundPath) != "Release" {
@@ -418,4 +422,163 @@ func TestReboundTaskFollowsExplicitTopicChange(t *testing.T) {
 		reorgScalar[string](t, sp.db, `SELECT COALESCE(data->>'topic','') FROM task_followups WHERE path=?`, reboundPath) != "Release" {
 		t.Fatalf("failed organize mutated task topic: %+v", sp.st.TaskFollowups[reboundPath])
 	}
+}
+
+// Re-binding a card-origin task to a worker in another topic must still let an
+// explicit `topic set --entry` on the original card move the task with it.
+func TestReboundCardTaskFollowsExplicitCardTopicSet(t *testing.T) {
+	sp := manualCloseTestSuper(t)
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	card, _, err := sp.reply(mainThread, "Confirm rollout", "", []string{"Go", "Wait"}, false, nil, nil, "", "", "Wrong")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.reply(mainThread, "Audit check", "", nil, false, nil, nil, "", "", "Audit"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.reply(mainThread, "Target topic", "", nil, false, nil, nil, "", "", "Correct"); err != nil {
+		t.Fatal(err)
+	}
+
+	const taskPath = "tasks/card-rebind-set.md"
+	changeTask(t, sp, base, TaskUpdate{Action: "start", Path: taskPath})
+	changeTask(t, sp, base.Add(time.Minute), TaskUpdate{Action: "wait", Path: taskPath, Decision: card.ID})
+
+	w2 := &Worker{Name: "auditor", Topic: "Audit", Status: "working", CreatedAt: base.Add(2 * time.Minute)}
+	sp.st.Workers[w2.Name] = w2
+	changeTask(t, sp, base.Add(3*time.Minute), TaskUpdate{Action: "review", Path: taskPath, Worker: w2.Name, Detail: "rebound"})
+	w2Ended := base.Add(4 * time.Minute)
+	w2.Status = "gone"
+	w2.markEnded(w2Ended)
+	sp.flush()
+
+	res, err := sp.organizeTopics(context.Background(), topicOrganizeRequest{To: "Correct", Entries: []string{card.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Tasks != 1 {
+		t.Fatalf("organize tasks = %d, want 1", res.Tasks)
+	}
+	if v := topicViewByName(sp, "Wrong"); v.Name != "" {
+		t.Fatalf("old topic Wrong still present: %+v", v)
+	}
+	if got := sp.st.TaskFollowups[taskPath].Topic; got != "Correct" {
+		t.Fatalf("in-memory task topic = %q, want Correct", got)
+	}
+	if got := reorgScalar[string](t, sp.db, `SELECT COALESCE(data->>'topic','') FROM task_followups WHERE path=?`, taskPath); got != "Correct" {
+		t.Fatalf("persisted task topic = %q, want Correct", got)
+	}
+	changeTask(t, sp, base.Add(5*time.Minute), TaskUpdate{Action: "resolve", Path: taskPath, Detail: "go"})
+	if err := sp.Dismiss(card.ID); err != nil {
+		t.Fatal(err)
+	}
+	wantTopic(t, sp, "Correct", topicDoing, time.Time{})
+	wantTopic(t, sp, "Audit", topicDone, w2Ended)
+
+	closedAt := base.Add(10 * time.Minute)
+	changeTask(t, sp, closedAt, TaskUpdate{Action: "close", Path: taskPath, Outcome: taskOutcomeDone, Detail: "done"})
+	wantTopic(t, sp, "Correct", topicDone, closedAt)
+	wantTopic(t, sp, "Audit", topicDone, w2Ended)
+}
+
+// Explicitly assigning a topic to an untagged worker via `topic set` must
+// store that topic on its bound task so later same-name replacement and worker
+// re-binding keep the task under the assigned topic.
+func TestUntaggedWorkerTopicSetPersistsTaskTopicAcrossReplacementAndRebind(t *testing.T) {
+	sp := manualCloseTestSuper(t)
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if _, _, err := sp.reply(mainThread, "Build work", "", nil, false, nil, nil, "", "", "Build"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sp.reply(mainThread, "Other work", "", nil, false, nil, nil, "", "", "Other"); err != nil {
+		t.Fatal(err)
+	}
+
+	w1 := &Worker{Name: "worker-a", Topic: "", Status: "working", CreatedAt: base}
+	sp.st.Workers[w1.Name] = w1
+
+	const taskPath = "tasks/untagged-worker.md"
+	changeTask(t, sp, base, TaskUpdate{Action: "start", Path: taskPath, Worker: w1.Name})
+	w1Ended := base.Add(2 * time.Minute)
+	w1.Status = "gone"
+	w1.markEnded(w1Ended)
+	sp.flush()
+
+	preview, err := sp.organizeTopics(context.Background(), topicOrganizeRequest{To: "Build", Workers: []string{w1.Name}, DryRun: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Tasks != 1 {
+		t.Fatalf("dry-run preview tasks = %d, want 1", preview.Tasks)
+	}
+	res, err := sp.organizeTopics(context.Background(), topicOrganizeRequest{To: "Build", Workers: []string{w1.Name}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Tasks != 1 {
+		t.Fatalf("organize tasks = %d, want 1", res.Tasks)
+	}
+	if got := sp.st.TaskFollowups[taskPath].Topic; got != "Build" {
+		t.Fatalf("in-memory task topic after topic set = %q, want Build", got)
+	}
+	if got := reorgScalar[string](t, sp.db, `SELECT COALESCE(data->>'topic','') FROM task_followups WHERE path=?`, taskPath); got != "Build" {
+		t.Fatalf("persisted task topic after topic set = %q, want Build", got)
+	}
+
+	// Replace worker-a with a fresh same-name worker in Other, then re-bind to worker-b in Other.
+	fresh := &Worker{Name: w1.Name, Topic: "Other", Status: "gone", CreatedAt: base.Add(5 * time.Minute)}
+	fresh.setSession("fresh-session")
+	fresh.markEnded(base.Add(6 * time.Minute))
+	sp.st.Workers[fresh.Name] = fresh
+	wantTopic(t, sp, "Build", topicDoing, time.Time{})
+	wantTopic(t, sp, "Other", topicDone, fresh.EndedAt)
+
+	w2 := &Worker{Name: "worker-b", Topic: "Other", Status: "working", CreatedAt: base.Add(7 * time.Minute)}
+	sp.st.Workers[w2.Name] = w2
+	changeTask(t, sp, base.Add(8*time.Minute), TaskUpdate{Action: "review", Path: taskPath, Worker: w2.Name, Detail: "rebound"})
+	w2Ended := base.Add(9 * time.Minute)
+	w2.Status = "gone"
+	w2.markEnded(w2Ended)
+
+	wantTopic(t, sp, "Build", topicDoing, time.Time{})
+	wantTopic(t, sp, "Other", topicDone, w2Ended)
+	if got := reorgScalar[string](t, sp.db, `SELECT COALESCE(data->>'topic','') FROM task_followups WHERE path=?`, taskPath); got != "Build" {
+		t.Fatalf("persisted task topic after rebind = %q, want Build", got)
+	}
+
+	closedAt := base.Add(12 * time.Minute)
+	changeTask(t, sp, closedAt, TaskUpdate{Action: "close", Path: taskPath, Outcome: taskOutcomeDone, Detail: "done"})
+	wantTopic(t, sp, "Build", topicDone, closedAt)
+	wantTopic(t, sp, "Other", topicDone, w2Ended)
+}
+
+// If an older hub rewrites a task_followups row without the topic field,
+// reloading produces no error and falls back cleanly to the previous worker/card rule.
+func TestTaskTopicDroppedByOldHubFallsBackCleanly(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+	if _, _, err := sp.reply(mainThread, "Build work", "", nil, false, nil, nil, "", "", "Build"); err != nil {
+		t.Fatal(err)
+	}
+	w1 := &Worker{Name: "builder", Topic: "Build", Status: "working", CreatedAt: base}
+	sp.st.Workers[w1.Name] = w1
+
+	const taskPath = "tasks/rollback.md"
+	changeTask(t, sp, base, TaskUpdate{Action: "start", Path: taskPath, Worker: w1.Name})
+	w1.Status = "gone"
+	w1.markEnded(base.Add(2 * time.Minute))
+
+	// Simulate an older hub rewriting the row without "topic".
+	if _, err := sp.db.Exec(`UPDATE task_followups SET data = json_remove(data, '$.topic') WHERE path = ?`, taskPath); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := loadState(sp.db)
+	if err != nil {
+		t.Fatalf("loadState after old-hub rewrite: %v", err)
+	}
+	sp.st.TaskFollowups = reloaded.TaskFollowups
+	if got := sp.st.TaskFollowups[taskPath]; got == nil || got.Topic != "" {
+		t.Fatalf("reloaded task = %+v, want empty stored topic", got)
+	}
+	wantTopic(t, sp, "Build", topicDoing, time.Time{})
 }
