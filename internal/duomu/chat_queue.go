@@ -448,9 +448,10 @@ func visibleCodexQueued(raw []string) []string {
 }
 
 type codexQueueTracker struct {
-	initialized bool
-	seenMsgs    int
-	prevVisible []string
+	initialized   bool
+	seenMsgs      int
+	prevCounts    map[string]int
+	pendingDeduct map[string]int
 }
 
 func (q *codexQueueTracker) reset() {
@@ -458,90 +459,106 @@ func (q *codexQueueTracker) reset() {
 }
 
 // preview returns human-visible Codex queued items for the current tick.
-// Each newly recorded transcript user message is counted at most once and can
-// only suppress an exact matching entry that was already waiting on the
-// previous tick and did not disappear from the screen yet. Pre-existing
-// messages and cut-off previews are never subtracted so waiting follow-ups are
-// not hidden.
+// Each newly recorded transcript user message is counted at most once and adds
+// a pending deduction only when an exact matching entry was already waiting on
+// the previous screen and has not dropped yet. Pending deductions stay active
+// until matching entries actually leave the screen (or reset clears them on
+// session change / loss of visibility). First-frame history and cut-off
+// previews are never deducted.
 func (q *codexQueueTracker) preview(raw []string, tr *transcript) []string {
 	items := visibleCodexQueued(raw)
 	curLen := 0
 	if tr != nil {
 		curLen = len(tr.msgs)
 	}
+	curKeys := make([]string, len(items))
+	var curCounts map[string]int
+	if len(items) > 0 {
+		curCounts = make(map[string]int, len(items))
+		for i, p := range items {
+			k := compactQueueCompare(p)
+			curKeys[i] = k
+			if k != "" {
+				curCounts[k]++
+			}
+		}
+	}
 	if !q.initialized || curLen < q.seenMsgs {
 		q.initialized = true
 		q.seenMsgs = curLen
-		q.prevVisible = slices.Clone(items)
+		q.prevCounts = curCounts
+		q.pendingDeduct = nil
 		return items
 	}
-	var newUsers []string
+	var newCounts map[string]int
 	if tr != nil && curLen > q.seenMsgs {
 		for _, m := range tr.msgs[q.seenMsgs:curLen] {
-			if m.Kind == "user" {
-				newUsers = append(newUsers, m.Text)
+			if m.Kind != "user" {
+				continue
+			}
+			if k := compactQueueCompare(m.Text); k != "" {
+				if newCounts == nil {
+					newCounts = make(map[string]int)
+				}
+				newCounts[k]++
 			}
 		}
 	}
 	q.seenMsgs = curLen
-	prev := q.prevVisible
-	q.prevVisible = slices.Clone(items)
-	if len(items) == 0 || len(newUsers) == 0 || len(prev) == 0 {
+
+	oldPend := q.pendingDeduct
+	var nextPend map[string]int
+	updateKey := func(k string) {
+		nPrev := q.prevCounts[k]
+		nCur := curCounts[k]
+		p := oldPend[k]
+		dropped := max(0, nPrev-nCur)
+		retired := min(p, dropped)
+		remDrop := dropped - retired
+		pend := min(p-retired, nCur)
+		if nNew := newCounts[k]; nNew > 0 && nPrev > 0 && nCur > 0 && nCur <= nPrev {
+			if remNew := nNew - remDrop; remNew > 0 {
+				pend += min(remNew, nCur-pend)
+			}
+		}
+		if pend > 0 {
+			if nextPend == nil {
+				nextPend = make(map[string]int)
+			}
+			nextPend[k] = pend
+		}
+	}
+	for k := range oldPend {
+		updateKey(k)
+	}
+	for k := range newCounts {
+		if _, done := oldPend[k]; !done {
+			updateKey(k)
+		}
+	}
+	q.pendingDeduct = nextPend
+	q.prevCounts = curCounts
+
+	if len(items) == 0 || len(q.pendingDeduct) == 0 {
 		return items
 	}
-	return suppressTakenCodexQueued(prev, items, newUsers)
-}
-
-func (q *codexQueueTracker) previewScreen(screen string, tr *transcript) []string {
-	return q.preview(codexChatQueuedRaw(screen), tr)
-}
-
-func suppressTakenCodexQueued(prev, cur, newUsers []string) []string {
-	prevCounts := make(map[string]int, len(prev))
-	for _, p := range prev {
-		if k := compactQueueCompare(p); k != "" {
-			prevCounts[k]++
-		}
-	}
-	curCounts := make(map[string]int, len(cur))
-	curKeys := make([]string, len(cur))
-	for i, p := range cur {
-		k := compactQueueCompare(p)
-		curKeys[i] = k
-		if k != "" {
-			curCounts[k]++
-		}
-	}
-	newCounts := make(map[string]int, len(newUsers))
-	for _, u := range newUsers {
-		if k := compactQueueCompare(u); k != "" {
-			newCounts[k]++
-		}
-	}
-	suppress := make(map[string]int)
-	for k, nNew := range newCounts {
-		nPrev := prevCounts[k]
-		nCur := curCounts[k]
-		if nPrev == 0 || nCur == 0 || nCur > nPrev {
-			continue
-		}
-		dropped := nPrev - nCur
-		if rem := nNew - dropped; rem > 0 {
-			suppress[k] = min(rem, nCur)
-		}
-	}
-	if len(suppress) == 0 {
-		return cur
+	rem := make(map[string]int, len(q.pendingDeduct))
+	for k, n := range q.pendingDeduct {
+		rem[k] = n
 	}
 	var out []string
-	for i, p := range cur {
-		if k := curKeys[i]; suppress[k] > 0 {
-			suppress[k]--
+	for i, p := range items {
+		if k := curKeys[i]; rem[k] > 0 {
+			rem[k]--
 			continue
 		}
 		out = append(out, p)
 	}
 	return out
+}
+
+func (q *codexQueueTracker) previewScreen(screen string, tr *transcript) []string {
+	return q.preview(codexChatQueuedRaw(screen), tr)
 }
 
 func codexQueuePreview(screen string) []string {

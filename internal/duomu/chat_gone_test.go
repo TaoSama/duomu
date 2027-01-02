@@ -383,7 +383,8 @@ func TestStreamChatCodexQueued(t *testing.T) {
 	}
 
 	// 3. Codex takes the first message into the rollout JSONL before the screen clears it:
-	// must deduplicate immediately so there is no duplicate with the transcript.
+	// must deduplicate immediately and stay deduplicated across a second stale wake
+	// (e.g. working timer tick) until the entry actually leaves the screen.
 	fh, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o600)
 	must(t, err)
 	_, err = fh.WriteString(`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"检查失败的用例"}]}}` + "\n")
@@ -394,12 +395,39 @@ func TestStreamChatCodexQueued(t *testing.T) {
 	if !slices.Equal(third.Queued, []string{"第一行\n第二行\n第三行\n…"}) {
 		t.Fatalf("deduped live queued = %q, want only second item", third.Queued)
 	}
+	f.mu.Lock()
+	f.panes[pane].screen = strings.Replace(f.panes[pane].screen, "Working (6s", "Working (7s", 1)
+	f.mu.Unlock()
+	s.wakes.wake(pane)
+	thirdStale := readLive()
+	if thirdStale.Meta != "7s" || !slices.Equal(thirdStale.Queued, []string{"第一行\n第二行\n第三行\n…"}) {
+		t.Fatalf("second consecutive stale live = %+v, want meta 7s and only second item", thirdStale)
+	}
 
 	// 4. Screen clears the taken message, then the human sends the same text again
 	// later in the same open turn: must appear again instead of being subtracted.
 	f.mu.Lock()
 	f.panes[pane].screen = strings.Join([]string{
 		"• Working (8s • esc to interrupt)",
+		"",
+		"• Queued follow-up inputs",
+		"  ↳ 第一行",
+		"    第二行",
+		"    第三行",
+		"    …",
+		"    alt + ↑ edit last queued message",
+		"",
+		"› Ask Codex to do anything",
+	}, "\n")
+	f.mu.Unlock()
+	s.wakes.wake(pane)
+	clearedTaken := readLive()
+	if clearedTaken.Meta != "8s" || !slices.Equal(clearedTaken.Queued, []string{"第一行\n第二行\n第三行\n…"}) {
+		t.Fatalf("after taken left screen = %+v", clearedTaken)
+	}
+	f.mu.Lock()
+	f.panes[pane].screen = strings.Join([]string{
+		"• Working (9s • esc to interrupt)",
 		"",
 		"• Queued follow-up inputs",
 		"  ↳ 第一行",

@@ -278,6 +278,47 @@ func TestCodexQueuePreview(t *testing.T) {
 		}
 	})
 
+	t.Run("deduction persists across consecutive stale screen reads until entry leaves screen or resets", func(t *testing.T) {
+		tr := newTranscript("", "codex")
+		tr.msgs = []*Message{
+			{Kind: "user", Text: "run build"},
+			{Kind: "tool", Name: "shell"},
+		}
+		var q codexQueueTracker
+		if got := q.preview([]string{"A", "B"}, tr); !slices.Equal(got, []string{"A", "B"}) {
+			t.Fatalf("initial = %q", got)
+		}
+		// A lands in transcript, screen is still stale [A, B] for two consecutive reads.
+		tr.msgs = append(tr.msgs, &Message{Kind: "user", Text: "A"})
+		if got := q.preview([]string{"A", "B"}, tr); !slices.Equal(got, []string{"B"}) {
+			t.Fatalf("first stale read = %q, want [B]", got)
+		}
+		if got := q.preview([]string{"A", "B"}, tr); !slices.Equal(got, []string{"B"}) {
+			t.Fatalf("second consecutive stale read = %q, want [B]", got)
+		}
+		// Once A actually leaves the screen, the deduction retires.
+		if got := q.preview([]string{"B"}, tr); !slices.Equal(got, []string{"B"}) {
+			t.Fatalf("after A leaves screen = %q, want [B]", got)
+		}
+		if len(q.pendingDeduct) != 0 {
+			t.Fatalf("pendingDeduct not cleared after A left screen: %v", q.pendingDeduct)
+		}
+		// Sending A again later in the same open turn shows it again.
+		if got := q.preview([]string{"B", "A"}, tr); !slices.Equal(got, []string{"B", "A"}) {
+			t.Fatalf("re-queued A after retirement = %q, want [B A]", got)
+		}
+
+		// Reset clears pending deductions (session change / loss of visibility).
+		tr.msgs = append(tr.msgs, &Message{Kind: "user", Text: "B"})
+		if got := q.preview([]string{"B", "A"}, tr); !slices.Equal(got, []string{"A"}) {
+			t.Fatalf("stale B before reset = %q, want [A]", got)
+		}
+		q.reset()
+		if got := q.preview([]string{"B", "A"}, tr); !slices.Equal(got, []string{"B", "A"}) {
+			t.Fatalf("first frame after reset = %q, want [B A]", got)
+		}
+	})
+
 	t.Run("quoted headings in output or code are not parsed as a queue and real items mentioning heading text survive", func(t *testing.T) {
 		// Delivery & display must both reject quoted non-heading prose and preserve
 		// real queued items whose body mentions "messages to be submitted".
