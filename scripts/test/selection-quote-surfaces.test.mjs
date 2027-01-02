@@ -131,6 +131,7 @@ function surfacesHarness({ coarse = null, hoverNone = null, promptButtonsOn = fa
     quoteSelectionToDuomu: (text) => calls.toDuomu.push(text),
   };
   let bindings;
+  const resizeCallbacks = [];
   const context = {
     duomuApp: { register(init) { const module = init(shared); bindings = module.next().value; module.next(); } },
     DuomuI18n: {
@@ -146,7 +147,11 @@ function surfacesHarness({ coarse = null, hoverNone = null, promptButtonsOn = fa
     },
     getSelection: () => selection,
     window: { addEventListener: noop, visualViewport: undefined },
-    MutationObserver: class { observe() {} }, ResizeObserver: class { observe() {} },
+    MutationObserver: class { observe() {} },
+    ResizeObserver: class {
+      constructor(cb) { this._cb = cb; }
+      observe(el) { resizeCallbacks.push({ el, cb: this._cb }); }
+    },
     addEventListener: on,
     requestAnimationFrame: (h) => h(),
     setTimeout: (h) => { const id = Symbol(); timers.set(id, h); return id; },
@@ -164,13 +169,13 @@ function surfacesHarness({ coarse = null, hoverNone = null, promptButtonsOn = fa
   vm.runInNewContext(source, context);
 
   const threadByKey = { super: superThread, topic: topicThread, x: xThread, pane: paneThread };
-  function selectIn(key, body, text) {
+  function selectIn(key, body, text, getRect) {
     active = key;
     const thread = threadByKey[key];
     const range = {
       startContainer: body, endContainer: body, text,
       cloneRange() { return this; },
-      getBoundingClientRect: () => ({ top: 200, bottom: 220, left: 400, right: 600, height: 20, width: 200, toJSON() { return this; } }),
+      getBoundingClientRect: getRect || (() => ({ top: 200, bottom: 220, left: 400, right: 600, height: 20, width: 200, toJSON() { return this; } })),
       intersectsNode: () => false,
     };
     selection.isCollapsed = false;
@@ -205,7 +210,8 @@ function surfacesHarness({ coarse = null, hoverNone = null, promptButtonsOn = fa
   const superMsg = makeMessage(superThread, { selectableClass: ".chat-quote-body" });
   superMsg.msg.dataset.id = "e1";
   return {
-    bindings, events, emit, selection, bar, cbox, forms, nodes, calls, shared,
+    bindings, events, emit, selection, bar, cbox, forms, nodes, calls, shared, scroller, superThread,
+    triggerResize(el) { for (const r of resizeCallbacks) if (!el || r.el === el) r.cb(); },
     buttons: { copy: copyButton, main: mainButton, toDuomu: toDuomuButton },
     superMsg,
     topicThread, topicMsg: makeMessage(topicThread, { selectableClass: ".chat-quote-body" }),
@@ -414,32 +420,30 @@ test("topic toolbar renders the shared icons and full labels in action order", (
   ]);
 });
 
-test("a docked mobile toolbar keeps the composer footprint and grows upward for a third row", () => {
+test("a docked mobile toolbar sits above the composer without hiding it and clears on desktop", () => {
   const h = surfacesHarness();
   h.shared.narrow = () => true;
   h.cbox.getBoundingClientRect = () => ({
     left: 12, right: 378, width: 366, top: 730, bottom: 832, height: 102,
   });
-  let contentHeight = 100;
-  // The browser measures the lower bound from the composer and the natural
-  // height from wrapped content after the toolbar width is set.
-  h.bar.getBoundingClientRect = () => ({
-    height: Math.max(contentHeight, parseFloat(h.bar.style.minHeight) || 0),
-  });
+  let contentHeight = 42;
+  h.bar.getBoundingClientRect = () => ({ height: contentHeight, width: 366 });
+  h.selectIn("topic", h.topicMsg.body, "One row");
+  assert.equal(h.forms["run-composer"].classList.contains("chat-quote-above"), true);
+  assert.equal(h.forms["run-composer"].classList.contains("chat-quote-dock"), false);
+  assert.equal(h.bar.style.left, "12px");
+  assert.equal(h.bar.style.width, "366px");
+  assert.equal(h.bar.style.top, "682px"); // 730 - 42 - 6
+  assert.equal(h.forms["run-composer"].style.getPropertyValue("--prompt-quote-space"), "54px");
+  contentHeight = 80;
   h.selectIn("topic", h.topicMsg.body, "Two rows");
-  assert.equal(h.forms["run-composer"].classList.contains("chat-quote-dock"), true);
-  assert.equal(h.bar.style.top, "730px");
-  assert.equal(h.bar.style.minHeight, "102px");
-  assert.equal(h.bar.style.height, undefined);
-  contentHeight = 146;
-  h.selectIn("topic", h.topicMsg.body, "Three rows");
-  assert.equal(h.bar.style.top, "686px");
-  assert.equal(parseFloat(h.bar.style.top) + h.bar.getBoundingClientRect().height, 832);
+  assert.equal(h.bar.style.top, "644px"); // 730 - 80 - 6
+  assert.equal(h.forms["run-composer"].style.getPropertyValue("--prompt-quote-space"), "92px");
 
   h.shared.narrow = () => false;
   h.selectIn("topic", h.topicMsg.body, "Desktop");
   assert.equal(h.bar.style.minHeight, "");
-  assert.equal(h.forms["run-composer"].classList.contains("chat-quote-dock"), false);
+  assert.equal(h.forms["run-composer"].classList.contains("chat-quote-above"), false);
 });
 
 test("wide touch screen (unfolded foldable) docks above composer even when narrow() is false", () => {
@@ -511,4 +515,58 @@ test("text-only focus-read mode on touch docks at bottom clear of the round exit
   assert.ok(left + width <= 666 - 12, `bar right (${left + width}) must stay clear of exit button (666)`);
   assert.ok(top > 700, `bar must dock near the bottom, got top=${top}`);
   assert.ok(parseFloat(h.forms["super-composer"].style.getPropertyValue("--focus-quote-lift")) >= 40);
+});
+
+test("docking space shrinking the reading area bottom does not hide a near-bottom selection on ResizeObserver", () => {
+  const h = surfacesHarness({ coarse: true, hoverNone: true, promptButtonsOn: true });
+  h.shared.narrow = () => false;
+  h.cbox.getBoundingClientRect = () => ({
+    left: 16, right: 694, width: 678, top: 710, bottom: 828, height: 118,
+  });
+  h.bar.getBoundingClientRect = () => ({ height: 42, width: 678 });
+  // Reading area bottom starts at 614 and shrinks by 48px to 566 once chat-quote-above is applied.
+  h.superThread.getBoundingClientRect = () => {
+    const docked = h.forms["super-composer"].classList.contains("chat-quote-above");
+    const bottom = docked ? 566 : 614;
+    return { top: 102, bottom, left: 0, right: 710, width: 710, height: bottom - 102 };
+  };
+  let selTop = 589;
+  h.selectIn("super", h.superMsg.body, "找到根因", () => ({
+    top: selTop, bottom: selTop + 18, left: 54, right: 120, height: 18, width: 66,
+  }));
+  assert.equal(h.bar.hidden, false);
+  assert.equal(h.forms["super-composer"].classList.contains("chat-quote-above"), true);
+  // ResizeObserver fires after layout shrinks clip.bottom to 566; bar must stay visible.
+  h.triggerResize(h.forms["super-composer"]);
+  assert.equal(h.bar.hidden, false);
+  // Genuine user scroll past pre-dock bottom (614) hides the bar; scrolling back restores it.
+  selTop = 620;
+  h.triggerResize(h.forms["super-composer"]);
+  assert.equal(h.bar.hidden, true);
+  selTop = 589;
+  h.triggerResize(h.forms["super-composer"]);
+  assert.equal(h.bar.hidden, false);
+});
+
+test("touch selection with quick buttons off docks above visible composer (never chat-quote-dock or top)", () => {
+  const h = surfacesHarness({ coarse: true, hoverNone: true, promptButtonsOn: false });
+  h.shared.narrow = () => false;
+  h.cbox.getBoundingClientRect = () => ({
+    left: 16, right: 694, width: 678, top: 724, bottom: 828, height: 104,
+  });
+  h.bar.getBoundingClientRect = () => ({ height: 42, width: 678 });
+  // Middle selection
+  h.selectIn("super", h.superMsg.body, "中间文字");
+  assert.equal(h.bar.hidden, false);
+  assert.equal(h.forms["super-composer"].classList.contains("chat-quote-above"), true);
+  assert.equal(h.forms["super-composer"].classList.contains("chat-quote-dock"), false);
+  assert.ok(parseFloat(h.bar.style.top) + 42 <= 724);
+  // Near-bottom selection with quick buttons off must still dock above cbox, not jump to top.
+  h.selectIn("super", h.superMsg.body, "底部文字", () => ({
+    top: 660, bottom: 680, left: 54, right: 120, height: 20, width: 66,
+  }));
+  assert.equal(h.bar.hidden, false);
+  assert.equal(h.forms["super-composer"].classList.contains("chat-quote-above"), true);
+  assert.equal(h.forms["super-composer"].classList.contains("chat-quote-dock"), false);
+  assert.ok(parseFloat(h.bar.style.top) > 600, `must dock above composer, not jump to top (${h.bar.style.top})`);
 });

@@ -323,10 +323,12 @@ test("prompt-buttons-off: selecting text floats quote bar above composer for 3-l
       await page.waitForTimeout(60);
     };
 
-    // Idle empty composer (90px) still docks the quote bar over .cbox.
+    // Idle empty composer (90px) docks the quote bar ABOVE .cbox so the message box stays visible.
     const idle = await selectMsg();
     assert.equal(idle.cboxH, 90, `idle prompt-buttons-off .cbox should be 90px, got ${idle.cboxH}`);
-    assert.equal(idle.dock, true, `idle prompt-buttons-off should dock quote bar: ${JSON.stringify(idle)}`);
+    assert.equal(idle.above, true, `idle prompt-buttons-off must use chat-quote-above: ${JSON.stringify(idle)}`);
+    assert.equal(idle.dock, false, `idle prompt-buttons-off must not hide composer via chat-quote-dock: ${JSON.stringify(idle)}`);
+    assert.ok(idle.barBottom <= idle.cboxTop + 1, `quote bar must sit above .cbox: ${JSON.stringify(idle)}`);
     await clearSel();
 
     // 3-line draft (134px) must float quote bar ABOVE composer, never covering it.
@@ -412,6 +414,7 @@ test("prompt-buttons-off: normal session portrait (3-line, quote, file, 4-line) 
         cboxH: Math.round(cr.height),
         threshold: getComputedStyle(cbox).getPropertyValue("--quote-above-h").trim(),
         barTop: Math.round(br.top),
+        barBottom: Math.round(br.bottom),
         cboxTop: Math.round(cr.top),
       };
     });
@@ -424,9 +427,8 @@ test("prompt-buttons-off: normal session portrait (3-line, quote, file, 4-line) 
     await page.waitForTimeout(60);
   };
 
-  // Portrait normal session (390x844): threshold is 138px (140 - 2px .cbar trim),
-  // so 3-line (134px), quote (136px), and attachment (130px) dock over .cbox just
-  // like main (136/138/132 <= 140), while 4-line (158px > 138) floats above.
+  // Portrait normal session (390x844): touch selection always docks above .cbox
+  // whether quick buttons are on or off, keeping the composer visible.
   await withDemo({ hash: "#/auto/hooks/ext/prompt-buttons", width: 390, height: 844, mobile: true }, async (page) => {
     await page.locator("[data-ext-disable]").click();
     await page.locator("#ask-ok").click();
@@ -439,9 +441,9 @@ test("prompt-buttons-off: normal session portrait (3-line, quote, file, 4-line) 
     await page.locator("#input").fill("第一行草稿\n第二行草稿\n第三行草稿");
     await page.waitForTimeout(80);
     const three = await selectVisiblePaneMsg(page);
-    assert.equal(three.threshold, "138");
-    assert.equal(three.dock, true, `portrait pane 3-line (${three.cboxH}px) must dock like main: ${JSON.stringify(three)}`);
-    assert.equal(three.above, false);
+    assert.equal(three.above, true, `portrait pane 3-line (${three.cboxH}px) must dock above composer: ${JSON.stringify(three)}`);
+    assert.equal(three.dock, false);
+    assert.ok(three.barBottom <= three.cboxTop + 1, `bar must sit above .cbox: ${JSON.stringify(three)}`);
     await clearSel(page);
     await page.locator("#input").fill("");
 
@@ -451,8 +453,9 @@ test("prompt-buttons-off: normal session portrait (3-line, quote, file, 4-line) 
       re.querySelector(".re-t").textContent = "引用的消息内容";
     });
     const quoted = await selectVisiblePaneMsg(page);
-    assert.equal(quoted.dock, true, `portrait pane quote (${quoted.cboxH}px) must dock like main: ${JSON.stringify(quoted)}`);
-    assert.equal(quoted.above, false);
+    assert.equal(quoted.above, true, `portrait pane quote (${quoted.cboxH}px) must dock above composer: ${JSON.stringify(quoted)}`);
+    assert.equal(quoted.dock, false);
+    assert.ok(quoted.barBottom <= quoted.cboxTop + 1);
     await clearSel(page);
     await page.evaluate(() => { document.querySelector("#pane-re-draft").hidden = true; });
 
@@ -462,8 +465,9 @@ test("prompt-buttons-off: normal session portrait (3-line, quote, file, 4-line) 
       files.innerHTML = `<div class="file"><span class="fn">screenshot.png</span><span class="fs">12 KB</span><button type="button">×</button></div>`;
     });
     const filed = await selectVisiblePaneMsg(page);
-    assert.equal(filed.dock, true, `portrait pane attachment (${filed.cboxH}px) must dock like main: ${JSON.stringify(filed)}`);
-    assert.equal(filed.above, false);
+    assert.equal(filed.above, true, `portrait pane attachment (${filed.cboxH}px) must dock above composer: ${JSON.stringify(filed)}`);
+    assert.equal(filed.dock, false);
+    assert.ok(filed.barBottom <= filed.cboxTop + 1);
     await clearSel(page);
     await page.evaluate(() => {
       const files = document.querySelector("#composer .files");
@@ -474,13 +478,14 @@ test("prompt-buttons-off: normal session portrait (3-line, quote, file, 4-line) 
     await page.locator("#input").fill("第1行\n第2行\n第3行\n第4行");
     await page.waitForTimeout(80);
     const four = await selectVisiblePaneMsg(page);
-    assert.equal(four.above, true, `portrait pane 4-line (${four.cboxH}px) must float above like main: ${JSON.stringify(four)}`);
+    assert.equal(four.above, true, `portrait pane 4-line (${four.cboxH}px) must dock above composer: ${JSON.stringify(four)}`);
     assert.equal(four.dock, false);
+    assert.ok(four.barBottom <= four.cboxTop + 1);
     await clearSel(page);
   });
 
-  // Landscape normal session (844x390): portrait override is inactive (default 140px),
-  // so a 3-line draft (132px <= 140) docks over .cbox like main instead of floating mid-screen.
+  // Landscape normal session (844x390): touch selection also docks above .cbox,
+  // keeping the composer visible regardless of quick buttons state.
   await withDemo({ hash: "#/auto/hooks/ext/prompt-buttons", width: 844, height: 390, mobile: true }, async (page) => {
     await page.locator("[data-ext-disable]").click();
     await page.locator("#ask-ok").click();
@@ -493,10 +498,9 @@ test("prompt-buttons-off: normal session portrait (3-line, quote, file, 4-line) 
     await page.locator("#input").fill("第一行草稿\n第二行草稿\n第三行草稿");
     await page.waitForTimeout(80);
     const landThree = await selectVisiblePaneMsg(page);
-    assert.equal(landThree.threshold, "", `landscape must keep default 140 threshold, got "${landThree.threshold}"`);
-    assert.equal(landThree.dock, true, `landscape pane 3-line (${landThree.cboxH}px) must dock like main: ${JSON.stringify(landThree)}`);
-    assert.equal(landThree.above, false);
-    assert.equal(landThree.barTop, landThree.cboxTop, `landscape docked bar must align with .cbox top: ${JSON.stringify(landThree)}`);
+    assert.equal(landThree.above, true, `landscape pane 3-line (${landThree.cboxH}px) must dock above composer: ${JSON.stringify(landThree)}`);
+    assert.equal(landThree.dock, false);
+    assert.ok(landThree.barBottom <= landThree.cboxTop + 1, `landscape docked bar must sit above .cbox: ${JSON.stringify(landThree)}`);
     await clearSel(page);
   });
 });

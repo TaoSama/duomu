@@ -27,9 +27,7 @@
   max-width: calc(100vw - 16px);
   border-radius: calc(12px * var(--round));
 }
-.chat-quote-dock .cbox { visibility: hidden; }
 .chat-quote-above > .cbox { margin-top: var(--prompt-quote-space, 56px); }
-.thread.chat-quote-clearance::after { content: ""; display: block; height: 96px; }
 .qbar.chat-quote-bar button { height: var(--qbar-btn-h); padding-inline: 7px; }
 .qbar.chat-quote-bar button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .qd-rows { display: grid; gap: 6px; }

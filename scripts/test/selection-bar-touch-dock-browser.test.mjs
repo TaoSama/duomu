@@ -320,3 +320,220 @@ test("keyboard-open emulation keeps toolbar docked above composer without overla
     } finally { await context.close(); }
   }
 });
+
+async function disablePromptButtons(page) {
+  await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
+  await page.locator("[data-ext-disable]").waitFor({ state: "visible" });
+  await page.locator("[data-ext-disable]").click();
+  await page.locator("#ask-ok").click();
+  await page.locator(".ext-danger [data-ext-enable]").waitFor({ state: "visible" });
+  await page.evaluate(() => { location.hash = "#/duomu"; });
+  await page.waitForSelector("#super-composer .cbox", { state: "visible" });
+  await page.waitForTimeout(120);
+}
+
+async function selectNearReadingBottom(page, offsetFromBottom = 22) {
+  await page.evaluate(() => {
+    getSelection().removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await page.waitForSelector(".qbar.chat-quote-bar", { state: "hidden" });
+
+  return page.evaluate((offset) => {
+    const excluded = "button, summary, input, textarea, select, .reply-write, .settled-block, .rich-card, .md-code-bar, .md-code-fold, .md-table-tools, .thumbs, .att";
+    const thread = document.querySelector("#super-thread");
+    const scroller = thread.parentElement;
+    // Scroll up into history so we are not pinned to scroll bottom.
+    scroller.scrollTop = Math.max(0, Math.round((scroller.scrollHeight - scroller.clientHeight) * 0.45));
+    const clip = scroller.getBoundingClientRect();
+    let best = null;
+    for (const body of thread.querySelectorAll(".chat-quote-body")) {
+      const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      let node = null;
+      while ((node = walker.nextNode())) {
+        if (node.textContent.trim().length < 4 || node.parentElement?.closest(excluded)) continue;
+        const start = node.textContent.search(/\S/);
+        const r = document.createRange();
+        r.setStart(node, start);
+        r.setEnd(node, Math.min(start + 6, node.textContent.length));
+        const rect = r.getBoundingClientRect();
+        if (rect.height > 8 && rect.height < 40) {
+          const absTop = rect.top - clip.top + scroller.scrollTop;
+          const desiredScroll = absTop - (clip.height - offset - rect.height);
+          if (desiredScroll > 60 && desiredScroll < scroller.scrollHeight - scroller.clientHeight - 60) {
+            best = { node, start, desiredScroll };
+            break;
+          }
+        }
+      }
+      if (best) break;
+    }
+    if (!best) throw new Error("could not find history text node to place near reading bottom");
+    scroller.scrollTop = Math.round(best.desiredScroll);
+    const beforeScrollTop = scroller.scrollTop;
+    const beforeClipBottom = scroller.getBoundingClientRect().bottom;
+    const range = document.createRange();
+    range.setStart(best.node, best.start);
+    range.setEnd(best.node, Math.min(best.start + 6, best.node.textContent.length));
+    const selRect = range.getBoundingClientRect();
+    const hit = best.node.parentElement;
+    hit.dispatchEvent(new PointerEvent("pointerdown", {
+      bubbles: true, cancelable: true, isPrimary: true, button: 0,
+      pointerType: "touch", pointerId: 21, clientX: selRect.left + 4, clientY: selRect.top + 4,
+    }));
+    hit.dispatchEvent(new PointerEvent("pointerup", {
+      bubbles: true, cancelable: true, isPrimary: true, button: 0,
+      pointerType: "touch", pointerId: 21, clientX: selRect.right - 2, clientY: selRect.top + 4,
+    }));
+    const selObj = getSelection();
+    selObj.removeAllRanges();
+    selObj.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+    return {
+      beforeScrollTop,
+      beforeClipBottom,
+      selTop: selRect.top,
+      selBottom: selRect.bottom,
+      text: range.toString(),
+    };
+  }, offsetFromBottom);
+}
+
+test("near-bottom history selection stays docked and clickable without scroll jump at 390, 844, 710 with quick buttons on and off", async () => {
+  const cases = [
+    { name: "390", width: 390, height: 844 },
+    { name: "844", width: 844, height: 390 },
+    { name: "710", width: 710, height: 840 },
+  ];
+  for (const quickOn of [true, false]) {
+    for (const cfg of cases) {
+      const tag = `${cfg.name} quick=${quickOn ? "on" : "off"}`;
+      const { context, page, errors } = await openPage({ width: cfg.width, height: cfg.height, mobile: true });
+      try {
+        await page.waitForSelector("#super-composer .cbox", { state: "visible" });
+        if (!quickOn) await disablePromptButtons(page);
+        const picked = await selectNearReadingBottom(page, 22);
+        assert.ok(picked.beforeClipBottom - picked.selTop <= 45, `${tag}: selection must sit near reading bottom`);
+
+        await page.locator(".qbar.chat-quote-bar:not([hidden])").waitFor({ state: "visible" });
+        // Wait across multiple layout/ResizeObserver turns (>126ms regression window).
+        await page.waitForTimeout(350);
+
+        const state = await page.evaluate(() => {
+          const bar = document.querySelector(".qbar.chat-quote-bar");
+          const form = document.querySelector("#super-composer");
+          const cbox = form.querySelector(".cbox");
+          const scroller = document.querySelector("#super-thread").parentElement;
+          const copyBtn = bar.querySelector("[data-copy-fragment]");
+          const cr = copyBtn?.getBoundingClientRect();
+          const hit = cr ? document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2) : null;
+          const br = bar.getBoundingClientRect();
+          const cboxR = cbox.getBoundingClientRect();
+          return {
+            hidden: bar.hidden,
+            docked: bar.classList.contains("is-docked"),
+            above: form.classList.contains("chat-quote-above"),
+            dock: form.classList.contains("chat-quote-dock"),
+            cboxVis: getComputedStyle(cbox).visibility,
+            scrollTop: scroller.scrollTop,
+            barTop: br.top,
+            barBottom: br.bottom,
+            cboxTop: cboxR.top,
+            copyHit: !!(hit && copyBtn.contains(hit)),
+          };
+        });
+        assert.equal(state.hidden, false, `${tag}: toolbar must stay visible after layout settles`);
+        assert.equal(state.docked, true, `${tag}: toolbar must remain docked`);
+        assert.equal(state.above, true, `${tag}: form must keep chat-quote-above`);
+        assert.equal(state.dock, false, `${tag}: form must not use chat-quote-dock`);
+        assert.equal(state.cboxVis, "visible", `${tag}: message box must stay visible`);
+        assert.ok(state.barBottom <= state.cboxTop + 0.5, `${tag}: bar must sit above message box (not jump to top)`);
+        assert.ok(state.cboxTop - state.barBottom <= 20, `${tag}: bar must stay docked directly above message box`);
+        assert.ok(Math.abs(state.scrollTop - picked.beforeScrollTop) <= 1, `${tag}: reading area must not jump (${state.scrollTop} vs ${picked.beforeScrollTop})`);
+        assert.equal(state.copyHit, true, `${tag}: copy button must remain clickable`);
+
+        // Actively scrolling the selection genuinely past the pre-dock bottom hides the bar,
+        // and scrolling it back into view re-shows it.
+        await page.evaluate(() => {
+          const sc = document.querySelector("#super-thread").parentElement;
+          sc.scrollTop = Math.max(0, sc.scrollTop - 160);
+          sc.dispatchEvent(new Event("scroll"));
+        });
+        await page.waitForTimeout(80);
+        const hiddenAfterScrollOut = await page.evaluate(() => document.querySelector(".qbar.chat-quote-bar").hidden);
+        assert.equal(hiddenAfterScrollOut, true, `${tag}: scrolling selection past pre-dock bottom must hide bar`);
+
+        await page.evaluate((top) => {
+          const sc = document.querySelector("#super-thread").parentElement;
+          sc.scrollTop = top;
+          sc.dispatchEvent(new Event("scroll"));
+        }, picked.beforeScrollTop);
+        await page.waitForTimeout(80);
+        const shownAfterScrollBack = await page.evaluate(() => !document.querySelector(".qbar.chat-quote-bar").hidden);
+        assert.equal(shownAfterScrollBack, true, `${tag}: scrolling selection back must re-show bar`);
+        assert.deepEqual(errors, []);
+      } finally { await context.close(); }
+    }
+  }
+});
+
+test("quick buttons off keeps identical above-composer dock (visible message box, no top jump) at 390, 844, 710 while mouse still floats", async () => {
+  for (const cfg of [
+    { name: "390", width: 390, height: 844 },
+    { name: "844", width: 844, height: 390 },
+    { name: "710", width: 710, height: 840 },
+  ]) {
+    const { context, page, errors } = await openPage({ width: cfg.width, height: cfg.height, mobile: true });
+    try {
+      await page.waitForSelector("#super-composer .cbox", { state: "visible" });
+      await selectVisibleText(page, "#super-thread .chat-quote-body", { pointerType: "touch" });
+      const withOn = await measureBar(page);
+
+      await disablePromptButtons(page);
+
+      // Middle selection with quick buttons off: same above-composer dock, message box stays visible.
+      await selectVisibleText(page, "#super-thread .chat-quote-body", { pointerType: "touch" });
+      const midOff = await measureBar(page);
+      const midState = await page.evaluate(() => {
+        const form = document.querySelector("#super-composer");
+        const cbox = form.querySelector(".cbox");
+        return {
+          dock: form.classList.contains("chat-quote-dock"),
+          above: form.classList.contains("chat-quote-above"),
+          cboxVis: getComputedStyle(cbox).visibility,
+        };
+      });
+      assert.equal(midOff.docked, true, `${cfg.name} mid quick=off: must be docked`);
+      assert.equal(midState.above, true, `${cfg.name} mid quick=off: must use chat-quote-above`);
+      assert.equal(midState.dock, false, `${cfg.name} mid quick=off: must not hide composer with chat-quote-dock`);
+      assert.equal(midState.cboxVis, "visible", `${cfg.name} mid quick=off: message box must remain visible`);
+      assert.ok(Math.abs(midOff.bar.left - midOff.cbox.left) <= 1, `${cfg.name} mid quick=off: bar left matches cbox`);
+      assert.ok(Math.abs(midOff.bar.width - midOff.cbox.width) <= 1, `${cfg.name} mid quick=off: bar width matches cbox`);
+      assert.ok(Math.abs(midOff.bar.width - withOn.bar.width) <= 1, `${cfg.name} mid quick=off: same dock width as quick=on`);
+      assert.ok(midOff.bar.bottom <= midOff.cbox.top + 0.5 && midOff.cbox.top - midOff.bar.bottom <= 20,
+        `${cfg.name} mid quick=off: bar sits directly above cbox`);
+
+      // Bottom selection with quick buttons off: still docks above cbox, never jumps to top.
+      await selectNearReadingBottom(page, 22);
+      await page.locator(".qbar.chat-quote-bar:not([hidden])").waitFor({ state: "visible" });
+      await page.waitForTimeout(350);
+      const lowOff = await measureBar(page);
+      const lowVis = await page.evaluate(() => getComputedStyle(document.querySelector("#super-composer .cbox")).visibility);
+      assert.equal(lowOff.docked, true, `${cfg.name} low quick=off: must stay docked`);
+      assert.equal(lowOff.formAbove, true, `${cfg.name} low quick=off: must stay in chat-quote-above`);
+      assert.equal(lowVis, "visible", `${cfg.name} low quick=off: message box must stay visible`);
+      assert.ok(lowOff.bar.bottom <= lowOff.cbox.top + 0.5 && lowOff.cbox.top - lowOff.bar.bottom <= 20,
+        `${cfg.name} low quick=off: must stay above cbox instead of jumping to top (bar.top=${lowOff.bar.top}, cbox.top=${lowOff.cbox.top})`);
+
+      // Mouse selection with quick buttons off keeps floating behavior unchanged.
+      if (cfg.width >= 710) {
+        await selectVisibleText(page, "#super-thread .chat-quote-body", { pointerType: "mouse" });
+        const mouseOff = await measureBar(page);
+        assert.equal(mouseOff.docked, false, `${cfg.name} mouse quick=off: mouse selection must keep floating`);
+        assert.equal(mouseOff.formAbove, false);
+        assert.ok(mouseOff.bar.width < mouseOff.cbox.width - 50, `${cfg.name} mouse quick=off: floating bar stays compact`);
+      }
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  }
+});
