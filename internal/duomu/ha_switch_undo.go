@@ -377,6 +377,9 @@ func (m *haManager) undoFailback(ctx context.Context, standby WarmStandby, cause
 
 // failoverLocked adds the switches that can lead out of the state.
 func (m *haManager) failoverLocked() HAFailoverState {
+	if m.preparing != nil {
+		return *m.preparing
+	}
 	st, p := m.failover, m.cfg.Pending
 	if st.State != "uncertain" {
 		return st

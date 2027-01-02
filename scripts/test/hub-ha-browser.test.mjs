@@ -179,7 +179,8 @@ test("Warm add/probe cancellation/failure blocking, Cold schedule history preser
   await page.locator("#ask[open]").waitFor({ state: "visible" });
   assert.equal(await page.locator("#ask-ok.warn").isVisible(), true, "drill confirm uses native danger (.warn) button");
   await page.locator("#ask-ok").click();
-  await page.locator("#dev-top-alert:not([hidden])").waitFor({ state: "visible" });
+  // The preparation banner is visible before the standby has taken over.
+  await page.locator('#dev-top-alert [data-ha-act="ask-failback"]').waitFor({ state: "visible" });
   assert.ok((await page.locator("#dev-top-alert").textContent()).includes("standby-north"));
 
   // Failback returns to primary

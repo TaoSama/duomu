@@ -198,6 +198,9 @@ func (m *haManager) prepareLive(ctx context.Context, peer, token string) (err er
 	}()
 	client := m.transferClient()
 	h, body, err := c.get(ctx, client, url.Values{})
+	if isPeerTooOld(err) {
+		return errHALiveUnsupported
+	}
 	if err != nil {
 		return err
 	}
@@ -229,7 +232,7 @@ func (m *haManager) prepareLive(ctx context.Context, peer, token string) (err er
 		return err
 	}
 	if err := m.pullUploadsEarly(ctx, peer, token); err != nil {
-		log.Printf("ha: uploads are left for the time without writes: %v", err)
+		return err
 	}
 	if _, err := c.catchUp(ctx, client, copied); err != nil {
 		return err
@@ -373,23 +376,25 @@ type haLiveAnswer struct {
 // answerLive sends spaces until there is a result, since a gateway in between
 // gives up on a hub that is silent for a minute.
 func answerLive(w http.ResponseWriter, do func() (haLiveAnswer, error)) {
+	answerSwitch(w, func() any {
+		out, err := do()
+		if err != nil {
+			return haLiveAnswer{Error: err.Error()}
+		}
+		return out
+	})
+}
+
+func answerSwitch(w http.ResponseWriter, do func() any) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	var out haLiveAnswer
-	var err error
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		out, err = do()
-	}()
+	w.Header().Set("X-Accel-Buffering", "no")
+	done := make(chan any, 1)
+	go func() { done <- do() }()
 	alive := time.NewTicker(haLiveSignOfLife)
 	defer alive.Stop()
 	for {
 		select {
-		case <-done:
-			if err != nil {
-				out = haLiveAnswer{Error: err.Error()}
-			}
+		case out := <-done:
 			if err := json.NewEncoder(w).Encode(out); err != nil {
 				log.Printf("ha: answer for a switch: %v", err)
 			}
@@ -455,24 +460,6 @@ func (m *haManager) finishLiveFrom(ctx context.Context, primary string) (out haL
 }
 
 // ---------------------------------------------------------------- the hub that runs the switch
-
-// copyBeforeSwitch has the next hub get its copy while the other one takes writes.
-// Without one, as with a hub of an older version, all of it is sent after the stop.
-func (m *haManager) copyBeforeSwitch(ctx context.Context, action string, standby WarmStandby, primaryWrites, standbyWrites bool) bool {
-	var err error
-	switch {
-	case action != "failback" && primaryWrites && standby.Reachable:
-		_, err = m.callLive(ctx, standby, haLivePreparePath)
-	case action == "failback" && standbyWrites:
-		err = m.prepareLive(ctx, standby.URL, m.peerTokenFor(standby))
-	default:
-		return false
-	}
-	if err != nil {
-		log.Printf("ha: %s without a copy made before: %v", action, err)
-	}
-	return err == nil
-}
 
 func (m *haManager) callLive(ctx context.Context, standby WarmStandby, path string) (out haLiveAnswer, err error) {
 	self, err := m.identity()

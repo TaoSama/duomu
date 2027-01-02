@@ -2249,19 +2249,10 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 		}
 	}()
 
-	copied := m.copyBeforeSwitch(ctx, action, standby, primaryWrites, onStandby && pending == nil)
 	defer m.dropLiveCopy()
-
-	// From here on the role of the standby is known, and changes only by what
-	// this switch asks for.
-	cctx, cancel := context.WithTimeout(ctx, haClaimTimeout)
-	peer, err := m.claimStandby(cctx, standby)
-	cancel()
+	peer, copied, err := m.prepareAndClaim(ctx, action, standby, primaryWrites, onStandby && pending == nil)
 	if err != nil {
-		return m.Status(), m.switchNotStarted(err)
-	}
-	if primaryWrites && peer.Role == "primary" {
-		return m.Status(), m.twoHubsWrite(standby, peer.Epoch)
+		return m.Status(), err
 	}
 
 	// For failback, inspect the authoritative arbiter state too BEFORE choosing

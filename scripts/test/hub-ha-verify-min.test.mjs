@@ -385,3 +385,39 @@ test("a primary that does not write since its restart says why", async () => {
     assert.ok(doc.includes(`## ${title}（`), title);
   }
 });
+
+test("pre-transfer gives immediate feedback, survives a refresh and releases the button on failure", async () => {
+  for (const back of [false, true]) {
+    const h = createRouterAlertHarness();
+    const status = {
+      mode: "ha", sys: back ? "standby" : "healthy", role: back ? "fenced" : "primary",
+      primary: { name: "hub-main" }, active_warm_id: "s",
+      warm_standbys: [{ id: "s", name: "standby-a", reachable: true, synced: true }],
+      lease: { holder_id: back ? "s" : "primary" }, machines: [],
+    };
+    let finish, posts = 0;
+    h.setApi(async (path, opts) => {
+      if (path === "/api/ha/status") return status;
+      assert.equal(path, "/api/ha/failover");
+      assert.equal(opts.body.keep_alive, true);
+      posts++;
+      return new Promise((resolve) => { finish = resolve; });
+    });
+    const action = back ? "ask-failback" : "ask-drill";
+    await h.exports.loadHAStatus();
+    await h.clickAct(action);
+    assert.match(h.topAlert.innerHTML, /正在准备切换，仍可写入/);
+    await h.exports.loadHAStatus();
+    assert.match(h.haCard.innerHTML, /disabled aria-busy="true">正在准备切换/);
+    await h.clickAct(action);
+    assert.equal(posts, 1);
+    finish({ ok: false, prepare_error: "disk full", error: "not switched" });
+    await new Promise(setImmediate);
+    assert.match(h.toasts.at(-1).msg, /未切换.*再点一次.*disk full/);
+    assert.ok(h.haCard.innerHTML.includes(action));
+    status.failover = { state: "preparing" };
+    await h.exports.loadHAStatus();
+    assert.match(h.topAlert.innerHTML, /仍可写入/);
+    assert.doesNotMatch(h.haCard.innerHTML, /data-ha-act="ask-(drill|failback)"/);
+  }
+});

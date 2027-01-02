@@ -59,6 +59,7 @@ type Server struct {
 	upgrade            upgradeTracker
 	upgradeRun         upgradeRunLock
 	bootAt             time.Time
+	copyingForSwitch   atomic.Bool
 	bootGraceScheduled atomic.Bool
 
 	nodeRestartTargetMu sync.RWMutex

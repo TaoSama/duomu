@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -85,6 +86,9 @@ func (m *haManager) openLive(ctx context.Context) (_ *haLiveSource, _ *io.Sectio
 	}
 	src.stop = time.AfterFunc(haLiveKeep, func() { m.closeLive(src.id) })
 	m.live = src
+	if m.srv != nil {
+		m.srv.copyingForSwitch.Store(true)
+	}
 	return src, io.NewSectionReader(m.liveFile, 0, fi.Size()), nil
 }
 
@@ -100,6 +104,9 @@ func (m *haManager) closeLive(id string) {
 		log.Printf("ha: end the copy of the database: %v", err)
 	}
 	m.live = nil
+	if m.srv != nil {
+		m.srv.copyingForSwitch.Store(false)
+	}
 }
 
 // releaseLiveFile is for when the database is closed. Before that, closing any
@@ -116,12 +123,6 @@ func (m *haManager) releaseLiveFile() {
 	}
 }
 
-func (m *haManager) liveOpen() bool {
-	m.liveMu.Lock()
-	defer m.liveMu.Unlock()
-	return m.live != nil
-}
-
 // sendingLive says if the other hub still needs data from this one for a switch.
 func (m *haManager) sendingLive() bool {
 	m.liveMu.Lock()
@@ -136,7 +137,15 @@ func (m *haManager) readLiveLog() (data []byte, frames int, err error) {
 		return nil, 0, err
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
+	// A concurrent checkpoint can briefly own SQLite's checkpoint lock.
+	// Wait for its frame count without ever requesting a blocking checkpoint.
+	const checkpointWait = time.Second
+	deadline := time.Now().Add(checkpointWait)
 	res, err := walCheckpoint(db, "PASSIVE")
+	for err == nil && res.Busy != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+		res, err = walCheckpoint(db, "PASSIVE")
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -145,8 +154,27 @@ func (m *haManager) readLiveLog() (data []byte, frames int, err error) {
 		return nil, 0, err
 	}
 	defer f.Close()
-	data, err = readBoundedHA(f, haLiveMaxLog)
-	return data, max(0, res.Log), err
+	// After SQLite started the log over in place, frames of the one before follow.
+	// They change with the next writes, so only what is in use is sent.
+	if res.Busy != 0 || res.Log < 0 {
+		return nil, 0, fmt.Errorf("cannot determine the active length of the log (busy=%d, frames=%d)", res.Busy, res.Log)
+	}
+	if res.Log == 0 {
+		return nil, 0, nil
+	}
+	const headerSize, frameHeaderSize = 32, 24
+	var header [headerSize]byte
+	if _, err := f.ReadAt(header[:], 0); err != nil {
+		return nil, 0, err
+	}
+	pageSize := int64(binary.BigEndian.Uint32(header[8:12]))
+	used := headerSize + int64(res.Log)*(frameHeaderSize+pageSize)
+	if used > haLiveMaxLog {
+		return nil, 0, errors.New("HA payload exceeds limit")
+	}
+	data = make([]byte, used)
+	_, err = io.ReadFull(f, data)
+	return data, res.Log, err
 }
 
 // sendLiveDatabase returns an error only if nothing was sent.
