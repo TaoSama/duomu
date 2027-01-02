@@ -3,6 +3,7 @@ duomuApp.register(function* (shared) {
   yield {
     get haStatus() { return haStatus; },
     get loadHAStatus() { return loadHAStatus; },
+    get askHASwitch() { return askHASwitch; },
     get applyHAStatus() { return applyHAStatus; },
     get renderHaCardHTML() { return renderHaCardHTML; },
     get renderHaPopover() { return renderHaPopover; },
@@ -1886,6 +1887,13 @@ duomuApp.register(function* (shared) {
     });
   }
 
+  async function askHASwitch(options) {
+    const ok = await (0, shared.ask)(options);
+    // A redraw under the dialog may have replaced the original menu button.
+    if (!ok && popOpen) (0, shared.$)("#ha-pop-more")?.focus({ preventScroll: true });
+    return ok;
+  }
+
   async function runFailoverAction(action) {
     const st = effectiveStatus();
     const warm = activeWarmOf(st);
@@ -1951,7 +1959,7 @@ duomuApp.register(function* (shared) {
         outOfBandFenced = true;
       }
     } else {
-      const ok = await (0, shared.ask)({
+      const ok = await askHASwitch({
         title: isBack ? t("haConfirm.backPrimaryTitle", { primary: pName })
           : t("haConfirm.switchTitle"),
         text: (isBack ? (st.sys === "standby" ? t("haConfirm.textBackPrimary", { primary: pName, standby: sbName }) : "") + t("haConfirm.textSwitch")
@@ -1960,11 +1968,7 @@ duomuApp.register(function* (shared) {
           : t("haConfirm.okToStandby"),
         warn: true,
       });
-      if (!ok) {
-        // A redraw under the dialog replaced the button it would return focus to.
-        if (popOpen) (0, shared.$)("#ha-pop-more")?.focus({ preventScroll: true });
-        return;
-      }
+      if (!ok) return;
     }
 
     if (isPromote) {

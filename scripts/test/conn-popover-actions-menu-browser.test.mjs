@@ -73,7 +73,7 @@ describe("standby actions menu", { concurrency: 3 }, () => {
       }
       await more(page).click();
       await menu(page).waitFor({ state: "visible" });
-      assert.deepEqual(await items(page), ["健康检查", "演练切主"]);
+      assert.deepEqual(await items(page), ["健康检查", "演练切主", "切到备站"]);
       const m = await page.evaluate(() => {
         const box = (sel) => document.querySelector(sel).getBoundingClientRect();
         const pop = box("#ha-pop"), btn = box("#ha-pop-more"), list = box("#ha-pop-menu");
@@ -150,9 +150,11 @@ describe("standby actions menu", { concurrency: 3 }, () => {
     await page.keyboard.press("ArrowDown");
     assert.equal(await act(), "ask-drill");
     await page.keyboard.press("ArrowDown");
+    assert.equal(await act(), "ask-switch");
+    await page.keyboard.press("ArrowDown");
     assert.equal(await act(), "health-check");
     await page.keyboard.press("End");
-    assert.equal(await act(), "ask-drill");
+    assert.equal(await act(), "ask-switch");
     await page.keyboard.press("Escape");
     assert.equal(await focusedId(page), "ha-pop-more");
     assert.equal(await popOpen(page), true);
@@ -173,7 +175,7 @@ describe("standby actions menu", { concurrency: 3 }, () => {
     await redraw(() => globalThis.DuomuI18n.setLang("en", { persist: false }));
     assert.equal(await menu(page).isVisible(), true);
     assert.equal(await more(page).getAttribute("aria-expanded"), "true");
-    assert.deepEqual(await items(page), ["Health check", "Drill failover"]);
+    assert.deepEqual(await items(page), ["Health check", "Drill failover", "Switch to standby"]);
     assert.ok((await place()).every((v, i) => Math.abs(v - at[i]) < 2));
   });
 
