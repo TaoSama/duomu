@@ -36,6 +36,7 @@ func runbookJQ(t *testing.T, h *testHAHub, start string) {
 // reopenTestHub restarts the hub with the files as they are now.
 func reopenTestHub(t *testing.T, h *testHAHub) {
 	t.Helper()
+	h.ha.releaseLiveFile()
 	db, err := openDB(filepath.Join(h.dir, "herd.db"))
 	must(t, err)
 	t.Cleanup(func() { _ = db.Close() })

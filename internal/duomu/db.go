@@ -828,6 +828,10 @@ const (
 )
 
 func walCheckpoint(db *sql.DB, mode string) (walCheckpointResult, error) {
+	return walCheckpointCtx(context.Background(), db, mode)
+}
+
+func walCheckpointCtx(ctx context.Context, db *sql.DB, mode string) (walCheckpointResult, error) {
 	if db == nil {
 		return walCheckpointResult{}, nil
 	}
@@ -837,7 +841,7 @@ func walCheckpoint(db *sql.DB, mode string) (walCheckpointResult, error) {
 		return walCheckpointResult{}, fmt.Errorf("invalid wal_checkpoint mode: %q", mode)
 	}
 	var res walCheckpointResult
-	if err := db.QueryRow(`PRAGMA wal_checkpoint(`+mode+`)`).Scan(&res.Busy, &res.Log, &res.Checkpointed); err != nil {
+	if err := db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(`+mode+`)`).Scan(&res.Busy, &res.Log, &res.Checkpointed); err != nil {
 		return walCheckpointResult{}, err
 	}
 	return res, nil

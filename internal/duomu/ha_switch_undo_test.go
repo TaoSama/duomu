@@ -103,6 +103,7 @@ func forgetSwitches(t *testing.T, h *testHAHub) {
 }
 
 func restartTestHub(h *testHAHub) {
+	h.ha.closeLive("")
 	ha := newHAManager(h.srv, h.ha.db, h.dir, h.ha.opts)
 	ha.nowFn = h.ha.nowFn
 	h.ha, h.srv.ha = ha, ha

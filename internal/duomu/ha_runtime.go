@@ -212,7 +212,8 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 	// is left behind with its database: closing that ends all but a transaction
 	// already open, which goes on in the replaced file. The new Super indexes
 	// whatever its own database still lacks.
-	if !s.currentSuper().searchBackfillIdle() {
+	backfillIdle := s.currentSuper() == nil || s.currentSuper().searchBackfillIdle()
+	if !backfillIdle {
 		log.Printf("search: the backfill of the old database did not stop in time; going on without it")
 	}
 	s.haWriteMu.Lock()
@@ -265,9 +266,26 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 	// is not blocked by our own reader (keep liveFile until SQLite closes).
 	s.ha.closeLive("")
 
+	dbPath := filepath.Join(realDir, "herd.db")
+	var (
+		preSwapPrevDir    string
+		preSwapBackupPath string
+		swapCommitted     bool
+	)
+	defer func() {
+		if !swapCommitted && preSwapBackupPath != "" {
+			_ = os.Remove(preSwapBackupPath)
+		}
+	}()
+
 	// Checkpoint the live WAL before closing so the preserved pre-swap database
 	// is self-contained and passes integrity_check. Abort before swapping if
 	// checkpointing fails so we never overwrite herd.db without a clean copy.
+	// When a stuck search backfill still holds oldSup.db's single pool connection
+	// and an open transaction on the live inode, checkpointing on preSwapDB would
+	// deadlock and hardlinking the live inode would expose the backup to the
+	// backfill's post-switch writes; preserve via VACUUM INTO on a separate
+	// connection instead so the switch still succeeds without losing the copy.
 	var preSwapDB *sql.DB
 	if s.sup != nil && s.sup.db != nil {
 		preSwapDB = s.sup.db
@@ -276,10 +294,19 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		preSwapDB = s.ha.db
 		s.ha.mu.RUnlock()
 	}
-	if preSwapDB != nil {
-		res, err := walCheckpoint(preSwapDB, "TRUNCATE")
+	if !backfillIdle {
+		vCtx, vCancel := context.WithTimeout(ctx, 10*time.Second)
+		preSwapPrevDir, preSwapBackupPath, err = preservePreSwapDBVacuum(vCtx, realDir, dbPath)
+		vCancel()
 		if err != nil {
-			return fmt.Errorf("checkpoint pre-swap herd.db: %w", err)
+			return fmt.Errorf("preserve pre-swap herd.db: %w", err)
+		}
+	} else if preSwapDB != nil {
+		cpCtx, cpCancel := context.WithTimeout(ctx, 10*time.Second)
+		res, cpErr := walCheckpointCtx(cpCtx, preSwapDB, "TRUNCATE")
+		cpCancel()
+		if cpErr != nil {
+			return fmt.Errorf("checkpoint pre-swap herd.db: %w", cpErr)
 		}
 		if res.Busy != 0 || res.Checkpointed < res.Log {
 			return fmt.Errorf("checkpoint pre-swap herd.db incomplete (busy=%d log=%d checkpointed=%d)", res.Busy, res.Log, res.Checkpointed)
@@ -315,22 +342,39 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		_ = oldHADB.Close()
 		closedDBs[oldHADB] = true
 	}
-	dbPath := filepath.Join(realDir, "herd.db")
 
 	s.ha.releaseLiveFile()
 	commitSwapDB := func(src, dst string) error {
-		prevDir, backupPath, err := preservePreSwapDB(realDir, dst, src)
-		if err != nil {
-			return fmt.Errorf("preserve pre-swap herd.db: %w", err)
+		prevDir, backupPath := preSwapPrevDir, preSwapBackupPath
+		if backupPath == "" {
+			var preserveErr error
+			prevDir, backupPath, preserveErr = preservePreSwapDB(realDir, dst, src)
+			if preserveErr != nil {
+				return fmt.Errorf("preserve pre-swap herd.db: %w", preserveErr)
+			}
+		} else {
+			oldFI, statErr := os.Lstat(dst)
+			if statErr == nil {
+				newFI, newErr := os.Lstat(src)
+				if newErr != nil {
+					return newErr
+				}
+				if os.SameFile(oldFI, newFI) {
+					return errors.New("incoming snapshot shares inode with live herd.db")
+				}
+			} else if !os.IsNotExist(statErr) {
+				return statErr
+			}
 		}
 		_ = os.Remove(dst + "-wal")
 		_ = os.Remove(dst + "-shm")
 		if err := os.Rename(src, dst); err != nil {
-			if backupPath != "" {
+			if backupPath != "" && preSwapBackupPath == "" {
 				_ = os.Remove(backupPath)
 			}
 			return err
 		}
+		swapCommitted = true
 		if prevDir != "" {
 			prunePreSwapDBs(prevDir, haPrevDBKeep)
 		}
@@ -490,6 +534,79 @@ func preservePreSwapDB(realDir, dbPath, incomingPath string) (prevDir, backupPat
 			return "", "", errors.Join(linkErr, copyErr)
 		}
 	}
+	return prevDir, backupPath, nil
+}
+
+// preservePreSwapDBVacuum creates a self-contained copy of dbPath under
+// <realDir>/ha-prev-db/ via SQLite VACUUM INTO on a separate connection.
+// Used when a stuck search backfill holds oldSup.db's connection so we cannot
+// checkpoint/hardlink the live inode without blocking or exposing the backup
+// to post-switch backfill commits.
+func preservePreSwapDBVacuum(ctx context.Context, realDir, dbPath string) (prevDir, backupPath string, err error) {
+	oldFI, err := os.Lstat(dbPath)
+	if os.IsNotExist(err) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if oldFI.Mode()&os.ModeSymlink != 0 || !oldFI.Mode().IsRegular() {
+		return "", "", fmt.Errorf("refusing non-regular pre-swap database %q", dbPath)
+	}
+	prevDir, err = ensureNoSymlinkSubdir(realDir, haPrevDBDir)
+	if err != nil {
+		return "", "", err
+	}
+	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
+	name := "herd-" + stamp + ".db"
+	backupPath = filepath.Join(prevDir, name)
+	for seq := 1; ; seq++ {
+		if _, statErr := os.Lstat(backupPath); os.IsNotExist(statErr) {
+			break
+		}
+		name = fmt.Sprintf("herd-%s-%d.db", stamp, seq)
+		backupPath = filepath.Join(prevDir, name)
+	}
+	tmpPath := filepath.Join(prevDir, haAtomicTempPrefix+"vacuum-"+randomToken()+".db")
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	dsn, err := sqliteFileDSN(dbPath, "_pragma=busy_timeout(2000)")
+	if err != nil {
+		return "", "", err
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return "", "", err
+	}
+	db.SetMaxOpenConns(1)
+	_, execErr := db.ExecContext(ctx, "VACUUM INTO ?", tmpPath)
+	closeErr := db.Close()
+	if execErr != nil {
+		return "", "", errors.Join(execErr, closeErr)
+	}
+	if closeErr != nil {
+		return "", "", closeErr
+	}
+	if err := os.Chmod(tmpPath, oldFI.Mode().Perm()); err != nil {
+		return "", "", err
+	}
+	if f, openErr := os.Open(tmpPath); openErr == nil {
+		syncErr := f.Sync()
+		cErr := f.Close()
+		if err := errors.Join(syncErr, cErr); err != nil {
+			return "", "", err
+		}
+	} else {
+		return "", "", openErr
+	}
+	if err := os.Rename(tmpPath, backupPath); err != nil {
+		return "", "", err
+	}
+	cleanup = false
 	return prevDir, backupPath, nil
 }
 
