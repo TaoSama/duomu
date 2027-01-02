@@ -539,13 +539,43 @@ test("docking space shrinking the reading area bottom does not hide a near-botto
   // ResizeObserver fires after layout shrinks clip.bottom to 566; bar must stay visible.
   h.triggerResize(h.forms["super-composer"]);
   assert.equal(h.bar.hidden, false);
-  // Genuine user scroll past pre-dock bottom (614) hides the bar; scrolling back restores it.
+  // Genuine user scroll past pre-dock bottom (614) hides the bar AND removes
+  // chat-quote-above / --prompt-quote-space without oscillating; scrolling back restores it.
   selTop = 620;
   h.triggerResize(h.forms["super-composer"]);
   assert.equal(h.bar.hidden, true);
+  assert.equal(h.forms["super-composer"].classList.contains("chat-quote-above"), false);
+  assert.equal(h.forms["super-composer"].style.getPropertyValue("--prompt-quote-space"), "");
+  // Re-running after clip.bottom expands back to 614 must stay hidden (no flicker).
+  h.triggerResize(h.forms["super-composer"]);
+  assert.equal(h.bar.hidden, true);
+  assert.equal(h.forms["super-composer"].classList.contains("chat-quote-above"), false);
+  // Scrolling back into view restores the docked toolbar.
   selTop = 589;
   h.triggerResize(h.forms["super-composer"]);
   assert.equal(h.bar.hidden, false);
+  assert.equal(h.forms["super-composer"].classList.contains("chat-quote-above"), true);
+  assert.notEqual(h.forms["super-composer"].style.getPropertyValue("--prompt-quote-space"), "");
+
+  // When scrolled to the very bottom while docked, removing chat-quote-above
+  // clamps scrollTop down by bottomSlack (shifting content down by 48px).
+  // A selection 10px above clip.top would jump back into view (+38px) if hidden,
+  // so it stays docked instead of bouncing; once far enough off top (<= clip.top - 48)
+  // it hides cleanly with zero gap and never toggles back.
+  h.superThread.scrollHeight = 2000;
+  Object.defineProperty(h.superThread, "clientHeight", {
+    get: () => (h.forms["super-composer"].classList.contains("chat-quote-above") ? 464 : 512),
+    configurable: true,
+  });
+  h.superThread.scrollTop = 1536; // maxDocked = 2000 - 464
+  selTop = 102 - 28; // r.bottom = 102 - 10 (within 48px clamp window of visibleTop=102)
+  h.triggerResize(h.forms["super-composer"]);
+  assert.equal(h.bar.hidden, false);
+  assert.equal(h.forms["super-composer"].classList.contains("chat-quote-above"), true);
+  selTop = 102 - 70; // r.bottom = 102 - 52 (past 48px clamp window: stays off top even after clamp)
+  h.triggerResize(h.forms["super-composer"]);
+  assert.equal(h.bar.hidden, true);
+  assert.equal(h.forms["super-composer"].classList.contains("chat-quote-above"), false);
 });
 
 test("touch selection with quick buttons off docks above visible composer (never chat-quote-dock or top)", () => {

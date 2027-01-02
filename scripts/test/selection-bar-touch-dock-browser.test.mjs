@@ -452,28 +452,196 @@ test("near-bottom history selection stays docked and clickable without scroll ju
         assert.ok(Math.abs(state.scrollTop - picked.beforeScrollTop) <= 1, `${tag}: reading area must not jump (${state.scrollTop} vs ${picked.beforeScrollTop})`);
         assert.equal(state.copyHit, true, `${tag}: copy button must remain clickable`);
 
-        // Actively scrolling the selection genuinely past the pre-dock bottom hides the bar,
-        // and scrolling it back into view re-shows it.
+        // Actively scrolling the selection genuinely past the pre-dock bottom hides the bar
+        // AND clears chat-quote-above (no blank gap), and scrolling it back re-shows it.
         await page.evaluate(() => {
           const sc = document.querySelector("#super-thread").parentElement;
           sc.scrollTop = Math.max(0, sc.scrollTop - 160);
           sc.dispatchEvent(new Event("scroll"));
         });
-        await page.waitForTimeout(80);
-        const hiddenAfterScrollOut = await page.evaluate(() => document.querySelector(".qbar.chat-quote-bar").hidden);
-        assert.equal(hiddenAfterScrollOut, true, `${tag}: scrolling selection past pre-dock bottom must hide bar`);
+        await page.waitForTimeout(160);
+        const outState = await page.evaluate(() => {
+          const bar = document.querySelector(".qbar.chat-quote-bar");
+          const form = document.querySelector("#super-composer");
+          const cbox = form.querySelector(".cbox");
+          return {
+            hidden: bar.hidden,
+            above: form.classList.contains("chat-quote-above"),
+            space: form.style.getPropertyValue("--prompt-quote-space"),
+            marginTop: parseFloat(getComputedStyle(cbox).marginTop) || 0,
+          };
+        });
+        assert.equal(outState.hidden, true, `${tag}: scrolling selection past pre-dock bottom must hide bar`);
+        assert.equal(outState.above, false, `${tag}: hiding bar must clear chat-quote-above`);
+        assert.equal(outState.space, "", `${tag}: hiding bar must clear --prompt-quote-space`);
+        assert.equal(outState.marginTop, 0, `${tag}: hiding bar must leave zero gap above .cbox`);
 
         await page.evaluate((top) => {
           const sc = document.querySelector("#super-thread").parentElement;
           sc.scrollTop = top;
           sc.dispatchEvent(new Event("scroll"));
         }, picked.beforeScrollTop);
-        await page.waitForTimeout(80);
-        const shownAfterScrollBack = await page.evaluate(() => !document.querySelector(".qbar.chat-quote-bar").hidden);
-        assert.equal(shownAfterScrollBack, true, `${tag}: scrolling selection back must re-show bar`);
+        await page.waitForTimeout(120);
+        const backState = await page.evaluate(() => {
+          const bar = document.querySelector(".qbar.chat-quote-bar");
+          const form = document.querySelector("#super-composer");
+          return { hidden: bar.hidden, above: form.classList.contains("chat-quote-above") };
+        });
+        assert.equal(backState.hidden, false, `${tag}: scrolling selection back must re-show bar`);
+        assert.equal(backState.above, true, `${tag}: scrolling selection back must re-dock above composer`);
         assert.deepEqual(errors, []);
       } finally { await context.close(); }
     }
+  }
+});
+
+test("scrolling selection out of view or keyboard-pushed out clears chat-quote-above gap without edge flicker, and restores on return", async () => {
+  for (const cfg of [
+    { name: "390 main", width: 390, height: 844, hash: "#/duomu", threadSel: "#super-thread", formSel: "#super-composer", bodySel: "#super-thread .chat-quote-body" },
+    { name: "710 main", width: 710, height: 840, hash: "#/duomu", threadSel: "#super-thread", formSel: "#super-composer", bodySel: "#super-thread .chat-quote-body" },
+    { name: "844 land main", width: 844, height: 390, hash: "#/duomu", threadSel: "#super-thread", formSel: "#super-composer", bodySel: "#super-thread .chat-quote-body" },
+    { name: "710 agent", width: 710, height: 840, hash: "#/p/w3%3Ap1", threadSel: "#thread", formSel: "#composer", bodySel: "#thread .msg" },
+  ]) {
+    const { context, page, errors } = await openPage({ width: cfg.width, height: cfg.height, mobile: true, hash: cfg.hash });
+    try {
+      await page.waitForSelector(`${cfg.formSel} .cbox`, { state: "visible" });
+      await page.waitForSelector(cfg.bodySel, { state: "visible" });
+      // Pick an earlier history message so scrolling down to bottom pushes it cleanly off the top.
+      await page.evaluate(({ tSel, bSel }) => {
+        const excluded = "button, summary, input, textarea, select, .reply-write, .settled-block, .rich-card, .md-code-bar, .md-code-fold, .md-table-tools, .thumbs, .att";
+        const thread = document.querySelector(tSel);
+        const scroller = tSel === "#thread" ? thread : thread.parentElement;
+        scroller.scrollTop = 0;
+        const bodies = [...document.querySelectorAll(bSel)];
+        const target = bodies[0];
+        const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+        let node = null;
+        while ((node = walker.nextNode())) {
+          if (node.textContent.trim().length >= 4 && !node.parentElement?.closest(excluded)) break;
+        }
+        const start = node.textContent.search(/\S/);
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, Math.min(start + 6, node.textContent.length));
+        const sel = getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        document.dispatchEvent(new Event("selectionchange"));
+      }, { tSel: cfg.threadSel, bSel: cfg.bodySel });
+
+      await page.locator(".qbar.chat-quote-bar:not([hidden])").waitFor({ state: "visible" });
+      await page.waitForTimeout(120);
+
+      // Scroll to bottom so the selected text goes off the top of the reading area.
+      const scrollCheck = await page.evaluate(({ tSel, fSel }) => new Promise((resolve) => {
+        const thread = document.querySelector(tSel);
+        const scroller = tSel === "#thread" ? thread : thread.parentElement;
+        const form = document.querySelector(fSel);
+        const cbox = form.querySelector(".cbox");
+        const bar = document.querySelector(".qbar.chat-quote-bar");
+        scroller.scrollTop = scroller.scrollHeight;
+        scroller.dispatchEvent(new Event("scroll"));
+        const samples = [];
+        let n = 0;
+        const step = () => {
+          samples.push({
+            hidden: bar.hidden,
+            above: form.classList.contains("chat-quote-above"),
+            marginTop: parseFloat(getComputedStyle(cbox).marginTop) || 0,
+            scrollTop: scroller.scrollTop,
+          });
+          if (++n < 12) requestAnimationFrame(step);
+          else resolve(samples);
+        };
+        requestAnimationFrame(step);
+      }), { tSel: cfg.threadSel, fSel: cfg.formSel });
+
+      const settled = scrollCheck.at(-1);
+      assert.equal(settled.hidden, true, `${cfg.name}: bar must hide when scrolled off top`);
+      assert.equal(settled.above, false, `${cfg.name}: chat-quote-above must clear when scrolled off top`);
+      assert.equal(settled.marginTop, 0, `${cfg.name}: .cbox margin-top must return to 0 (got ${settled.marginTop})`);
+      // No flicker across frames after hiding.
+      const toggles = scrollCheck.slice(2).filter((s) => !s.hidden || s.above).length;
+      assert.equal(toggles, 0, `${cfg.name}: must not flicker back on after hiding (${JSON.stringify(scrollCheck)})`);
+
+      // Scroll back to top: bar returns cleanly in docked position.
+      await page.evaluate((tSel) => {
+        const thread = document.querySelector(tSel);
+        const scroller = tSel === "#thread" ? thread : thread.parentElement;
+        scroller.scrollTop = 0;
+        scroller.dispatchEvent(new Event("scroll"));
+      }, cfg.threadSel);
+      await page.locator(".qbar.chat-quote-bar:not([hidden])").waitFor({ state: "visible" });
+      await page.waitForTimeout(100);
+      const returned = await measureBar(page, cfg.formSel);
+      assert.equal(returned.docked, true, `${cfg.name}: bar must re-dock on scroll back`);
+      assert.equal(returned.formAbove, true, `${cfg.name}: form must restore chat-quote-above on scroll back`);
+      assert.ok(returned.bar.bottom <= returned.cbox.top + 0.5, `${cfg.name}: returned bar sits above cbox`);
+
+      // Edge test at top boundary (just 2px off top, then 4px back in): no flicker or scroll jump.
+      const edge = await page.evaluate(({ tSel, fSel }) => new Promise((resolve) => {
+        const thread = document.querySelector(tSel);
+        const scroller = tSel === "#thread" ? thread : thread.parentElement;
+        const form = document.querySelector(fSel);
+        const bar = document.querySelector(".qbar.chat-quote-bar");
+        const r = getSelection().getRangeAt(0).getBoundingClientRect();
+        const clip = scroller.getBoundingClientRect();
+        const targetOut = Math.round(scroller.scrollTop + (r.bottom - clip.top) + 2);
+        scroller.scrollTop = targetOut;
+        scroller.dispatchEvent(new Event("scroll"));
+        const frames = [];
+        let i = 0;
+        const tick = () => {
+          frames.push({ hidden: bar.hidden, above: form.classList.contains("chat-quote-above"), scrollTop: scroller.scrollTop });
+          if (++i < 10) requestAnimationFrame(tick);
+          else resolve({ targetOut, frames });
+        };
+        requestAnimationFrame(tick);
+      }), { tSel: cfg.threadSel, fSel: cfg.formSel });
+      assert.equal(edge.frames.at(-1).hidden, true, `${cfg.name} top-edge: must hide 2px past top`);
+      assert.equal(edge.frames.at(-1).above, false, `${cfg.name} top-edge: must clear gap 2px past top`);
+      assert.ok(Math.abs(edge.frames.at(-1).scrollTop - edge.targetOut) <= 1, `${cfg.name} top-edge: no scroll jump`);
+      assert.equal(edge.frames.slice(2).filter((f) => !f.hidden || f.above).length, 0, `${cfg.name} top-edge: no flicker`);
+
+      // Keyboard open at 844x390 landscape pushing selection out of view must also clear the gap.
+      if (cfg.name === "844 land main") {
+        await page.evaluate(() => {
+          const sc = document.querySelector("#super-thread").parentElement;
+          sc.scrollTop = 0;
+          sc.dispatchEvent(new Event("scroll"));
+        });
+        await page.locator(".qbar.chat-quote-bar:not([hidden])").waitFor({ state: "visible" });
+        // Scroll the selected line near the lower half so shrinking viewport to 220 pushes it below clip.bottom.
+        await page.evaluate(() => {
+          const sc = document.querySelector("#super-thread").parentElement;
+          const r = getSelection().getRangeAt(0).getBoundingClientRect();
+          const clip = sc.getBoundingClientRect();
+          sc.scrollTop = Math.max(0, sc.scrollTop - Math.max(0, (clip.bottom - 30) - r.bottom));
+          sc.dispatchEvent(new Event("scroll"));
+        });
+        await page.setViewportSize({ width: 844, height: 180 });
+        await page.evaluate(() => {
+          document.documentElement.style.setProperty("--vh", "180px");
+          document.documentElement.classList.add("kb-open");
+          window.dispatchEvent(new Event("resize"));
+        });
+        await page.waitForTimeout(160);
+        const kbState = await page.evaluate(() => {
+          const bar = document.querySelector(".qbar.chat-quote-bar");
+          const form = document.querySelector("#super-composer");
+          const cbox = form.querySelector(".cbox");
+          return {
+            hidden: bar.hidden,
+            above: form.classList.contains("chat-quote-above"),
+            marginTop: parseFloat(getComputedStyle(cbox).marginTop) || 0,
+          };
+        });
+        assert.equal(kbState.hidden, true, "844 land kb-open: bar hides when keyboard pushes selection out");
+        assert.equal(kbState.above, false, "844 land kb-open: chat-quote-above clears when keyboard pushes selection out");
+        assert.equal(kbState.marginTop, 0, "844 land kb-open: zero blank gap above composer");
+      }
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
   }
 });
 

@@ -293,11 +293,14 @@ duomuApp.register(function* (shared) {
     const viewport = window.visualViewport;
     const gap = 8;
     const aboveInset = surface.form.classList.contains("chat-quote-above") ? (surface.form._aboveInset || 0) : 0;
+    const bottomSlack = aboveInset > 0 && Number.isFinite(scroller.scrollTop)
+      && Number.isFinite(scroller.scrollHeight) && Number.isFinite(scroller.clientHeight)
+      ? Math.max(0, Math.min(aboveInset, scroller.scrollTop - Math.max(0, scroller.scrollHeight - scroller.clientHeight - aboveInset)))
+      : 0;
     const visibleTop = Math.max(clip.top, viewport?.offsetTop || 0);
     const visibleBottom = Math.min(clip.bottom + aboveInset, viewport ? viewport.height + viewport.offsetTop : innerHeight);
-    if (!r.height || r.bottom <= visibleTop || r.top >= visibleBottom) {
-      if (pending.mobileMode === "above") bar.hidden = true;
-      else showMode("");
+    if (!r.height || r.bottom <= visibleTop - bottomSlack || r.top >= visibleBottom) {
+      showMode("");
       return;
     }
     bar.style.minHeight = "";
