@@ -90,7 +90,7 @@ func TestKBR4LaneCommitDoesNotOverwriteHumanTrash(t *testing.T) {
 	sp, _ := newKBTestEnv(t)
 	startKBEngineByHand(t, sp)
 	obj := kbJobObject(t, sp)
-	reply := json.RawMessage(`{"summary":"late summary","one_line":"x","importance":"P1","relevance":80,"tags":["t"]}`)
+	reply := json.RawMessage(`{"summary":"late summary","one_line":"x","importance":"P1","relevance":80,"tags":["t"],"points":[]}`)
 	// The first run is rejected by the trash guard; queue a second reply for
 	// the successful lease after the human restores the object.
 	fake := &kbFakeExecutor{replies: []json.RawMessage{reply, reply}}

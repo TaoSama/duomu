@@ -44,7 +44,7 @@ func TestKBGenerationExposesSafeJobErrors(t *testing.T) {
 		{name: "invalid summary", code: "invalid_result", status: http.StatusOK,
 			body: modelReply(`{"summary":"","importance":"P1","one_line":"` + privateEcho + `"}`)},
 		{name: "completed summary", status: http.StatusOK,
-			body: modelReply(`{"summary":"synthetic summary","importance":"P1","relevance":80}`)},
+			body: modelReply(`{"summary":"synthetic summary","importance":"P1","relevance":80,"points":[]}`)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sp, call := newKBTestEnv(t)

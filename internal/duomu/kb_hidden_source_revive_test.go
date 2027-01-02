@@ -566,6 +566,7 @@ func TestKBMixedSourcePointHiddenAcrossMergeMapSearchSummaryAndQA(t *testing.T) 
 			if err := tx2.Commit(); err != nil {
 				t.Fatal(err)
 			}
+			sp.kb.clock = func() time.Time { return base.Add(kbTopicMergeSingleQuiet + time.Second) }
 			var seenPrompt string
 			sp.kb.executor = kbTestCompletion(func(_ context.Context, req kbModelRequest) (json.RawMessage, error) {
 				seenPrompt = req.User
@@ -805,6 +806,8 @@ func TestKBRestoredHiddenPendingCandidateReschedulesAndIndexes(t *testing.T) {
 	}
 	if err := in.fileTopicCandidatesTx(ctx, tx, srcB, json.RawMessage(`{"points":[{
 		"topic":"恢复重排主题","path":["分支B"],"kind":"fact","text":"首批可见条目TOKEN_VISIBLE_B","why":"来源B理由","when":"2026-12-21"
+	},{
+		"topic":"恢复重排主题","path":["分支B"],"kind":"fact","text":"首批可见条目TOKEN_VISIBLE_B2","why":"来源B补充","when":"2026-12-21"
 	}]}`)); err != nil {
 		tx.Rollback()
 		t.Fatal(err)
@@ -844,6 +847,7 @@ func TestKBRestoredHiddenPendingCandidateReschedulesAndIndexes(t *testing.T) {
 	}
 
 	// Pass 2: A MUST be scheduled, merged, and indexed in search_docs + map!
+	sp.kb.clock = func() time.Time { return base.Add(kbTopicMergeSingleQuiet + time.Second) }
 	if err := in.scheduleTopicMerges(); err != nil {
 		t.Fatal(err)
 	}
@@ -918,7 +922,9 @@ func TestKBScheduleTopicMergesNotStarvedByHiddenOnlyPendingTopics(t *testing.T) 
 		t.Fatal(err)
 	}
 	if _, err := sp.db.Exec(`INSERT INTO kb_topic_pending(topic_id,path_json,kind,text,why,when_day,source_kind,source_id,source_day,created_at)
-		VALUES('auto-topic-starve-vis','[]','fact','正常可见候选','正常理由','2026-12-21','chat','src-starve-vis','2026-12-21',99999)`); err != nil {
+		VALUES
+		('auto-topic-starve-vis','[]','fact','正常可见候选','正常理由','2026-12-21','chat','src-starve-vis','2026-12-21',99999),
+		('auto-topic-starve-vis','[]','fact','正常可见候选2','正常理由2','2026-12-21','chat','src-starve-vis','2026-12-21',99999)`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1240,5 +1246,131 @@ func TestKBForgetSourceDropsMixedSourcePointAndClearsTaintedNote(t *testing.T) {
 	var jobs int
 	if err := sp.db.QueryRow("SELECT count(*) FROM kb_jobs WHERE object_id='src-fg-vis' AND lane='topic' AND status='pending'").Scan(&jobs); err != nil || jobs != 1 {
 		t.Fatalf("survivor repairs=%d, err=%v", jobs, err)
+	}
+}
+
+func TestKBHiddenPointNeverRevivesViaCrossTopicDirectAttach(t *testing.T) {
+	cases := []struct {
+		name string
+		hide func(t *testing.T, sp *Super, topicID, srcID string, now int64)
+	}{
+		{
+			name: "sensitive",
+			hide: func(t *testing.T, sp *Super, _, srcID string, _ int64) {
+				if _, err := sp.db.Exec(`UPDATE kb_objects SET sensitive=1 WHERE object_id=?`, srcID); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "excluded",
+			hide: func(t *testing.T, sp *Super, topicID, srcID string, now int64) {
+				if _, err := sp.db.Exec(`INSERT INTO kb_links(from_id,to_id,relation,state,holder,evidence,updated_at)
+					VALUES(?,?,?,?,?,?,?) ON CONFLICT(from_id,to_id,relation) DO UPDATE SET state='excluded',holder='user',updated_at=excluded.updated_at`,
+					topicID, srcID, kbDerivedLinkRelation, kbLinkExcluded, kbWriterUser, "", now); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "expired",
+			hide: func(t *testing.T, sp *Super, _, srcID string, now int64) {
+				if _, err := sp.db.Exec(`UPDATE kb_objects SET expire_at=? WHERE object_id=?`, now-1, srcID); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, _ := newKBTestEnv(t)
+			startKBEngine(t, sp)
+			sp.kb.cancel()
+			sp.kb.wg.Wait()
+
+			base := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+			sp.kb.clock = func() time.Time { return base }
+			in := sp.kb.ingest
+			ctx := context.Background()
+
+			seedKBNode(t, sp, "src-hid-xt", kbKindChat, "旧隐藏来源")
+			seedKBNode(t, sp, "src-pub-xt", kbKindChat, "新公开来源")
+			seedKBNode(t, sp, "auto-topic-hid-xt", kbKindTopic, "旧主题")
+			loadObj := func(id string) *kbObject {
+				obj, err := scanKBObject(sp.db.QueryRow(`SELECT `+kbObjectColumns+` FROM kb_objects WHERE object_id=?`, id))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return obj
+			}
+			srcHid := loadObj("src-hid-xt")
+			srcPub := loadObj("src-pub-xt")
+			oldTopic := loadObj("auto-topic-hid-xt")
+
+			const sharedText = "默认需要复核"
+			const secretWhy = "仅旧来源的私密附注原因"
+			tx, err := sp.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			initPts := []kbStoredTopicPoint{{
+				ID: "p1", Path: []string{"私密子目录"}, Kind: "practice", Text: sharedText, Why: secretWhy, When: "2026-12-19",
+				Sources:   []kbMapSourceRef{{Kind: kbKindChat, ID: srcHid.ID, Day: "2026-12-19"}},
+				CreatedAt: base.Add(-24 * time.Hour).Unix(),
+			}}
+			if _, err := saveKBTopicPointsTx(ctx, tx, oldTopic, initPts, "旧主题说明", base.Unix()); err != nil {
+				tx.Rollback()
+				t.Fatal(err)
+			}
+			if err := tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+
+			tc.hide(t, sp, oldTopic.ID, srcHid.ID, base.Unix())
+
+			// New visible source submits identical text with empty why under a DIFFERENT topic!
+			tx2, err := sp.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := in.fileTopicPointListTx(ctx, tx2, srcPub, []kbTopicPoint{{
+				Topic: "公开新主题",
+				KBPoint: KBPoint{
+					Path: []string{"公开子目录"}, Kind: "practice", Text: sharedText, Why: "", When: "2026-12-20",
+				},
+			}}, "2026-12-20", false, false); err != nil {
+				tx2.Rollback()
+				t.Fatal(err)
+			}
+			if err := tx2.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			if err := in.scheduleTopicMerges(); err != nil {
+				t.Fatal(err)
+			}
+
+			// Old topic must still have 0 visible points and must NOT contain srcPub!
+			oldPts, err := loadKBTopicPoints(sp.db, oldTopic.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oldVis, err := kbVisibleTopicPoints(sp.db, oldTopic.ID, oldPts, base.Unix())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(oldVis) != 0 {
+				t.Fatalf("cross-topic direct-attach revived hidden point in old topic: %+v", oldVis)
+			}
+			// New topic must hold the public point without secretWhy!
+			var newTopicID string
+			if err := sp.db.QueryRow(`SELECT object_id FROM kb_objects WHERE kind='topic' AND title='公开新主题'`).Scan(&newTopicID); err != nil {
+				t.Fatalf("expected new public topic to be created: %v", err)
+			}
+			newPts, err := loadKBTopicPoints(sp.db, newTopicID)
+			if err != nil || len(newPts) != 1 || newPts[0].Why != "" || strings.Contains(newPts[0].Why, secretWhy) {
+				t.Fatalf("unexpected new topic points: %+v (err=%v)", newPts, err)
+			}
+		})
 	}
 }

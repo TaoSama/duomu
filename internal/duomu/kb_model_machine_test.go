@@ -23,7 +23,7 @@ func TestKBOrganizationMachineAndProviderProxy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const providerHost = "organization-provider.invalid"
-			const reply = `{"summary":"proxy-backed summary","importance":"P1","relevance":80}`
+			const reply = `{"summary":"proxy-backed summary","importance":"P1","relevance":80,"points":[]}`
 			var proxyRequests, nodeCalls atomic.Int32
 			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				proxyRequests.Add(1)

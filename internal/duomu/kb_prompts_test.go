@@ -225,7 +225,7 @@ func TestKBKindEnumerationRejected(t *testing.T) {
 			t.Fatalf("item kind %q must be rejected", kind)
 		}
 	}
-	for _, kind := range []string{"dm", "group", "bot", "pr", "issue"} {
+	for _, kind := range []string{"dm", "group", "bot", "doc", "pr", "issue"} {
 		if _, err := RenderKBCompressInput(KBCompressInput{Language: kbLangChinese, Name: "n", Kind: kind, News: "x"}); err != nil {
 			t.Fatalf("compress kind %q must render: %v", kind, err)
 		}

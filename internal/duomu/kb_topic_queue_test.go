@@ -17,7 +17,7 @@ func seedKBMergeQueue(t *testing.T, topics int) *Super {
 		id := fmt.Sprintf("topic-%02d", i)
 		seedKBNode(t, sp, id, kbKindTopic, id)
 		if _, err := sp.db.Exec(`INSERT INTO kb_topic_pending(topic_id,kind,text,source_id,created_at)
-			VALUES(?,'fact','Visible fact','src',1)`, id); err != nil {
+			VALUES(?,'fact','Visible fact','src',1),(?,'fact','Second visible fact','src',1)`, id, id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -44,7 +44,7 @@ func TestKBTopicMergeRestoresUnconsumedBatch(t *testing.T) {
 				if stage == "during-generation" && calls == 1 {
 					setSensitive(true)
 				}
-				return json.RawMessage(`{"ops":[{"op":"add","from":["c1"],"kind":"fact","text":"Visible fact"}]}`), nil
+				return json.RawMessage(`{"ops":[{"op":"add","from":["c1","c2"],"kind":"fact","text":"Visible fact"}]}`), nil
 			})
 			if stage == "legacy-done" {
 				// Older versions completed invalidated claims without consuming the batch.
@@ -60,7 +60,7 @@ func TestKBTopicMergeRestoresUnconsumedBatch(t *testing.T) {
 				}
 				assertKBSourceTestCount(t, sp.db, "SELECT count(*) FROM kb_jobs WHERE lane='topic_merge' AND status='done'", 0)
 			}
-			assertKBSourceTestCount(t, sp.db, "SELECT count(*) FROM kb_topic_pending", 1)
+			assertKBSourceTestCount(t, sp.db, "SELECT count(*) FROM kb_topic_pending", 2)
 			assertKBSourceTestCount(t, sp.db, "SELECT count(*) FROM kb_topic_points", 0)
 			setSensitive(false)
 			for range 4 {

@@ -35,6 +35,7 @@ var kbLegacyDataTables = []string{
 	"kb_project_log",
 	"kb_topic_points",
 	"kb_topic_pending",
+	"kb_point_rejections",
 	"kb_dedupe_verdicts",
 	"kb_items",
 }

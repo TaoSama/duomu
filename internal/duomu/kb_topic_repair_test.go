@@ -191,6 +191,7 @@ func TestKBTopicRepairPreexistingExpiryDoesNotStartBackfill(t *testing.T) {
 
 func TestKBTopicRepairWaitsForCompressionAndLeavesFirstExtractionAlone(t *testing.T) {
 	f := newKBRepairFixture(t)
+	f.kb.settings.LegacyExtract = true
 	f.seed("old")
 	f.seed("new")
 	f.exec("DELETE FROM kb_jobs WHERE object_id='new' AND lane='topic'")

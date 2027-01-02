@@ -83,9 +83,10 @@ type KBPinnedPerson struct {
 type KBCompressInput struct {
 	Language  string
 	Name      string
-	Kind      string // dm | group | bot | pr | issue
+	Kind      string // dm | group | bot | doc | pr | issue
 	Automated bool
 	Projects  []KBKnownProject
+	Topics    []KBTopicRef
 	Tags      []string
 	Summary   string
 	Pinned    string
