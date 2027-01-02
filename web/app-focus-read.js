@@ -51,7 +51,7 @@ duomuApp.register(function* (shared) {
     collapseBtn.setAttribute("data-i18n-tip", "chat.focusReadEnter");
     collapseBtn.setAttribute("data-i18n-aria", "chat.focusReadEnter");
     collapseBtn.setAttribute("aria-pressed", "false");
-    collapseBtn.innerHTML = iconSVG("panel-bottom-close");
+    collapseBtn.innerHTML = iconSVG("scan-text");
     const editor = cbox.querySelector(".composer-editor");
     if (editor && editor.parentElement === cbox) editor.after(collapseBtn);
     else cbox.append(collapseBtn);
@@ -66,7 +66,7 @@ duomuApp.register(function* (shared) {
     restoreBtn.id = "focus-restore-btn";
     restoreBtn.className = "focus-read-restore";
     restoreBtn.hidden = true;
-    restoreBtn.innerHTML = `${iconSVG("panel-bottom-open")}<span class="focus-read-badge" id="focus-restore-badge" aria-hidden="true" hidden></span>`;
+    restoreBtn.innerHTML = `${iconSVG("shrink")}<span class="focus-read-badge" id="focus-restore-badge" aria-hidden="true" hidden></span>`;
     const jump = document.getElementById("super-jump");
     if (jump && jump.parentElement === composer) jump.after(restoreBtn);
     else composer.prepend(restoreBtn);

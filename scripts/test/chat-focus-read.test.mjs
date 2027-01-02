@@ -481,13 +481,19 @@ test("CSS keeps docked task panel reserve and restricts 44px touch expansion to 
   assert.match(css, /padding-bottom:\s*56px/);
 });
 
-test("CSS hides enter button and drops reserved padding whenever top-of-composer bars occupy .cbox", () => {
+test("CSS hides enter button for non-empty top bars and icons use scan-text / shrink", () => {
   const css = readWeb("app-focus-read.css");
-  const hideRule = css.match(/#super-composer\s*>\s*\.cbox:has\([^)]*:is\(([^)]+)\):not\(\[hidden\]\)\)\s*>\s*#focus-composer-btn\s*\{[^}]*display:\s*none/);
-  assert.ok(hideRule, "must hide #focus-composer-btn with a single :has(> :is(...):not([hidden])) condition");
+  const hideRule = css.match(/#super-composer\s*>\s*\.cbox:has\([^)]*:is\(([^)]+)\):not\(\[hidden\],\s*:empty\)\)\s*>\s*#focus-composer-btn\s*\{[^}]*display:\s*none/);
+  assert.ok(hideRule, "must hide #focus-composer-btn with a single :has(> :is(...):not([hidden], :empty)) condition");
   for (const sel of [".topic-draft", ".re-draft", ".opt-link-bar", ".qd", ".files", ".pastes", ".composer-queue-bar", ".prompt-placeholder-bar"]) {
     assert.ok(hideRule[1].includes(sel), `hide condition must cover ${sel}`);
   }
   assert.doesNotMatch(css, /#super-topic-draft:not\(\[hidden\]\)\s*\{[^}]*padding-inline-end/);
-  assert.doesNotMatch(css, /#re-draft[^}]*padding-inline-end:\s*40px/);
+  const icons = readWeb("icons.js");
+  assert.match(icons, /"scan-text":/);
+  assert.match(icons, /"shrink":/);
+  assert.doesNotMatch(icons, /"panel-bottom-(?:close|open)":/);
+  const h = createHarness();
+  assert.match(h.collapseBtn().innerHTML, /scan-text/);
+  assert.match(h.restoreBtn().innerHTML, /shrink/);
 });

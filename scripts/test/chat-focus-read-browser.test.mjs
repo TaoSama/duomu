@@ -477,21 +477,20 @@ test("overlap fix: enter button & reserved space hide for topic/quote/top bars a
     s = await state();
     assert.equal(s.btnVisible, true, "neither: enter button returns");
     assert.equal(s.dockPadEnd, 44, "neither: dock clearance restored");
-    // Other top-of-composer occupants hide button and restore when cleared
+    // Empty container keeps button visible; non-empty hides it; hidden restores it
     for (const sel of [".files", ".pastes", ".prompt-placeholder-bar"]) {
       const res = await page.evaluate((selector) => {
-        const cbox = document.querySelector("#super-composer > .cbox");
-        let el = cbox.querySelector(selector);
-        const created = !el;
-        if (!el) { el = document.createElement("div"); el.className = selector.slice(1); cbox.prepend(el); }
-        el.hidden = false;
-        const hiddenWhileShown = getComputedStyle(document.querySelector("#focus-composer-btn")).display === "none";
-        el.hidden = true;
-        if (created) el.remove();
-        return { hiddenWhileShown, back: getComputedStyle(document.querySelector("#focus-composer-btn")).display !== "none" };
+        const cbox = document.querySelector("#super-composer > .cbox"), btn = document.querySelector("#focus-composer-btn");
+        let el = cbox.querySelector(`:scope > ${selector}`), created = !el;
+        if (!el) { el = Object.assign(document.createElement("div"), { className: selector.slice(1) }); cbox.prepend(el); }
+        el.replaceChildren(); el.hidden = false;
+        const emptyVisible = getComputedStyle(btn).display !== "none";
+        el.append(Object.assign(document.createElement("span"), { textContent: "item" }));
+        const nonEmptyHidden = getComputedStyle(btn).display === "none";
+        el.replaceChildren(); el.hidden = true; if (created) el.remove();
+        return { emptyVisible, nonEmptyHidden, back: getComputedStyle(btn).display !== "none" };
       }, sel);
-      assert.equal(res.hiddenWhileShown, true, `${sel}: enter button must hide`);
-      assert.equal(res.back, true, `${sel}: enter button must return`);
+      assert.deepEqual(res, { emptyVisible: true, nonEmptyHidden: true, back: true }, `${sel} empty/non-empty/hidden`);
     }
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
