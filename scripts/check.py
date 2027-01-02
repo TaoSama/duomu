@@ -95,6 +95,7 @@ BROWSER_TESTS = (
     "scripts/test/workbench-daily-brief-browser.test.mjs",
     "scripts/test/workbench-newtab-browser.test.mjs",
     "scripts/test/hub-ha-browser.test.mjs",
+    "scripts/test/hub-ha-drill-browser.test.mjs",
     "scripts/test/hub-ha-fenced-page-browser.test.mjs",
     "scripts/test/mobile-tasks-page-browser.test.mjs",
     "scripts/test/conn-popover-update-all-browser.test.mjs",
