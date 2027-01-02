@@ -306,8 +306,28 @@ func (s *Server) haPeerLive(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func gzipTo(w io.Writer, r io.Reader) error {
-	gz, err := gzip.NewWriterLevel(w, gzip.BestSpeed)
+// The idle timer is suspended while streaming. Bound each compressed write
+// separately so a stalled peer cannot hold the WAL and liveSendMu forever.
+type liveStreamWriter struct {
+	w    http.ResponseWriter
+	ctrl *http.ResponseController
+}
+
+func (s liveStreamWriter) Write(p []byte) (int, error) {
+	if err := s.ctrl.SetWriteDeadline(time.Now().Add(haLiveKeep)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return 0, err
+	}
+	return s.w.Write(p)
+}
+
+func gzipTo(w http.ResponseWriter, r io.Reader) (err error) {
+	ctrl := http.NewResponseController(w)
+	defer func() {
+		if clearErr := ctrl.SetWriteDeadline(time.Time{}); clearErr != nil && !errors.Is(clearErr, http.ErrNotSupported) {
+			err = errors.Join(err, clearErr)
+		}
+	}()
+	gz, err := gzip.NewWriterLevel(liveStreamWriter{w, ctrl}, gzip.BestSpeed)
 	if err != nil {
 		return err
 	}
