@@ -12,7 +12,23 @@ duomuApp.register(function* (shared) {
   const readable = ".conv-bubble, .gh-body .msg, .gh-tl-body";
   const cardOf = (el) => el?.closest(".conv-card, .doc-card");
   let pending, timer;
-  const hide = () => { pending = null; bar.hidden = true; };
+  const coarseMQ = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : null;
+  const hoverNoneMQ = typeof matchMedia === "function" ? matchMedia("(hover: none)") : null;
+  let lastPointerType = "";
+  const shouldDock = () => {
+    if (lastPointerType === "touch") return true;
+    if (lastPointerType === "mouse") return false;
+    return (coarseMQ || hoverNoneMQ) ? !!(coarseMQ?.matches || hoverNoneMQ?.matches) : !!shared.narrow?.();
+  };
+  document.addEventListener("pointerdown", (e) => {
+    if (e.isPrimary && e.button === 0 && e.pointerType && e.target?.closest?.(readable)) {
+      lastPointerType = e.pointerType;
+    }
+  }, true);
+  document.addEventListener("touchstart", (e) => {
+    if (e.target?.closest?.(readable)) lastPointerType = "touch";
+  }, { capture: true, passive: true });
+  const hide = () => { pending = null; bar.hidden = true; bar.classList.remove("is-docked"); };
 
   document.addEventListener("selectionchange", () => {
     clearTimeout(timer);
@@ -28,14 +44,23 @@ duomuApp.register(function* (shared) {
       const input = card?.querySelector("[data-conv-draft-text], [data-conv-input], [data-gh-input], [data-doc-input]");
       pending = { text, input: input?.disabled ? null : input };
       bar.innerHTML = model.buttons(model.selectionActions("inbox"), "selection");
+      const docked = shouldDock();
+      bar.classList.toggle("is-docked", docked);
       bar.hidden = false;
       const rect = range.getBoundingClientRect();
       const box = bar.getBoundingClientRect();
       const gap = 8;
-      if (shared.narrow()) {
+      if (docked) {
+        const dockEl = input?.closest(".conv-dock") || card;
+        const dockRect = dockEl?.getBoundingClientRect();
         const inputTop = input?.closest(".conv-dock")?.getBoundingClientRect().top || innerHeight;
+        bar.style.left = Math.round(dockRect ? Math.max(gap, dockRect.left + gap) : gap) + "px";
+        bar.style.width = Math.round(dockRect ? Math.max(120, dockRect.width - 2 * gap) : innerWidth - 2 * gap) + "px";
+        bar.style.top = "";
         bar.style.setProperty("--prompt-inbox-bottom", Math.max(gap, innerHeight - inputTop + gap) + "px");
       } else {
+        bar.style.width = "";
+        bar.style.removeProperty("--prompt-inbox-bottom");
         bar.style.left = Math.max(gap, Math.min(rect.left, innerWidth - box.width - gap)) + "px";
         bar.style.top = (rect.top >= box.height + gap ? rect.top - box.height - gap : rect.bottom + gap) + "px";
       }

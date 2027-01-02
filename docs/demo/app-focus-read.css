@@ -221,6 +221,21 @@ html #app #v-duomu.is-focus-read #super-composer > :not(#super-jump):not(#focus-
   }
 }
 
+/* Lift #super-jump above the touch-docked selection bar while composer is hidden */
+#v-duomu.is-focus-read #super-composer.chat-quote-focus-dock > #super-jump {
+  bottom: calc(10px + var(--safe-b, env(safe-area-inset-bottom)) + var(--focus-quote-lift, 48px));
+}
+@media (max-width: 559.98px), (max-width: 599.98px) and (min-height: 500.02px) {
+  body.mob-5tab #v-duomu.is-focus-read #super-composer.chat-quote-focus-dock > #super-jump {
+    bottom: calc(10px + var(--focus-quote-lift, 48px));
+  }
+}
+@media (min-width: 1025px) {
+  #v-duomu.is-focus-read #super-composer.chat-quote-focus-dock > #super-jump {
+    bottom: calc(14px + var(--focus-quote-lift, 48px));
+  }
+}
+
 /* Alert micro-badge on #focus-restore-btn (only rendered when alert > 0 or draft exists) */
 .focus-read-badge {
   position: absolute;

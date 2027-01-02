@@ -51,7 +51,7 @@ function makeMessage(thread, { selectableClass = ".msg" } = {}) {
   return { msg, body };
 }
 
-function surfacesHarness() {
+function surfacesHarness({ coarse = null, hoverNone = null, promptButtonsOn = false } = {}) {
   const listeners = {};
   const timers = new Map();
   const noop = () => {};
@@ -82,6 +82,12 @@ function surfacesHarness() {
   const forms = {};
   for (const id of ["super-composer", "run-composer", "x-composer", "composer"]) {
     const form = makeEl({ id });
+    form.style = {
+      _props: new Map(),
+      setProperty(k, v) { this._props.set(k, v); },
+      removeProperty(k) { this._props.delete(k); },
+      getPropertyValue(k) { return this._props.get(k) || ""; },
+    };
     form.querySelector = (s) => (s === ".cbox" ? cbox : form._qs?.[s] ?? null);
     forms[id] = form;
   }
@@ -108,6 +114,7 @@ function surfacesHarness() {
   const calls = { toDuomu: [], threadQuote: [], threadApply: [], copy: [], toast: [] };
   const shared = {
     ico: (name) => `<svg data-icon="${name}"></svg>`, narrow: () => false, view: "collie",
+    promptButtonsOn: () => promptButtonsOn,
     renderSuper: noop,
     get topicReaderName() { return active === "topic" ? "Release" : ""; },
     scroller: (el) => el,
@@ -148,6 +155,11 @@ function surfacesHarness() {
     innerHeight: 900,
     duomuShareStorage: { newID: () => "q1" },
     Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    ...(coarse !== null || hoverNone !== null ? {
+      matchMedia: (q) => ({
+        matches: q === "(pointer: coarse)" ? !!coarse : q === "(hover: none)" ? !!hoverNone : false,
+      }),
+    } : {}),
   };
   vm.runInNewContext(source, context);
 
@@ -193,7 +205,7 @@ function surfacesHarness() {
   const superMsg = makeMessage(superThread, { selectableClass: ".chat-quote-body" });
   superMsg.msg.dataset.id = "e1";
   return {
-    bindings, events, emit, selection, bar, cbox, forms, calls, shared,
+    bindings, events, emit, selection, bar, cbox, forms, nodes, calls, shared,
     buttons: { copy: copyButton, main: mainButton, toDuomu: toDuomuButton },
     superMsg,
     topicThread, topicMsg: makeMessage(topicThread, { selectableClass: ".chat-quote-body" }),
@@ -201,6 +213,7 @@ function surfacesHarness() {
     paneMsg: makeMessage(paneThread),
     selectIn, clickMain, clickButton, clickEvent, emitLangChange, setClock,
     setExtWritable(writable) { forms["x-composer"].hidden = !writable; cboxHidden = !writable; },
+    setCboxHidden(hidden) { cboxHidden = hidden; },
   };
 }
 
@@ -427,4 +440,75 @@ test("a docked mobile toolbar keeps the composer footprint and grows upward for 
   h.selectIn("topic", h.topicMsg.body, "Desktop");
   assert.equal(h.bar.style.minHeight, "");
   assert.equal(h.forms["run-composer"].classList.contains("chat-quote-dock"), false);
+});
+
+test("wide touch screen (unfolded foldable) docks above composer even when narrow() is false", () => {
+  const h = surfacesHarness({ coarse: true, hoverNone: true, promptButtonsOn: true });
+  h.shared.narrow = () => false;
+  h.cbox.getBoundingClientRect = () => ({
+    left: 12, right: 698, width: 686, top: 720, bottom: 828, height: 108,
+  });
+  h.bar.getBoundingClientRect = () => ({ height: 42, width: 686 });
+  h.selectIn("super", h.superMsg.body, "Foldable unfolded selection");
+  assert.equal(h.bar.hidden, false);
+  assert.equal(h.bar.classList.contains("is-docked"), true);
+  assert.equal(h.forms["super-composer"].classList.contains("chat-quote-above"), true);
+  assert.equal(h.bar.style.left, "12px");
+  assert.equal(h.bar.style.width, "686px");
+});
+
+test("hybrid device follows input pointerType: mouse floats and touch docks regardless of width", () => {
+  const h = surfacesHarness({ coarse: true, hoverNone: false, promptButtonsOn: true });
+  h.shared.narrow = () => false;
+  h.cbox.getBoundingClientRect = () => ({
+    left: 12, right: 698, width: 686, top: 720, bottom: 828, height: 108,
+  });
+  // Mouse selection on a coarse-capable hybrid device keeps the floating bar.
+  h.events.pointerdown({
+    target: h.superMsg.body, isPrimary: true, button: 0, pointerType: "mouse", pointerId: 2, preventDefault: () => {},
+  });
+  h.selectIn("super", h.superMsg.body, "Mouse selection on hybrid");
+  assert.equal(h.bar.classList.contains("is-docked"), false);
+  assert.equal(h.forms["super-composer"].classList.contains("chat-quote-above"), false);
+  assert.equal(h.bar.style.width, "");
+
+  // Touch selection on a fine-primary hybrid laptop docks the bar.
+  const laptop = surfacesHarness({ coarse: false, hoverNone: false, promptButtonsOn: true });
+  laptop.shared.narrow = () => false;
+  laptop.cbox.getBoundingClientRect = () => ({
+    left: 330, right: 1110, width: 780, top: 760, bottom: 868, height: 108,
+  });
+  laptop.bar.getBoundingClientRect = () => ({ height: 42, width: 780 });
+  laptop.events.pointerdown({
+    target: laptop.superMsg.body, isPrimary: true, button: 0, pointerType: "touch", pointerId: 3, preventDefault: () => {},
+  });
+  laptop.selectIn("super", laptop.superMsg.body, "Touch selection on hybrid laptop");
+  assert.equal(laptop.bar.classList.contains("is-docked"), true);
+  assert.equal(laptop.forms["super-composer"].classList.contains("chat-quote-above"), true);
+  assert.equal(laptop.bar.style.left, "330px");
+  assert.equal(laptop.bar.style.width, "780px");
+});
+
+test("text-only focus-read mode on touch docks at bottom clear of the round exit button and lifts #super-jump", () => {
+  const h = surfacesHarness({ coarse: true, hoverNone: true, promptButtonsOn: true });
+  h.shared.narrow = () => false;
+  h.setCboxHidden(true);
+  const view = makeEl({ id: "v-duomu" });
+  view.getBoundingClientRect = () => ({ top: 0, bottom: 840, left: 0, right: 710, width: 710, height: 840 });
+  h.nodes["#super-thread"]._rect = { top: 0, bottom: 840, left: 0, right: 710, width: 710, height: 840 };
+  h.forms["super-composer"].parentElement = view;
+  const restoreBtn = makeEl({ id: "focus-restore-btn" });
+  restoreBtn.getBoundingClientRect = () => ({ top: 798, bottom: 830, left: 666, right: 698, width: 32, height: 32 });
+  h.nodes["#v-duomu.is-focus-read #focus-restore-btn:not([hidden])"] = restoreBtn;
+  h.bar.getBoundingClientRect = () => ({ height: 42, width: 642 });
+  h.selectIn("super", h.superMsg.body, "Focus-read touch selection");
+  assert.equal(h.bar.hidden, false);
+  assert.equal(h.bar.classList.contains("is-docked"), true);
+  assert.equal(h.forms["super-composer"].classList.contains("chat-quote-focus-dock"), true);
+  const left = parseFloat(h.bar.style.left);
+  const width = parseFloat(h.bar.style.width);
+  const top = parseFloat(h.bar.style.top);
+  assert.ok(left + width <= 666 - 12, `bar right (${left + width}) must stay clear of exit button (666)`);
+  assert.ok(top > 700, `bar must dock near the bottom, got top=${top}`);
+  assert.ok(parseFloat(h.forms["super-composer"].style.getPropertyValue("--focus-quote-lift")) >= 40);
 });

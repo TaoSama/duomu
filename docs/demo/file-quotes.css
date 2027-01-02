@@ -82,13 +82,16 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
 .thread .msg.user .qs .re:not(.chat-quote-sent) a.re-who:hover { text-decoration-color: var(--user-fg); }
 .thread .msg.user .qs .q-r { display: block; margin-top: 2px; color: var(--user-fg); font-size: var(--fs-meta); line-height: 1.45; white-space: normal; }
 
+/* touch-docked selection bar: anchored at the bottom on any width/orientation */
+:root { --qt-row-clear: calc(41px + max(8px, var(--safe-b, env(safe-area-inset-bottom)))); }
+.qbar.is-docked:not(.chat-quote-bar) { z-index: 50; left: 8px; right: auto; top: auto !important; bottom: calc(10px + env(safe-area-inset-bottom)); padding: 4px; border-radius: calc(14px * var(--round)); }
+.qbar.is-docked button { padding: 0 12px; }
+.qbar.is-docked .q-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.qbar.is-docked button.q-main { background: var(--accent); color: var(--on-accent); }
+.qbar.is-docked button.q-main:hover { background: var(--accent); color: var(--on-accent); }
+#app.has-file.has-qt-row ~ .qbar.is-docked:not(.chat-quote-bar) { bottom: var(--qt-row-clear); }
+
 @media (max-width: 599.98px), (max-height: 500px) and (pointer: coarse) {
-  /* the reader covers the screen here (z-index 50): its quote bar comes after it on that layer, the send-to menu (51) stays above the bar */
-  .qbar:not(.chat-quote-bar) { z-index: 50; left: 8px !important; right: 8px; top: auto !important; bottom: calc(10px + env(safe-area-inset-bottom)); padding: 4px; border-radius: calc(14px * var(--round)); }
-  .qbar button { padding: 0 12px; }
-  .qbar .q-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  .qbar button.q-main { background: var(--accent); color: var(--on-accent); }
-  .qbar button.q-main:hover { background: var(--accent); color: var(--on-accent); }
   .qd-note { height: var(--input-h) !important; }
   .qt-menu { z-index: 51; left: 8px !important; right: 8px; width: auto; top: auto !important; bottom: 8px; }
 }
@@ -115,8 +118,6 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
   #app.has-file ~ .toasts:has(.for-file) { bottom: calc(10px + env(safe-area-inset-bottom)); }
   .qt-menu { bottom: calc(8px + env(safe-area-inset-bottom)); }
   /* bottom-anchored overlays sit above the reader's send-to row (8px + 24px button + 1px rule + bottom padding) and leave an 8px gap */
-  :root { --qt-row-clear: calc(41px + max(8px, var(--safe-b, env(safe-area-inset-bottom)))); }
-  #app.has-file.has-qt-row ~ .qbar:not(.chat-quote-bar),
   #app.has-file.has-qt-row ~ .toasts:has(.for-file),
   #app.has-file.has-qt-row ~ .qt-menu { bottom: var(--qt-row-clear); }
   /* grow the tap target to 44px without changing the line's visual height; chat quotes keep their legacy inline size */

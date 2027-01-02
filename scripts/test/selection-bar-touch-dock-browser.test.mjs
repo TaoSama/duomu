@@ -1,0 +1,322 @@
+// Browser regressions for touch-docked selection toolbar across folded phone,
+// phone landscape, unfolded foldable (sidebar closed & open), desktop mouse,
+// hybrid touch/mouse, agent session page, text-only focus-read mode, zh/en,
+// and keyboard-open emulation.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { after, before, test } from "node:test";
+import { isPageError, openDemoPage } from "./activity-log-browser-harness.mjs";
+
+let browser;
+
+before(async () => {
+  const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
+  assert.ok(playwright, "Run scripts/check.sh to provision Playwright");
+  const { chromium } = createRequire(import.meta.url)(playwright);
+  browser = await chromium.launch({ executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined });
+});
+after(async () => { await browser?.close(); });
+
+async function openPage({ width, height, mobile, hash = "#/duomu", lang = "zh" }) {
+  const errors = [];
+  const locale = lang === "en" ? "en-US" : "zh-CN";
+  const { context, page } = await openDemoPage(browser, { width, height, mobile, hash, locale });
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => { if (isPageError(m)) errors.push(m.text()); });
+  page.setDefaultTimeout(8000);
+  if (lang === "en") {
+    await page.evaluate(() => { globalThis.DuomuI18n?.setPref?.("en"); });
+    await page.waitForTimeout(80);
+  }
+  return { context, page, errors };
+}
+
+async function selectVisibleText(page, selector, { pointerType = "" } = {}) {
+  await page.evaluate(() => {
+    getSelection().removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await page.waitForSelector(".qbar.chat-quote-bar", { state: "hidden" });
+
+  await page.evaluate(({ sel, pt }) => {
+    const bodies = [...document.querySelectorAll(sel)];
+    const target = bodies.find((el) => {
+      const r = el.getBoundingClientRect();
+      return r.height > 12 && r.top >= 80 && r.bottom <= innerHeight - 160;
+    }) || bodies.at(-1);
+    if (!target) throw new Error(`no selectable element for ${sel}`);
+    target.scrollIntoView({ block: "center" });
+    const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+    let node = null;
+    while ((node = walker.nextNode())) {
+      if (node.textContent.trim().length >= 4 && !node.parentElement?.closest("button, summary, input, textarea, select, .md-code-bar, .thumbs, .att")) break;
+    }
+    if (!node) throw new Error(`no text node inside ${sel}`);
+    const start = node.textContent.search(/\S/);
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, Math.min(start + 8, node.textContent.length));
+    const rect = range.getBoundingClientRect();
+    if (pt) {
+      const hit = node.parentElement || target;
+      hit.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, cancelable: true, isPrimary: true, button: 0,
+        pointerType: pt, pointerId: 11, clientX: rect.left + 4, clientY: rect.top + 4,
+      }));
+      hit.dispatchEvent(new PointerEvent("pointerup", {
+        bubbles: true, cancelable: true, isPrimary: true, button: 0,
+        pointerType: pt, pointerId: 11, clientX: rect.right - 2, clientY: rect.top + 4,
+      }));
+    }
+    const selObj = getSelection();
+    selObj.removeAllRanges();
+    selObj.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+  }, { sel: selector, pt: pointerType });
+
+  await page.locator(".qbar.chat-quote-bar:not([hidden])").waitFor({ state: "visible" });
+  await page.waitForTimeout(60);
+}
+
+async function measureBar(page, formSel = "#super-composer") {
+  return page.evaluate((fSel) => {
+    const rect = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+    };
+    const bar = document.querySelector(".qbar.chat-quote-bar");
+    const form = document.querySelector(fSel);
+    const cbox = form?.querySelector(".cbox");
+    const ptx = document.querySelector("#ptx-bar:not([hidden])");
+    const pend = document.querySelector("#pending-wrap:not([hidden])");
+    const jump = document.querySelector("#super-jump:not([hidden]), #jump:not([hidden])");
+    const restore = document.querySelector("#focus-restore-btn:not([hidden])");
+    const btns = [...bar.querySelectorAll("button")].map((b) => {
+      const r = b.getBoundingClientRect();
+      const span = b.querySelector("span");
+      return {
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+        left: r.left,
+        right: r.right,
+        labelVisible: span ? getComputedStyle(span).display !== "none" : false,
+        isMain: b.classList.contains("q-main"),
+        bg: getComputedStyle(b).backgroundColor,
+      };
+    });
+    const spanGap = btns.length >= 2 ? btns.at(-1).right - btns[0].left : 0;
+    return {
+      docked: bar.classList.contains("is-docked"),
+      formAbove: !!form?.classList.contains("chat-quote-above"),
+      formFocusDock: !!form?.classList.contains("chat-quote-focus-dock"),
+      justifyContent: getComputedStyle(bar).justifyContent,
+      bar: rect(bar),
+      cbox: rect(cbox),
+      ptx: rect(ptx),
+      pend: rect(pend),
+      jump: rect(jump),
+      restore: rect(restore),
+      btns,
+      spanGap,
+      overflowX: document.documentElement.scrollWidth > innerWidth,
+      selRect: getSelection().rangeCount ? rect(getSelection().getRangeAt(0)) : null,
+    };
+  }, formSel);
+}
+
+const overlap = (a, b, pad = 0) => !!(a && b
+  && a.left < b.right + pad && a.right + pad > b.left
+  && a.top < b.bottom + pad && a.bottom + pad > b.top);
+
+test("unfolded foldable (710, sidebar closed & open) and landscape (844) match folded (390) docked toolbar without covering topic/pinned/composer/jump", async () => {
+  // Baseline: folded phone 390x844
+  let folded;
+  {
+    const { context, page, errors } = await openPage({ width: 390, height: 844, mobile: true });
+    try {
+      await page.waitForSelector("#super-composer .cbox", { state: "visible" });
+      await selectVisibleText(page, "#super-thread .chat-quote-body");
+      folded = await measureBar(page);
+      assert.equal(folded.docked, true);
+      assert.equal(folded.formAbove, true);
+      assert.equal(folded.overflowX, false);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  }
+
+  for (const cfg of [
+    { name: "foldable 710 sidebar closed", width: 710, height: 840, mobile: true, openSidebar: false, lang: "zh" },
+    { name: "foldable 710 sidebar open", width: 710, height: 840, mobile: true, openSidebar: true, lang: "zh" },
+    { name: "foldable 710 EN", width: 710, height: 840, mobile: true, openSidebar: false, lang: "en" },
+    { name: "landscape 844x390", width: 844, height: 390, mobile: true, openSidebar: false, lang: "zh" },
+  ]) {
+    const { context, page, errors } = await openPage(cfg);
+    try {
+      await page.waitForSelector("#super-composer .cbox", { state: "visible" });
+      if (cfg.openSidebar) {
+        const toggle = page.locator("#v-duomu .sidebar-toggle").first();
+        if (await toggle.isVisible()) await toggle.click();
+        await page.waitForTimeout(160);
+      }
+      // Scroll up slightly so #super-jump is visible, and ensure pinned/pending bar is visible if present.
+      await page.evaluate(() => {
+        const sc = document.querySelector("#super-thread")?.parentElement;
+        if (sc) { sc.scrollTop = Math.max(0, sc.scrollHeight - sc.clientHeight - 400); sc.dispatchEvent(new Event("scroll")); }
+      });
+      await page.waitForTimeout(120);
+      await selectVisibleText(page, "#super-thread .chat-quote-body");
+      const m = await measureBar(page);
+      assert.equal(m.docked, true, `${cfg.name}: must be docked`);
+      assert.equal(m.formAbove, true, `${cfg.name}: form must use chat-quote-above`);
+      assert.equal(m.overflowX, false, `${cfg.name}: no horizontal overflow`);
+      // Width follows .cbox closely.
+      assert.ok(Math.abs(m.bar.left - m.cbox.left) <= 1, `${cfg.name}: bar.left (${m.bar.left}) must match cbox.left (${m.cbox.left})`);
+      assert.ok(Math.abs(m.bar.width - m.cbox.width) <= 1, `${cfg.name}: bar.width (${m.bar.width}) must match cbox.width (${m.cbox.width})`);
+      // Exact folded layout: same button count, order, size, compact cluster (not stretched apart).
+      assert.equal(m.btns.length, folded.btns.length, `${cfg.name}: same button count as folded`);
+      assert.ok(Math.abs(m.spanGap - folded.spanGap) <= 2, `${cfg.name}: buttons must not stretch apart (${m.spanGap} vs folded ${folded.spanGap})`);
+      assert.equal(m.btns.every((b) => b.height === 32 && b.width === 32 && !b.labelVisible), true, `${cfg.name}: buttons must match folded 32x32 icon-only`);
+      assert.equal(m.btns.find((b) => b.isMain).bg, folded.btns.find((b) => b.isMain).bg, `${cfg.name}: main quote button keeps accent fill`);
+      // Must not cover .cbox, topic row (#ptx-bar), pinned/pending bar (#pending-wrap), or #super-jump.
+      assert.ok(m.bar.bottom <= m.cbox.top + 0.5, `${cfg.name}: bar must sit above cbox`);
+      if (m.ptx && m.ptx.height > 0) assert.equal(overlap(m.bar, m.ptx), false, `${cfg.name}: bar must not cover topic row`);
+      if (m.pend && m.pend.height > 0) assert.equal(overlap(m.bar, m.pend), false, `${cfg.name}: bar must not cover pinned/pending bar`);
+      if (m.jump && m.jump.height > 0) {
+        assert.equal(overlap(m.bar, m.jump), false, `${cfg.name}: bar must not cover jump button`);
+        const hit = await page.evaluate(() => {
+          const j = document.querySelector("#super-jump:not([hidden])");
+          const r = j.getBoundingClientRect();
+          const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          return !!el && j.contains(el);
+        });
+        assert.equal(hit, true, `${cfg.name}: #super-jump must stay clickable`);
+      }
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  }
+});
+
+test("desktop mouse keeps floating toolbar unchanged, and hybrid mouse vs touch switches cleanly", async () => {
+  // Pure desktop 1440 with mouse
+  {
+    const { context, page, errors } = await openPage({ width: 1440, height: 900, mobile: false });
+    try {
+      await page.waitForSelector("#super-composer .cbox", { state: "visible" });
+      await selectVisibleText(page, "#super-thread .chat-quote-body", { pointerType: "mouse" });
+      const m = await measureBar(page);
+      assert.equal(m.docked, false, "desktop mouse must float");
+      assert.equal(m.formAbove, false);
+      assert.ok(m.bar.width < m.cbox.width - 50, "floating toolbar must not stretch to composer width");
+      assert.equal(m.btns.some((b) => b.labelVisible), true, "desktop floating toolbar keeps text labels");
+      assert.ok(Math.abs(m.bar.bottom - m.selRect.top) < 40 || Math.abs(m.bar.top - m.selRect.bottom) < 40, "desktop toolbar floats near selection");
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  }
+
+  // Hybrid device (710 touch-capable): mouse selection floats, touch selection docks
+  {
+    const { context, page, errors } = await openPage({ width: 710, height: 840, mobile: true });
+    try {
+      await page.waitForSelector("#super-composer .cbox", { state: "visible" });
+      await selectVisibleText(page, "#super-thread .chat-quote-body", { pointerType: "mouse" });
+      const asMouse = await measureBar(page);
+      assert.equal(asMouse.docked, false, "hybrid mouse selection must float");
+      assert.equal(asMouse.formAbove, false);
+      assert.ok(asMouse.bar.width < asMouse.cbox.width - 50, "hybrid mouse selection must float compactly near selection");
+      assert.ok(Math.abs(asMouse.bar.bottom - asMouse.selRect.top) < 40 || Math.abs(asMouse.bar.top - asMouse.selRect.bottom) < 40, "hybrid mouse selection floats near selection");
+
+      await selectVisibleText(page, "#super-thread .chat-quote-body", { pointerType: "touch" });
+      const asTouch = await measureBar(page);
+      assert.equal(asTouch.docked, true, "hybrid touch selection must dock");
+      assert.equal(asTouch.formAbove, true);
+      assert.ok(Math.abs(asTouch.bar.width - asTouch.cbox.width) <= 1);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  }
+});
+
+test("agent session page and text-only focus-read mode dock cleanly on unfolded foldable without covering exit or jump buttons", async () => {
+  // Agent session page on unfolded foldable 710
+  {
+    const { context, page, errors } = await openPage({ width: 710, height: 840, mobile: true, hash: "#/p/w3%3Ap1" });
+    try {
+      await page.waitForSelector("#composer .cbox", { state: "visible" });
+      await page.waitForSelector("#thread .msg", { state: "visible" });
+      await selectVisibleText(page, "#thread .msg");
+      const m = await measureBar(page, "#composer");
+      assert.equal(m.docked, true, "agent session page must dock on unfolded foldable");
+      assert.equal(m.formAbove, true);
+      assert.ok(Math.abs(m.bar.left - m.cbox.left) <= 1);
+      assert.ok(Math.abs(m.bar.width - m.cbox.width) <= 1);
+      assert.ok(m.bar.bottom <= m.cbox.top + 0.5);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  }
+
+  // Text-only focus-read mode on folded 390 and unfolded 710
+  for (const shape of [
+    { name: "focus-read 390", width: 390, height: 844, mobile: true },
+    { name: "focus-read 710", width: 710, height: 840, mobile: true },
+  ]) {
+    const { context, page, errors } = await openPage(shape);
+    try {
+      await page.waitForSelector("#focus-composer-btn", { state: "visible" });
+      await page.locator("#focus-composer-btn").click();
+      await page.waitForSelector("#focus-restore-btn", { state: "visible" });
+      await page.evaluate(() => {
+        const sc = document.querySelector("#super-thread")?.parentElement;
+        if (sc) { sc.scrollTop = Math.max(0, sc.scrollHeight - sc.clientHeight - 400); sc.dispatchEvent(new Event("scroll")); }
+      });
+      await page.waitForTimeout(120);
+      await selectVisibleText(page, "#super-thread .chat-quote-body");
+      const m = await measureBar(page, "#super-composer");
+      assert.equal(m.docked, true, `${shape.name}: must dock`);
+      assert.equal(m.formFocusDock, true, `${shape.name}: must use focus-bottom dock`);
+      assert.ok(m.bar.bottom > shape.height - 100, `${shape.name}: must dock near bottom`);
+      assert.ok(m.bar.right <= m.restore.left - 8, `${shape.name}: bar right (${m.bar.right}) must clear exit button (${m.restore.left})`);
+      assert.equal(overlap(m.bar, m.restore, 6), false, `${shape.name}: bar must clear exit button touch hit area`);
+      if (m.jump && m.jump.height > 0) {
+        assert.equal(overlap(m.bar, m.jump), false, `${shape.name}: bar must not cover #super-jump in focus-read`);
+        assert.ok(m.jump.bottom <= m.bar.top - 4, `${shape.name}: #super-jump must sit above docked bar`);
+      }
+      const exitHit = await page.evaluate(() => {
+        const b = document.querySelector("#focus-restore-btn");
+        const r = b.getBoundingClientRect();
+        const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !!el && b.contains(el);
+      });
+      assert.equal(exitHit, true, `${shape.name}: round exit button must stay clickable`);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  }
+});
+
+test("keyboard-open emulation keeps toolbar docked above composer without overlapping selection or composer", async () => {
+  for (const cfg of [
+    { name: "phone 390 kb-open", width: 390, height: 844, kbHeight: 460, resizesVisual: false },
+    { name: "foldable 710 kb-open", width: 710, height: 840, kbHeight: 470, resizesVisual: true },
+    { name: "landscape 844 kb-open", width: 844, height: 390, kbHeight: 220, resizesVisual: false },
+  ]) {
+    const { context, page, errors } = await openPage({ width: cfg.width, height: cfg.height, mobile: true });
+    try {
+      await page.waitForSelector("#super-composer .cbox", { state: "visible" });
+      if (!cfg.resizesVisual) await page.setViewportSize({ width: cfg.width, height: cfg.kbHeight });
+      await page.evaluate(({ h, rv }) => {
+        document.documentElement.style.setProperty("--vh", h + "px");
+        document.documentElement.classList.add("kb-open");
+        if (rv) document.documentElement.classList.add("split-typing");
+        window.dispatchEvent(new Event("resize"));
+      }, { h: cfg.kbHeight, rv: cfg.resizesVisual });
+      await page.waitForTimeout(100);
+      await selectVisibleText(page, "#super-thread .chat-quote-body");
+      const m = await measureBar(page);
+      assert.equal(m.docked, true, `${cfg.name}: must stay docked with keyboard open`);
+      assert.equal(m.formAbove, true, `${cfg.name}: must stay above composer with keyboard open`);
+      assert.ok(m.bar.top >= 0 && m.bar.bottom <= cfg.kbHeight + 1, `${cfg.name}: bar must remain in visible viewport above keyboard`);
+      assert.ok(m.bar.bottom <= m.cbox.top + 0.5, `${cfg.name}: bar must clear .cbox`);
+      assert.equal(m.overflowX, false, `${cfg.name}: no horizontal overflow`);
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  }
+});

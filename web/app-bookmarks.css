@@ -29,6 +29,8 @@
 
 /* 2. 划词浮条 .chat-quote-bar 里的「存为书签」按钮（位于「侧边聊天」之前；沿用原生 .qbar button 尺寸） */
 .chat-quote-bar button[data-bm-selection] .bm-sel-short { display: none; }
+.chat-quote-bar.is-docked button[data-bm-selection] .bm-sel-long { display: none; }
+.chat-quote-bar.is-docked button[data-bm-selection] .bm-sel-short { display: inline; }
 .chat-quote-bar button[data-bm-selection] { color: var(--t-secondary); }
 .chat-quote-bar button[data-bm-selection]:hover { color: var(--fg); }
 
@@ -491,8 +493,6 @@ mark.bm-jump-mark.is-fading {
 
 /* 9. 移动端触控断点的触控热区规则（严格限制在移动/粗指针媒体查询内） */
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .chat-quote-bar button[data-bm-selection] .bm-sel-long { display: none; }
-  .chat-quote-bar button[data-bm-selection] .bm-sel-short { display: inline; }
   .bm-panel-tools { position: relative; z-index: 1; }
   .inbox-search.bm-search { position: relative; z-index: 1; }
   .inbox-search.bm-search > input { padding-top: 12px; padding-bottom: 8px; margin-top: -12px; margin-bottom: -8px; }
