@@ -411,6 +411,11 @@ func TestActivityLine(t *testing.T) {
 			screen: "• Thinking…\n\n• Queued follow-up inputs\n  ↳ [collie] 1 new event\n    alt + ↑ edit last queued message\n\n› Ask Codex to do anything",
 			want:   "Thinking…",
 		},
+		{
+			kind:   "codex",
+			screen: "• Thinking…\n\n• Queued follow-up inputs\n  ↳ [collie] 1 new event\n    shift+← edit last queued message\n\n› Ask Codex to do anything",
+			want:   "Thinking…",
+		},
 	}
 	for _, tc := range kindCases {
 		text, meta := activityLineForKind(tc.kind, tc.screen)

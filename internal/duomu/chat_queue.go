@@ -79,12 +79,16 @@ func agyQueuePreview(screen string) []string {
 const codexChatSubmitHint = " (press esc to interrupt and send immediately)"
 
 var (
-	codexChatEditHintRe = regexp.MustCompile(
-		`^(?:(?:alt|option|⌥)\s*\+\s*(?:↑|up)|↑)\s+edit(?:\s+(?:last\s+)?queued(?:\s+messages?)?)?$` +
-			`|^press\s+\S+\s+to\s+edit\s+(?:last\s+)?queued(?:\s+messages?)?$` +
-			`|^tab\s+to\s+queue(?:\s+messages?)?$`,
+	codexChatKeyHintPrefixRe = regexp.MustCompile(
+		`^(?:` +
+			`(?:shift|alt|option|opt|ctrl|control|cmd|command|super|meta)(?:\s*\+\s*(?:shift|alt|option|opt|ctrl|control|cmd|command|super|meta))*\s*\+\s*(?:↑|↓|←|→|up|down|left|right|tab|esc|enter|return|space|backspace|delete|del|home|end|pgup|pgdn|pageup|pagedown|f(?:1[0-2]|[1-9])|[a-z0-9])` +
+			`|[⇧⌥⌃⌘](?:\s*\+?\s*[⇧⌥⌃⌘])*(?:\s*\+?\s*)?(?:↑|↓|←|→|up|down|left|right|tab|esc|enter|return|space|backspace|delete|del|home|end|pgup|pgdn|pageup|pagedown|f(?:1[0-2]|[1-9])|[a-z0-9])` +
+			`|↑` +
+			`)\s+`,
 	)
-	codexInternalCollieRe = regexp.MustCompile(
+	codexChatPressHintPrefixRe = regexp.MustCompile(`^press\s+(?:\S+|\S+\s*\+\s*\S+)\s+to\s+`)
+	codexChatTabQueueHintRe    = regexp.MustCompile(`^tab\s+to\s+queue(?:\s+messages?)?$`)
+	codexInternalCollieRe      = regexp.MustCompile(
 		`(?i)^\[collie\](?:` +
 			`\s+\d+\s+new\s+events?(?:\b|$|\s|…|\.\.\.)` +
 			`|\s*(?:…|\.\.\.)$` +
@@ -131,8 +135,104 @@ func codexChatHeaderKindOf(raw string) codexChatHeaderKind {
 	return codexChatHeaderNone
 }
 
-func isCodexChatEditHint(raw string) bool {
-	return codexChatEditHintRe.MatchString(strings.ToLower(strings.TrimSpace(raw)))
+func codexChatEditActionFull(action string) bool {
+	switch action {
+	case "edit", "edit queued", "edit queued message", "edit queued messages",
+		"edit last queued", "edit last queued message", "edit last queued messages":
+		return true
+	default:
+		return false
+	}
+}
+
+func codexChatEditActionClipped(action string) bool {
+	if len(action) < 2 {
+		return false
+	}
+	return strings.HasPrefix("edit last queued messages", action) ||
+		strings.HasPrefix("edit queued messages", action)
+}
+
+func codexChatEditHintAction(low string) (string, bool) {
+	if loc := codexChatKeyHintPrefixRe.FindStringIndex(low); loc != nil {
+		return low[loc[1]:], true
+	}
+	if loc := codexChatPressHintPrefixRe.FindStringIndex(low); loc != nil {
+		return low[loc[1]:], true
+	}
+	return "", false
+}
+
+func isCodexChatIndentedHintLine(raw string) bool {
+	if !strings.HasPrefix(raw, "  ") {
+		return false
+	}
+	line := strings.TrimSpace(raw)
+	if line == "" {
+		return false
+	}
+	return !strings.HasPrefix(line, "↳ ") && !strings.HasPrefix(line, "▸ ") &&
+		!strings.HasPrefix(line, "• ") && !strings.HasPrefix(line, "◦ ")
+}
+
+func isCodexChatEditHint(raw string, maxWidth int) bool {
+	if !isCodexChatIndentedHintLine(raw) {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(raw))
+	if codexChatTabQueueHintRe.MatchString(low) {
+		return true
+	}
+	action, ok := codexChatEditHintAction(low)
+	if !ok {
+		return false
+	}
+	if codexChatEditActionFull(action) {
+		return true
+	}
+	clipped := false
+	for _, ell := range []string{"…", "..."} {
+		if trimmed, cut := strings.CutSuffix(action, ell); cut {
+			action = strings.TrimSpace(trimmed)
+			clipped = true
+			break
+		}
+	}
+	if !clipped && (maxWidth <= 0 || cells(raw) < maxWidth-2) {
+		return false
+	}
+	return codexChatEditActionClipped(action)
+}
+
+func isCodexChatWrappedEditHint(prevRaw, raw string, maxWidth int) bool {
+	if !isCodexChatIndentedHintLine(prevRaw) || !isCodexChatIndentedHintLine(raw) {
+		return false
+	}
+	prevLow := strings.ToLower(strings.TrimSpace(prevRaw))
+	curLow := strings.ToLower(strings.TrimSpace(raw))
+	action, ok := codexChatEditHintAction(prevLow + " " + curLow)
+	if !ok {
+		return false
+	}
+	validAction := codexChatEditActionFull(action)
+	if !validAction {
+		clipped := false
+		for _, ell := range []string{"…", "..."} {
+			if trimmed, cut := strings.CutSuffix(action, ell); cut {
+				action = strings.TrimSpace(trimmed)
+				clipped = true
+				break
+			}
+		}
+		if clipped || (maxWidth > 0 && cells(raw) >= maxWidth-2) {
+			validAction = codexChatEditActionClipped(action)
+		}
+	}
+	if !validAction {
+		return false
+	}
+	firstWord, _, _ := strings.Cut(curLow, " ")
+	return maxWidth > 0 && cells(prevRaw)+1+cells(firstWord) >= maxWidth-2
 }
 
 func isCodexChatHeaderContinuation(raw string) bool {
@@ -162,7 +262,7 @@ func codexChatRowsHaveMarker(rows []codexChatQueueLine) bool {
 	return false
 }
 
-func scanCodexChatQueueSection(lines []string, start int) (rows []codexChatQueueLine, secStart, secEnd, next int, sawEditHint, sawArrow, sawMarkedTri bool, header codexChatHeaderKind) {
+func scanCodexChatQueueSection(lines []string, start, maxWidth int) (rows []codexChatQueueLine, secStart, secEnd, next int, sawEditHint, sawArrow, sawMarkedTri bool, header codexChatHeaderKind) {
 	secStart, secEnd = -1, -1
 	blanks := 0
 	mark := func(i int) {
@@ -186,16 +286,28 @@ func scanCodexChatQueueSection(lines []string, start int) (rows []codexChatQueue
 			header = h
 			return rows, secStart, secEnd, i - 1, sawEditHint, sawArrow, sawMarkedTri, header
 		}
-		if isCodexChatEditHint(raw) {
-			mark(i)
-			sawEditHint = true
-			continue
+		if len(rows) == 0 && !sawEditHint {
+			if isCodexChatEditHint(raw, maxWidth) {
+				mark(i)
+				sawEditHint = true
+				continue
+			}
+			if i > 0 {
+				prevRaw := strings.TrimRight(lines[i-1], " \t")
+				if isCodexChatWrappedEditHint(prevRaw, raw, maxWidth) {
+					mark(i)
+					mark(i - 1)
+					sawEditHint = true
+					i--
+					continue
+				}
+			}
 		}
 		if isCodexChatHeaderContinuation(raw) && i > 0 && codexChatHeaderKindOf(lines[i-1]) == codexChatHeaderSubmit {
 			mark(i)
 			continue
 		}
-		if line == "⇧← to answer" || line == "shift+← to answer" || queuedQuestionRe.MatchString(line) {
+		if line == "⇧← to answer" || line == "shift+← to answer" || line == "shift + ← to answer" || queuedQuestionRe.MatchString(line) {
 			mark(i)
 			continue
 		}
@@ -326,7 +438,7 @@ func codexChatQueuedRawWithRange(screen string) (items []string, blockStart, blo
 	}
 	wrapWidth := max(maxWidth-4, 72)
 
-	rows, secStart, secEnd, next, sawEditHint, sawArrow, sawMarkedTri, header := scanCodexChatQueueSection(lines, top-1)
+	rows, secStart, secEnd, next, sawEditHint, sawArrow, sawMarkedTri, header := scanCodexChatQueueSection(lines, top-1, maxWidth)
 	validFirst := false
 	switch header {
 	case codexChatHeaderSubmit, codexChatHeaderFollowUp:
@@ -340,7 +452,7 @@ func codexChatQueuedRawWithRange(screen string) (items []string, blockStart, blo
 		blockStart, blockEnd = secStart, secEnd
 	}
 	if header == codexChatHeaderFollowUp && next >= 0 {
-		prevRows, prevStart, prevEnd, _, _, _, _, prevHeader := scanCodexChatQueueSection(lines, next)
+		prevRows, prevStart, prevEnd, _, _, _, _, prevHeader := scanCodexChatQueueSection(lines, next, maxWidth)
 		if prevHeader == codexChatHeaderSubmit && codexChatRowsHaveMarker(prevRows) {
 			sections = append(sections, groupCodexChatQueueRows(prevRows, wrapWidth))
 			if blockStart < 0 || prevStart < blockStart {
