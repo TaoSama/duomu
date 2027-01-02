@@ -6,11 +6,10 @@
   const key = "duomu.inlineNotices.snoozed.v1";
   const read = () => model.readSnoozed(undefined, key);
   const write = records => model.writeSnoozed(records, undefined, key);
-  const encoder = new TextEncoder();
+  let encoder, records;
   // Keep diagnostic text, conversation names and model IDs out of storage.
-  const digest = value => globalThis.duomuXferHash.createSha256().update(encoder.encode(value)).hex();
+  const digest = value => globalThis.duomuXferHash.createSha256().update((encoder ??= new TextEncoder()).encode(value)).hex();
   const noticeId = id => id.includes(":") ? id.split(":")[0] + ":" + digest(id) : id;
-  let records = read();
   window.addEventListener("storage", event => {
     if (event.key === key || event.key === null) records = read();
   });
@@ -39,6 +38,7 @@
 
   // Only an observed recovery should pass null. A missing snapshot is not a recovery.
   globalThis.duomuInlineNotice = (name, state) => {
+    records ??= read();
     const id = noticeId(name);
     if (state == null) {
       forget(id);
@@ -55,6 +55,7 @@
 
   // Lists can observe several independent recoveries in one authoritative refresh.
   globalThis.duomuInlineNotice.reconcile = (group, active) => {
+    records ??= read();
     const ids = new Set(active.map(noticeId));
     for (const id of Object.keys(records)) {
       if (id.startsWith(group + ":") && !ids.has(id)) forget(id);
