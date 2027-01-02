@@ -454,11 +454,153 @@ func TestDreamPromptOfflineScopeAndWorkbenchSnapshots(t *testing.T) {
 	prompt := sp.renderDreamPrompt(at, bin)
 	// The hub reads the two skill lines back out of the journal.
 	mustInclude(t, prompt, "[collie] Dream.", "可做成 skill：", "可改进 skill：",
-		"'/opt/test tools/duomu' list", "dreams/2026-01-02-0304.md")
+		"running-session snapshot in dream/input.md", "dreams/2026-01-02-0304.md")
+	if strings.Contains(prompt, "'/opt/test tools/duomu' list") {
+		t.Fatalf("dream prompt must not tell the offline pass to run list:\n%s", prompt)
+	}
 	if strings.Contains(prompt, "wb/index.md") || strings.Contains(prompt, "{{") {
 		t.Fatalf("workbench disabled or prompt placeholders unresolved: %s", prompt)
 	}
 	turnOnWorkbench(t, h)
 	prompt = sp.renderDreamPrompt(at, bin)
 	mustInclude(t, prompt, "wb/index.md", "7. Workbench.")
+}
+
+func TestDreamInputIncludesRunningSessionSnapshot(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	now := time.Now()
+	sp.mu.Lock()
+	sp.st.Workers["active-worker"] = &Worker{
+		Name:      "active-worker",
+		Kind:      "claude",
+		Status:    "working",
+		Thread:    mainThread,
+		Task:      "check nightly build",
+		CreatedAt: now,
+	}
+	sp.st.Threads[mainThread] = &Thread{
+		ID:          mainThread,
+		LastAt:      now,
+		Subscribers: []string{"active-worker"},
+	}
+	sp.st.Timers = append(sp.st.Timers, &Timer{
+		ID:      "tm1",
+		Spec:    "0 9 * * *",
+		Text:    "morning standup check",
+		Enabled: true,
+		NextRun: now.Add(time.Hour),
+	})
+	sp.mu.Unlock()
+
+	if err := sp.writeDreamInput(context.Background()); err != nil {
+		t.Fatalf("writeDreamInput: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(sp.routerDir(), "dream", "input.md"))
+	if err != nil {
+		t.Fatalf("read dream input: %v", err)
+	}
+	got := string(b)
+	mustInclude(t, got,
+		"## Running sessions and timers (Hub snapshot)",
+		"\nmachines:\n",
+		"workers:",
+		"active-worker",
+		"check nightly build",
+		"threads:",
+		mainThread,
+		"timers:",
+		`tm1 "0 9 * * *"`,
+		"morning standup check",
+	)
+	if strings.Contains(got, "duomu spawn") {
+		t.Fatalf("dream input snapshot must not tell dream session to run duomu spawn:\n%s", got)
+	}
+	if !strings.Contains(sp.List(), "duomu spawn") {
+		t.Fatalf("sp.List() header unexpectedly changed:\n%s", sp.List())
+	}
+}
+
+func TestDreamInputRunningSnapshotTruncation(t *testing.T) {
+	t.Run("exact_cutoff_line", func(t *testing.T) {
+		var raw strings.Builder
+		raw.WriteString("machines (pass the name to `duomu spawn -machine`):\n")
+		raw.WriteString("  hub            online   Hub  home=/home/test\n")
+		raw.WriteString("workers:\n")
+		for i := range 20 {
+			fmt.Fprintf(&raw, "  worker-%02d      claude   working  thread=chat:main  task description %02d\n", i, i)
+		}
+		raw.WriteString("threads:\n")
+		raw.WriteString("  chat:main                    last=01-02 12:00 subscribers=worker-00\n")
+		raw.WriteString("timers:\n")
+		raw.WriteString("  tm1 \"0 9 * * *\" next=01-03 09:00 → standup\nsecond line\n")
+
+		const limit = 600
+		got := formatDreamRunningSnapshot(raw.String(), limit)
+		if len(got) > limit {
+			t.Fatalf("len(got) = %d, want <= %d:\n%s", len(got), limit, got)
+		}
+		if strings.Contains(got, "duomu spawn") {
+			t.Fatalf("truncated snapshot leaked spawn hint:\n%s", got)
+		}
+		if !strings.HasPrefix(got, "machines:\n") {
+			t.Fatalf("truncated snapshot missing neutral machines header:\n%s", got)
+		}
+		lines := strings.Split(got, "\n")
+		last := lines[len(lines)-1]
+		if last != dreamRunningSnapshotCutoff {
+			t.Fatalf("last line = %q, want %q\nfull:\n%s", last, dreamRunningSnapshotCutoff, got)
+		}
+		// Every kept line must match an original complete line (cut on line boundary).
+		origLines := strings.Split(strings.Replace(strings.TrimRight(raw.String(), "\n"),
+			"machines (pass the name to `duomu spawn -machine`):", "machines:", 1), "\n")
+		for i, line := range lines[:len(lines)-1] {
+			if line != origLines[i] {
+				t.Fatalf("line %d = %q, want %q (not cut cleanly on line boundary)", i, line, origLines[i])
+			}
+		}
+	})
+
+	t.Run("writeDreamInput_enforces_snapshot_budget", func(t *testing.T) {
+		sp, _, _ := newPendingTestEnv(t)
+		now := time.Now()
+		sp.mu.Lock()
+		for i := range 220 {
+			name := fmt.Sprintf("w-%03d", i)
+			sp.st.Workers[name] = &Worker{
+				Name:      name,
+				Kind:      "claude",
+				Status:    "working",
+				Thread:    mainThread,
+				Task:      fmt.Sprintf("check nightly worker task number %03d with details", i),
+				CreatedAt: now,
+			}
+		}
+		sp.mu.Unlock()
+
+		if err := sp.writeDreamInput(context.Background()); err != nil {
+			t.Fatalf("writeDreamInput: %v", err)
+		}
+		b, err := os.ReadFile(filepath.Join(sp.routerDir(), "dream", "input.md"))
+		if err != nil {
+			t.Fatalf("read dream input: %v", err)
+		}
+		got := string(b)
+		_, rest, ok := strings.Cut(got, "## Running sessions and timers (Hub snapshot)\n\n")
+		if !ok {
+			t.Fatalf("missing snapshot heading:\n%s", got)
+		}
+		section, _, ok := strings.Cut(rest, "\n\n## Chat with the human")
+		if !ok {
+			t.Fatalf("missing chat heading after snapshot:\n%s", got)
+		}
+		if len(section) > dreamRunningSnapshotBudget {
+			t.Fatalf("snapshot section len = %d, want <= %d", len(section), dreamRunningSnapshotBudget)
+		}
+		if strings.Contains(section, "duomu spawn") {
+			t.Fatalf("snapshot section contains duomu spawn:\n%s", section)
+		}
+		if !strings.HasSuffix(section, "\n"+dreamRunningSnapshotCutoff) {
+			t.Fatalf("snapshot section missing cutoff line:\n%s", section)
+		}
+	})
 }

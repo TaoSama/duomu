@@ -11,6 +11,45 @@ import (
 	"time"
 )
 
+const (
+	dreamRunningSnapshotBudget = 16 << 10
+	dreamRunningSnapshotCutoff = "... (further entries left out for length; a missing entry does not mean it has ended.)"
+)
+
+// formatDreamRunningSnapshot strips the CLI spawn hint from the Hub's list
+// output and caps the snapshot section at maxBytes on a line boundary.
+func formatDreamRunningSnapshot(raw string, maxBytes int) string {
+	if strings.HasPrefix(raw, "machines (") {
+		if i := strings.Index(raw, ":\n"); i > 0 {
+			raw = "machines:\n" + raw[i+2:]
+		}
+	}
+	raw = strings.TrimRight(raw, "\n")
+	if maxBytes <= 0 || len(raw) <= maxBytes {
+		return raw
+	}
+	lines := strings.Split(raw, "\n")
+	keep := 0
+	used := 0
+	for k, line := range lines {
+		if k > 0 {
+			used++
+		}
+		used += len(line)
+		if used+1+len(dreamRunningSnapshotCutoff) > maxBytes {
+			break
+		}
+		keep = k + 1
+	}
+	for keep > 0 && !strings.HasPrefix(lines[keep-1], "  ") {
+		keep--
+	}
+	if keep == 0 {
+		return dreamRunningSnapshotCutoff
+	}
+	return strings.Join(lines[:keep], "\n") + "\n" + dreamRunningSnapshotCutoff
+}
+
 // writeDreamInput condenses what happened since the last dream into dream/input.md.
 func (sp *Super) writeDreamInput(ctx context.Context) error {
 	since := sp.lastDream()
@@ -21,6 +60,10 @@ func (sp *Super) writeDreamInput(ctx context.Context) error {
 		}
 		return since.Format("2006-01-02 15:04")
 	}())
+
+	b.WriteString("## Running sessions and timers (Hub snapshot)\n\n")
+	b.WriteString(formatDreamRunningSnapshot(sp.listWithOptions(true), dreamRunningSnapshotBudget))
+	b.WriteString("\n\n")
 
 	b.WriteString("## Chat with the human and Duomu's event log\n\n")
 	sp.mu.Lock()
