@@ -91,6 +91,10 @@ func (o *kbOwnerRuntime) refreshLocked(ctx context.Context, cfg kbOwnerConfig, a
 	if cfg.Recovery != nil {
 		view.Recovery = o.model.recovery.current.Load()
 	}
+	// The cached catalog view may predate this heartbeat's list. Take the
+	// revision and the count together from the live checker instead.
+	list := o.engine.group.block.Load()
+	view.GroupRevision, view.GroupPending = list.revision, list.pending.Load()
 	view.ModelOutcomeInstance, view.ModelOutcomes = o.model.snapshotOutcomes()
 	return view, nil
 }
@@ -122,7 +126,7 @@ func (o *kbOwnerRuntime) configureLease(ctx context.Context, cfg kbOwnerConfig) 
 			return nil, err
 		}
 	}
-	o.engine.group.setBlock(cfg.GroupBlock)
+	o.engine.group.setBlock(cfg.GroupBlock, cfg.GroupRevision)
 	if !cfg.Settings.Enabled {
 		o.model.clear()
 	}
@@ -197,8 +201,7 @@ func (o *kbOwnerRuntime) readViewLocked(ctx context.Context) (kbOwnerView, error
 		generation.WarningSince, generation.State, lastErr = since, "error", warning
 	}
 	ingestion, err := o.engine.ingestionStatus(ctx)
-	return kbOwnerView{Status: status, Error: lastErr, Rev: rev, Generation: generation, Ingestion: ingestion,
-		GroupPending: o.engine.group.pending.Load()}, err
+	return kbOwnerView{Status: status, Error: lastErr, Rev: rev, Generation: generation, Ingestion: ingestion}, err
 }
 
 func (o *kbOwnerRuntime) applyConfigLocked(cfg kbOwnerConfig) error {

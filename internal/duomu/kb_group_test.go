@@ -127,7 +127,7 @@ func TestKBGroupSettingsNeedAList(t *testing.T) {
 	if code := post(kbGroupSettings{Block: []kbGroupBlock{{Text: "A", Mention: true}}}); code != http.StatusUnprocessableEntity {
 		t.Errorf("a single letter = %d, want 422", code)
 	}
-	in := kbGroupSettings{Enabled: true, Block: []kbGroupBlock{{Text: " 甲项目 ", Mention: true}, {Text: "甲项目", Mention: true}, {Text: ""}}}
+	in := kbGroupSettings{Block: []kbGroupBlock{{Text: " 甲项目 ", Mention: true}, {Text: "甲项目", Mention: true}, {Text: ""}}}
 	if code := post(in); code != http.StatusOK {
 		t.Fatalf("save = %d", code)
 	}
@@ -135,7 +135,7 @@ func TestKBGroupSettingsNeedAList(t *testing.T) {
 		t.Errorf("saving over a newer version = %d, want 409", code)
 	}
 	cfg, err := sp.kbGroupSettings()
-	if err != nil || !cfg.Enabled || len(cfg.Block) != 1 || cfg.Block[0].Text != "甲项目" {
+	if err != nil || cfg.Enabled || len(cfg.Block) != 1 || cfg.Block[0].Text != "甲项目" {
 		t.Errorf("stored = %+v, %v", cfg, err)
 	}
 }
@@ -473,7 +473,7 @@ func TestKBGroupSearchOnAnotherComputer(t *testing.T) {
 		t.Fatal(err)
 	}
 	stepKBPlacement(t, p)
-	if block := remote.kb.group.block.Load(); block == nil || len(*block) != 1 || (*block)[0].Text != "丙丁乙" {
+	if block := remote.kb.group.block.Load(); block == nil || len(block.lines) != 1 || block.lines[0].Text != "丙丁乙" {
 		t.Errorf("the list on the other computer = %v", block)
 	}
 	if err := node.pauseEpoch(p.view.Load().Epoch); err != nil {
