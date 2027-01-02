@@ -3950,6 +3950,10 @@ func (m *haManager) standbyPullWhenDue(ctx context.Context, primaryURL string, p
 
 func (m *haManager) runStandbyLoop(ctx context.Context) {
 	if strings.TrimSpace(m.opts.PrimaryURL) == "" {
+		if m.Role() == "primary" {
+			_ = m.ArbitrateLeaseOnce(ctx)
+			m.runLeaseLoop(ctx)
+		}
 		return
 	}
 	primaryURL, err := m.normalizeRemoteHAURL(m.opts.PrimaryURL)
@@ -3963,6 +3967,9 @@ func (m *haManager) runStandbyLoop(ctx context.Context) {
 		m.cancelActiveStandbyPullLocked()
 		m.mu.Unlock()
 	}()
+	if m.Role() == "primary" {
+		_ = m.ArbitrateLeaseOnce(ctx)
+	}
 	go m.runLeaseLoop(ctx)
 	go m.runStandbyHealthLoop(ctx, primaryURL)
 	go m.runUploadLoop(ctx, primaryURL)

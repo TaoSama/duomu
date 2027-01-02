@@ -275,3 +275,60 @@ func TestHAPolicyUnconfirmed(t *testing.T) {
 		t.Fatalf("retry: %v", err)
 	}
 }
+
+func TestHAStandbyPromotedRunLoopImmediateLeaseArbitration(t *testing.T) {
+	const token = "boot-lease"
+	arb := httptest.NewServer(NewHALeaseArbiterHandler(token, nil, t.TempDir()))
+	defer arb.Close()
+
+	// Seed a promoted standby's local state on disk as if it just restarted
+	// while holding primary role with an exclusive lease arbiter configured.
+	s := newTestHAHub(t, "standby", "s-tok", HAOptions{
+		Standby:      true,
+		PrimaryURL:   "http://127.0.0.1:1",
+		AdvertiseURL: "http://127.0.0.1:19999",
+		PeerToken:    token,
+		LeaseURL:     arb.URL,
+	})
+	s.ha.mu.Lock()
+	s.ha.role = "primary"
+	s.ha.cfg.PersistedRole = "primary"
+	s.ha.cfg.Lease = HALease{Epoch: 2, Holder: "standby", HolderID: "primary", HolderURL: s.ha.opts.AdvertiseURL, UpdatedAt: time.Now()}
+	if err := s.ha.saveLocalStateLocked(); err != nil {
+		s.ha.mu.Unlock()
+		t.Fatal(err)
+	}
+	s.ha.mu.Unlock()
+
+	restarted := newHAManager(s.srv, s.ha.db, s.dir, s.ha.opts)
+	if !restarted.needsBootArbitration {
+		t.Fatalf("expected needsBootArbitration=true on restarted promoted standby")
+	}
+	if restarted.AcceptsBusinessWrites() {
+		t.Fatalf("restarted promoted standby must not accept writes before lease arbitration")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		defer close(done)
+		restarted.Run(ctx)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !restarted.AcceptsBusinessWrites() {
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatalf("restarted promoted standby waited too long to open writes (%s; likely sleeping haLeaseRenewMaxInterval)", time.Since(start))
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	elapsed := time.Since(start)
+	cancel()
+	<-done
+	if elapsed >= 2*time.Second {
+		t.Fatalf("expected immediate lease arbitration, took %s", elapsed)
+	}
+}
