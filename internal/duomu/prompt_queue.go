@@ -216,6 +216,12 @@ func codexQueuedRaw(screen string) []string {
 				blanks++
 				continue
 			}
+			if i > 0 {
+				prev := strings.TrimSpace(lines[i-1])
+				if strings.HasPrefix(prev, "↳ ") || strings.HasPrefix(prev, "▸ ") || isCodexQueueHeader(prev) {
+					continue
+				}
+			}
 			break
 		}
 		if isCodexQueueEditHint(line) {
@@ -284,6 +290,48 @@ func screenQueuedRaw(kind, screen string) []string {
 	default:
 		return nil
 	}
+}
+
+// screenHasQueued reports whether screen shows signs of a queued prompt waiting
+// in the agent's composer queue (either a parsed queued entry or an active
+// queue-edit footer below the composer).
+func screenHasQueued(kind, screen string) bool {
+	k := externalKinds[kind]
+	if k == "" || screen == "" || screenAsks(screen) {
+		return false
+	}
+	if len(screenQueuedRaw(k, screen)) > 0 {
+		return true
+	}
+	lines := strings.Split(screen, "\n")
+	_, box, bottom, ok := composerBounds(lines, k)
+	if !ok {
+		return false
+	}
+	if k == "claude" {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(lines[box]), "❯"); ok &&
+			strings.HasPrefix(strings.ToLower(strings.TrimSpace(rest)), agyQueueFooter) {
+			return true
+		}
+	}
+	belowStart := bottom + 1
+	if bottom == len(lines) {
+		belowStart = box + 1
+	}
+	for i := belowStart; i < len(lines); i++ {
+		low := strings.ToLower(strings.TrimSpace(lines[i]))
+		switch k {
+		case "agy":
+			if strings.HasPrefix(low, agyQueueFooter) {
+				return true
+			}
+		case "claude":
+			if claudeQueueFooterLine(lines[i]) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // queuedEventID extracts the leading Duomu event ID ("#tN") from a queued

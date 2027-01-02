@@ -12,9 +12,10 @@ import (
 )
 
 const (
-	receiptReadBackWait   = 15 * time.Second
-	receiptReconcileEvery = 10 * time.Second
-	receiptReconcileFor   = 5 * time.Minute
+	receiptReadBackWait       = 15 * time.Second
+	receiptQueuedReadBackWait = time.Minute
+	receiptReconcileEvery     = 10 * time.Second
+	receiptReconcileFor       = 5 * time.Minute
 )
 
 func (sp *Super) currentReceiptLocked(t *Trigger) bool {
@@ -424,6 +425,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 		readBack *deliveryReadBack
 		baseline *deliveryBaseline
 		outcome  string
+		since    time.Time
 		position int
 	}
 	pending := map[string]map[batchKey][]item{}
@@ -445,17 +447,26 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				}
 				key := batchKey{target, attempt.At}
 				baseline := sp.effectiveDeliveryBaselineLocked(target, t, attempt)
-				batches[key] = append(batches[key], item{t, attempt.ReadBack, baseline, attempt.Outcome, attempt.MidTurnPosition})
+				since := attempt.At
+				if !attempt.OutcomeAt.IsZero() {
+					since = attempt.OutcomeAt
+				}
+				batches[key] = append(batches[key], item{t, attempt.ReadBack, baseline, attempt.Outcome, since, attempt.MidTurnPosition})
 			}
 		}
 	}
 	sp.mu.Unlock()
 
-	settle := func(target, pane string, items []item, found, waiting, canAutoRetry bool, screenReject string) {
+	settle := func(target, pane string, items []item, found, waiting, queuedSign, canAutoRetry bool, screenReject string) {
 		readBack := items[0].readBack
 		evidence := deliveryReceipt{Submitted: readBack.Submitted}
 		var reason string
 		until := readBack.Until
+		checkNow := now
+		if cur := sp.now(); cur.After(checkNow) {
+			checkNow = cur
+		}
+		maxUntil := items[0].since.Add(receiptQueuedReadBackWait)
 		switch {
 		case found:
 			evidence.Confirmed = receiptTime()
@@ -466,6 +477,14 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 			// A zero deadline records that an acknowledged submission is
 			// waiting for the current turn, even across a Hub restart.
 			until = time.Time{}
+		case waiting && queuedSign && !items[0].since.IsZero() && checkNow.Before(maxUntil):
+			extended := checkNow.Add(receiptReadBackWait)
+			if extended.After(maxUntil) {
+				extended = maxUntil
+			}
+			if extended.After(until) {
+				until = extended
+			}
 		case until.IsZero():
 			until = now.Add(receiptReadBackWait)
 		case !now.Before(until) || !sp.now().Before(until):
@@ -584,7 +603,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				if a.Pane != pane {
 					// No live agent on this pane: there is no fresh screen to
 					// classify, so let the stored read-back reason decide.
-					settle(key.target, pane, items, false, false, false, "")
+					settle(key.target, pane, items, false, false, false, false, "")
 					continue
 				}
 				readBack := items[0].readBack
@@ -611,16 +630,22 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 					(evidence.screenOK && screenWorking(kind, evidence.screen)) ||
 					readBack.Until.IsZero() && a.Status != "idle" && a.Status != "done"
 				stillTyped := false
-				if (readBack.Submitted != nil || items[0].outcome == deliveryOutcomeAmbiguous) && !evidence.found[id] {
+				queuedSign := false
+				if !evidence.found[id] {
 					look := screenPrompt(evidence.screen, receiptProbe(id), kind)
-					stillTyped = look.probeTyped || (readBack.Reason == promptTyped.why() && (!evidence.screenOK || look.typed > 0))
-					if waiting {
-						// A successful read can clear earlier evidence of a draft.
-						// A collapsed paste without an ID keeps that evidence.
-						waiting = !stillTyped
+					if readBack.Submitted != nil || items[0].outcome == deliveryOutcomeAmbiguous {
+						stillTyped = look.probeTyped || (readBack.Reason == promptTyped.why() && (!evidence.screenOK || look.typed > 0))
+						if waiting {
+							// A successful read can clear earlier evidence of a draft.
+							// A collapsed paste without an ID keeps that evidence.
+							waiting = !stillTyped
+						}
+					} else if evidence.screenOK {
+						stillTyped = look.probeTyped || (readBack.Reason == promptTyped.why() && look.typed > 0)
 					}
+					queuedSign = evidence.screenOK && !stillTyped && a.Status != "blocked" && screenHasQueued(kind, evidence.screen)
 				}
-				canAutoRetry := (readBack.Submitted != nil || items[0].outcome == deliveryOutcomeAmbiguous) && !readBack.EnterSent && readBack.Reason != promptTyped.why() && !stillTyped
+				canAutoRetry := (readBack.Submitted != nil || items[0].outcome == deliveryOutcomeAmbiguous) && !readBack.EnterSent && readBack.Reason != promptTyped.why() && !stillTyped && !queuedSign
 				screenReject := ""
 				if evidence.broken[id] {
 					screenReject = rejectClassLog
@@ -630,10 +655,10 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				if evidence.legacy && items[0].baseline == nil && !evidence.found[id] {
 					// Older nodes still look up each payload independently.
 					checks.Go(func() {
-						settle(key.target, pane, items, sp.receiptFound(ctx, pane, id, evidence, items[0].baseline), waiting, canAutoRetry, screenReject)
+						settle(key.target, pane, items, sp.receiptFound(ctx, pane, id, evidence, items[0].baseline), waiting, queuedSign, canAutoRetry, screenReject)
 					})
 				} else {
-					settle(key.target, pane, items, evidence.found[id], waiting, canAutoRetry, screenReject)
+					settle(key.target, pane, items, evidence.found[id], waiting, queuedSign, canAutoRetry, screenReject)
 				}
 			}
 		})
