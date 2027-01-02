@@ -55,10 +55,10 @@ let browser;
 before(async () => { browser = await launchChromium(); });
 after(async () => { await browser?.close(); });
 
-async function openBar(t, name, { ua = IPHONE, width = 874, touch = true, ...phone }) {
+async function openBar(t, name, { ua = IPHONE, width = 874, touch = true, locale = "zh-CN", ...phone }) {
   const context = await browser.newContext({
     viewport: { width, height: phone.height }, userAgent: ua, hasTouch: touch, isMobile: touch,
-    locale: "zh-CN", serviceWorkers: "block", reducedMotion: "reduce",
+    locale, serviceWorkers: "block", reducedMotion: "reduce",
   });
   t.after(() => context.close());
   await context.route("**/*", (route) => route.abort());
@@ -145,30 +145,43 @@ test("terminal keys never touch the edge, and take no more height where they had
   }
 });
 
-for (const [mode, device, banner] of [
+for (const [mode, device, extra] of [
   ["screen", TOOLBAR_HIDDEN],
   ["screen", { ua: ANDROID, width: 640, height: 99 }],
   ["log", TOOLBAR_HIDDEN],
+  ["log", { ...TOOLBAR_HIDDEN, width: 812, locale: "en-US" }, "pastes"],
+  ["log", { ua: ANDROID, width: 710, height: 99 }, "files"],
+  ["log", { ua: ANDROID, width: 932, height: 99 }, "qd"],
   ["log", { ua: ANDROID, width: 568, height: 120 }],
   ["log", { ua: ANDROID, width: 701, height: 99 }],
-  ["log", { ua: ANDROID, width: 780, height: 99, left: 44, right: 44 }, true],
+  ["log", { ua: ANDROID, width: 780, height: 99, left: 44, right: 44, locale: "en-US" }, "queue"],
 ]) {
   test(`landscape keyboard keeps ${mode} above the keys and controls visible at ${device.width ?? 874}px`, async (t) => {
     const { page } = await openBar(t, mode === "screen" ? "keys" : "log", device);
     await page.locator(mode === "screen" ? "#term-kbd" : "#input").click();
     // Safari only shrinks the visual viewport. Android already resized the layout.
-    const height = device.ua === ANDROID ? device.height : 120;
-    await page.evaluate(({ height, banner }) => {
+    const height = device.ua === ANDROID ? device.height : extra ? 99 : 120;
+    await page.evaluate(({ height, extra }) => {
       document.documentElement.classList.add("kb-open");
       document.documentElement.style.setProperty("--vh", height + "px", "important");
-      if (banner) {
+      if (extra === "files") {
+        const files = document.querySelector("#composer .files");
+        files.hidden = false;
+        files.innerHTML = '<span class="file"><svg></svg><span class="fn">Long attachment file name.txt</span><button>×</button></span>'.repeat(2);
+      } else if (extra === "pastes" || extra === "qd") {
+        const row = document.querySelector("#composer ." + extra) || document.createElement("div");
+        row.className = extra;
+        row.hidden = false;
+        row.textContent = "A long passage of text ".repeat(12);
+        document.querySelector("#composer .composer-editor").before(row);
+      } else if (extra === "queue") {
         const bar = document.querySelector("#pane-model-queue-bar");
         bar.hidden = false;
         bar.innerHTML = '<span class="bar-text">Pending change</span><button class="bar-close">Cancel</button>';
         document.querySelector("#composer .chips").insertAdjacentHTML("beforeend",
           '<span class="pick chip">Long model name with several options</span>');
       }
-    }, { height, banner });
+    }, { height, extra });
     const bounds = await measureSettled(page, "#viewer, #keys, #composer", ([viewer, keys, composer]) => {
       const active = viewer.querySelector("." + viewer.dataset.mode);
       const line = viewer.dataset.mode === "log" ? parseFloat(getComputedStyle(active).lineHeight)
@@ -180,12 +193,25 @@ for (const [mode, device, banner] of [
         content: active.getBoundingClientRect().bottom, keys: keys.getBoundingClientRect().top,
         controls: Math.max(keys.getBoundingClientRect().bottom, composer.getBoundingClientRect().bottom),
         view: viewer.parentElement.getBoundingClientRect().bottom,
+        send: composer.querySelector(".send").getBoundingClientRect().right,
+        right: viewer.parentElement.getBoundingClientRect().right,
         dockBeforeInput: !dock?.width || dock.right <= editor.left,
       };
     });
     const detail = JSON.stringify(bounds);
     assert.ok(bounds.height >= bounds.line && bounds.content <= bounds.keys, detail);
     assert.ok(bounds.controls <= bounds.view && bounds.view === height, detail);
-    assert.ok(bounds.dockBeforeInput, detail);
+    assert.ok(bounds.dockBeforeInput && bounds.send <= bounds.right, detail);
+    if (extra === "files") {
+      const files = page.locator("#composer .files");
+      assert.equal(await files.evaluate((el) => getComputedStyle(el).overflowX), "auto");
+      await page.evaluate(() => {
+        document.activeElement.blur();
+        document.documentElement.classList.remove("kb-open");
+        document.documentElement.style.removeProperty("--vh");
+      });
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert.equal(await files.evaluate((el) => getComputedStyle(el).flexWrap), "wrap");
+    }
   });
 }

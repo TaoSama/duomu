@@ -168,27 +168,29 @@
   /* The viewer can shrink below the padding of its absolutely positioned children. */
   html.kb-open #viewer > :is(.screen, .log) { padding-block: 0; }
 
-  /* Keep the log controls on one line. Let the existing chip scroller take up
-     the slack instead of wrapping Send when option labels get longer. */
+  /* Safari shrinks only the visual viewport. Leave a full line of output even
+     when the keyboard takes all but 99px, without relying on a height query. */
+  html.kb-open #detail:has(> #viewer[data-mode="screen"]) > .d-head { display: none; }
+  html.kb-open #viewer[data-mode="log"] ~ .keys { padding-top: 0; }
   html.kb-open #viewer[data-mode="log"] ~ .composer { padding-block: 2px; }
   html.kb-open #viewer[data-mode="log"] ~ .composer .cbox { flex-wrap: nowrap; }
   html.kb-open #viewer[data-mode="log"] ~ .composer .composer-editor { flex: 1 0 88px; min-width: 0; order: 0; }
+  html.kb-open #viewer[data-mode="log"] ~ .composer .composer-editor :is(textarea, .composer-link-preview) {
+    min-height: var(--input-h); max-height: var(--input-h); padding-block: 4px;
+  }
   html.kb-open #viewer[data-mode="log"] ~ .composer .cbar { flex: 0 1 42%; max-width: max-content; }
-  html.kb-open #viewer[data-mode="log"] ~ .composer .prompt-buttons-dock {
-    flex: 0 1 auto; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-block: -6px;
+  /* Attachments, quotes and other optional rows scroll within their share of
+     the line. They must never claim the full width or cover the editor. */
+  html.kb-open #viewer[data-mode="log"] ~ .composer .cbox > :not(.composer-editor, .cbar) {
+    flex: 0 1 30%; flex-wrap: nowrap; overflow: auto; scrollbar-width: none;
+    margin-block: 0; padding-block: 0; max-height: 36px;
   }
-  html.kb-open #viewer[data-mode="log"] ~ .composer .cbox > :is(.re-draft, .composer-queue-bar, .prompt-placeholder-bar, .opt-link-bar, .files) {
-    flex: 0 1 30%; margin-block: 0;
-  }
+  html.kb-open #viewer[data-mode="log"] ~ .composer .cbox > .prompt-buttons-dock { flex-basis: auto; }
+  html.kb-open #viewer[data-mode="log"] ~ .composer .file { flex: none; max-width: 100%; }
 
   /* Android leaves about 99px above the keyboard: one line is all that fits. */
   @media (max-height: 140px) {
     html.kb-open .view > .composer { padding-block: 2px; }
-    html.kb-open #detail:has(> #viewer[data-mode="screen"]) > .d-head { display: none; }
-    html.kb-open #viewer[data-mode="log"] ~ .keys { padding-top: 0; }
-    html.kb-open #viewer[data-mode="log"] ~ .composer :is(textarea, .composer-link-preview) {
-      min-height: var(--input-h); max-height: var(--input-h); padding-block: 4px;
-    }
     #super-composer.composer .cbox > .composer-editor { flex: 1 1 170px; order: 0; }
     #super-composer.composer .cbox > .cbar { flex: 0 1 auto; }
     #super-composer .cbar :is(.cbar-label, .pick:not(#t-router)) { display: none; }
