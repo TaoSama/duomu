@@ -1099,19 +1099,28 @@ duomuApp.register(function* (shared) {
     sidebarToggle.setAttribute("aria-label", label);
   }
   const coarsePointerMQ = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : { matches: false };
+  // Small touch tablets with a screen long edge of 1000 CSS px or less follow
+  // the foldable rule too. The long edge is independent of rotation and window size.
+  const COMPACT_SCREEN_MAX = 1000;
+  const compactTouchScreen = () => coarsePointerMQ.matches &&
+    Math.max(screen.width, screen.height) <= COMPACT_SCREEN_MAX;
+  let temporarySidebar;
+  let previousWidth = innerWidth;
   function syncSidebarCollapsed() {
-    // A folded phone must already be collapsed before the first split-view paint.
-    setSidebarCollapsed(coarsePointerMQ.matches || shared.store.get("sidebarCollapsed", false) === true);
+    temporarySidebar = compactTouchScreen();
+    const saved = temporarySidebar ? null : shared.store.get("sidebarCollapsed", null);
+    setSidebarCollapsed(typeof saved === "boolean" ? saved : coarsePointerMQ.matches);
   }
   sidebarToggle.innerHTML = (0, shared.ico)("panel-left");
   syncSidebarCollapsed();
   coarsePointerMQ.addEventListener?.("change", syncSidebarCollapsed);
-  let previousWidth = innerWidth;
   addEventListener("resize", () => {
-    // A keyboard or browser bar can make the viewport short without folding it.
-    if (innerWidth === previousWidth) return;
+    const widthChanged = innerWidth !== previousWidth;
     previousWidth = innerWidth;
-    if (coarsePointerMQ.matches && shared.narrow()) setSidebarCollapsed(true);
+    if (temporarySidebar !== compactTouchScreen()) syncSidebarCollapsed();
+    // Collapse on the outer screen before the next unfold can paint. Height
+    // alone also changes with the keyboard and browser bars.
+    else if (temporarySidebar && widthChanged && shared.narrow()) setSidebarCollapsed(true);
   });
   globalThis.DuomuI18n?.onChange?.(() => setSidebarCollapsed(appLayout.classList.contains("sidebar-collapsed")));
   sidebarToggle.addEventListener("click", () => {
@@ -1122,7 +1131,7 @@ duomuApp.register(function* (shared) {
     // Commit the new columns before restoring transitions for the panels.
     appLayout.offsetWidth;
     appLayout.classList.remove("sidebar-toggling");
-    if (!coarsePointerMQ.matches) shared.store.set("sidebarCollapsed", collapsed);
+    if (!temporarySidebar) shared.store.set("sidebarCollapsed", collapsed);
   });
 
 });
