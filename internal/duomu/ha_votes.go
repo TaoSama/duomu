@@ -105,6 +105,7 @@ func (m *haManager) promiseTo(ask haVoteRequest) (haSwitchState, error) {
 	if m.role == "standby" {
 		m.promised = m.clock() + time.Duration(ask.TTLMS)*time.Millisecond
 		m.primaryDownSince = time.Time{}
+		m.notePrimaryContactLocked()
 	}
 	return haSwitchState{Role: m.role, Epoch: m.cfg.Lease.Epoch, Blocked: m.blockedLocked(ask.URL)}, nil
 }

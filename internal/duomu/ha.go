@@ -259,6 +259,8 @@ type HAStatusResponse struct {
 	LagThresholdSec    int                       `json:"lag_threshold_sec,omitempty"`
 	BootLoadError      string                    `json:"boot_load_error,omitempty"`
 	LoadWarnings       []string                  `json:"load_warnings,omitempty"`
+	ConfigLost         bool                      `json:"config_lost,omitempty"`
+	StateReason        string                    `json:"state_reason,omitempty"`
 }
 
 type verifiedSnapStamp struct {
@@ -298,6 +300,8 @@ type haManager struct {
 	writingSince                  time.Duration // on clock, see writingForLocked
 	bootWait                      *HABootWait
 	configLost                    bool
+	configLostReason              string
+	contactGen                    uint64
 	watch                         haStopwatch
 	checked                       haChecked
 	liveReceiveMu                 sync.Mutex // one prepare or finish at a time
@@ -570,8 +574,15 @@ func (m *haManager) setLoadWarnings(warnings []string) {
 	m.mu.Unlock()
 }
 
+// notePrimaryContactLocked records that this standby has been in contact with
+// its primary, voiding any outstanding manual outage isolation ticket.
+func (m *haManager) notePrimaryContactLocked() {
+	m.contactGen++
+	m.takeover = haTakeover{}
+}
+
 func (m *haManager) acceptsBusinessWritesLocked() bool {
-	if m.bootLoadErr != "" {
+	if m.bootLoadErr != "" || m.configLost || m.role == "unknown" {
 		return false
 	}
 	if m.role != "primary" || m.cfg.Lease.Fenced || m.needsBootArbitration {
@@ -1192,6 +1203,8 @@ func (m *haManager) Status() HAStatusResponse {
 		LagThresholdSec:    haLagThresholdSec,
 		BootLoadError:      m.bootLoadErr,
 		LoadWarnings:       append([]string(nil), m.loadWarnings...),
+		ConfigLost:         m.configLost,
+		StateReason:        m.configLostReason,
 		ColdRecovery: HAColdRecoveryGuide{
 			PrimaryName: pName,
 			PrimaryHost: pHost,

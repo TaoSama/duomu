@@ -89,18 +89,39 @@ func (m *haManager) loadLocalState() bool {
 		err = json.Unmarshal(b, &st)
 	}
 	if err != nil {
-		m.configLost = !errors.Is(err, os.ErrNotExist)
+		if !errors.Is(err, os.ErrNotExist) {
+			m.configLost = true
+			m.configLostReason = fmt.Sprintf("unreadable %s: %v", haLocalStateFileName, err)
+		} else if m.opts.Standby && (m.cfg.Owner != nil || m.cfg.PersistedRole == "primary" || m.cfg.LastTransition != nil || m.cfg.Lease.Epoch > 1) {
+			// A standby that was already paired or promoted lost its local switch
+			// record: never fall back to answering "standby" to its old primary.
+			m.configLost = true
+			m.configLostReason = fmt.Sprintf("missing %s on a paired or promoted hub", haLocalStateFileName)
+		}
 		if m.cfg.Owner != nil {
 			m.cfg.Owner = &haOwner{Lost: true}
 		}
 		if m.configLost {
-			log.Printf("ha: read %s: %v", p, err)
+			if m.opts.Standby {
+				m.role = "unknown"
+			}
+			m.failover = HAFailoverState{State: "uncertain", Error: m.configLostReason}
+			log.Printf("ha: read %s: %s", p, m.configLostReason)
 		}
 		return false
 	}
 	if st.Role == "primary" || st.Role == "standby" || st.Role == "fenced" {
 		m.role = st.Role
 		m.cfg.PersistedRole = st.Role
+	} else if st.Role != "" {
+		m.configLost = true
+		m.configLostReason = fmt.Sprintf("invalid role %q in %s", st.Role, haLocalStateFileName)
+		if m.opts.Standby {
+			m.role = "unknown"
+		}
+		m.failover = HAFailoverState{State: "uncertain", Error: m.configLostReason}
+		log.Printf("ha: %s", m.configLostReason)
+		return false
 	}
 	if st.Lease.Epoch > 0 {
 		m.cfg.Lease = st.Lease

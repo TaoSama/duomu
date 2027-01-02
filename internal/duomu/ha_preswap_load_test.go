@@ -285,3 +285,131 @@ func TestHAExtConvsSingleRowQuarantine(t *testing.T) {
 		t.Fatalf("valid conv write failed: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestHAUnknownStateOnLostSwitchRecord(t *testing.T) {
+	r := newKeysRig(t)
+	r.sync(t)
+
+	// Promote standby so it has taken over, then corrupt its local switch record
+	// and restart it. It must answer "unknown" (never "standby") and keep BOTH
+	// itself and the asking primary closed with the reason shown.
+	r.failover(t, "drill")
+	r.wantWritable(t, r.standby)
+
+	for _, tc := range []struct {
+		name   string
+		damage func(path string) error
+	}{
+		{"corrupt_local_state", func(p string) error { return os.WriteFile(p, []byte("{"), 0o600) }},
+		{"missing_local_state", func(p string) error { return os.Remove(p) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r2 := newKeysRig(t)
+			r2.sync(t)
+			r2.failover(t, "drill")
+			r2.wantWritable(t, r2.standby)
+
+			if err := tc.damage(r2.standby.ha.localStatePath()); err != nil {
+				t.Fatal(err)
+			}
+			restartTestHub(r2.standby)
+
+			if r2.standby.ha.Role() != "unknown" {
+				t.Fatalf("standby role=%q, want unknown", r2.standby.ha.Role())
+			}
+			if r2.standby.ha.AcceptsBusinessWrites() {
+				t.Fatalf("standby with unknown state must not accept writes")
+			}
+			if st := r2.standby.ha.Status(); !st.ConfigLost || st.Role != "unknown" || st.StateReason == "" {
+				t.Fatalf("expected unknown status with reason, got %+v", st)
+			}
+
+			// Claiming the standby must return role="unknown" and fail claimStandby with errHAStateUnknown.
+			peer, err := r2.primary.ha.claimStandby(t.Context(), *r2.primary.ha.activeWarmLocked())
+			if !errors.Is(err, errHAStateUnknown) || peer.Role != "unknown" {
+				t.Fatalf("expected errHAStateUnknown with role=unknown, got peer=%+v err=%v", peer, err)
+			}
+
+			// Fenced primary trying failback must fail and stay closed.
+			if _, err := r2.primary.ha.TriggerFailover(t.Context(), "failback"); err == nil {
+				t.Fatalf("fenced primary failback succeeded despite standby answering unknown")
+			}
+			if r2.primary.ha.AcceptsBusinessWrites() || r2.standby.ha.AcceptsBusinessWrites() {
+				t.Fatalf("both hubs must stay closed when standby is unknown")
+			}
+
+			// Even if the old primary still believed role=="primary" (e.g. after an
+			// outage takeover while it was offline), restarting and arbitrating must
+			// fail closed with BootWait.Reason=="unknown".
+			r2.primary.ha.mu.Lock()
+			r2.primary.ha.role = "primary"
+			r2.primary.ha.cfg.PersistedRole = "primary"
+			r2.primary.ha.cfg.Lease.HolderID = "primary"
+			r2.primary.ha.cfg.Lease.Fenced = false
+			if err := r2.primary.ha.saveLocalStateLocked(); err != nil {
+				r2.primary.ha.mu.Unlock()
+				t.Fatal(err)
+			}
+			r2.primary.ha.mu.Unlock()
+			restartTestHub(r2.primary)
+			if err := r2.primary.ha.ArbitrateLeaseOnce(t.Context()); !errors.Is(err, errHAStateUnknown) {
+				t.Fatalf("expected errHAStateUnknown on primary boot arbitration, got %v", err)
+			}
+			if r2.primary.ha.AcceptsBusinessWrites() {
+				t.Fatalf("primary must stay closed when standby is unknown")
+			}
+			if bw := r2.primary.ha.Status().BootWait; bw == nil || bw.Reason != "unknown" {
+				t.Fatalf("expected BootWait.Reason=unknown, got %+v", bw)
+			}
+			if r2.standby.ha.AcceptsBusinessWrites() {
+				t.Fatalf("standby must stay closed when unknown")
+			}
+		})
+	}
+}
+
+func TestHAOutageTicketVoidedOnAnyPrimaryContact(t *testing.T) {
+	r := newKeysRig(t)
+	r.sync(t)
+
+	// Fast-forward past quiet window so standby can issue an outage ticket.
+	r.standby.ha.mu.Lock()
+	r.standby.ha.claim.at = r.standby.ha.clock() - haClaimQuiet - time.Second
+	r.standby.ha.mu.Unlock()
+
+	outageTok := r.primary.ha.Status().OutagePromoteToken
+	getTicket := func() string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, haTicketPath, nil)
+		req.Header.Set("X-Duomu-Outage-Token", outageTok)
+		w := httptest.NewRecorder()
+		r.standby.mux.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("outage ticket status=%d body=%s", w.Code, w.Body.String())
+		}
+		var out struct {
+			Ticket string `json:"ticket"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || out.Ticket == "" {
+			t.Fatalf("decode ticket: %v %s", err, w.Body.String())
+		}
+		return out.Ticket
+	}
+
+	// Case 1: Primary health probe contact voids the earlier outage ticket.
+	ticket1 := getTicket()
+	r.standby.ha.standbyHealthTickOnce(t.Context(), r.primary.ts.URL)
+	if _, err := r.standby.ha.takeOver(ticket1); !errors.Is(err, errHAStaleTicket) {
+		t.Fatalf("expected errHAStaleTicket after primary probe contact, got %v", err)
+	}
+
+	// Case 2: Policy push contact voids the earlier outage ticket.
+	ticket2 := getTicket()
+	if err := r.standby.ha.ApplyStandbyPolicy(1, false, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.standby.ha.takeOver(ticket2); !errors.Is(err, errHAStaleTicket) {
+		t.Fatalf("expected errHAStaleTicket after policy contact, got %v", err)
+	}
+}
+

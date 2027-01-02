@@ -361,22 +361,26 @@ func (s *Server) haPublicProbe(w http.ResponseWriter, r *http.Request) {
 	setHACORS(w, r)
 	ha := s.ensureHA()
 	ha.mu.RLock()
-	role, votes, writing := ha.role, ha.votes.On, ha.writingForLocked()
+	role, votes, writing, configLost, lostReason := ha.role, ha.votes.On, ha.writingForLocked(), ha.configLost, ha.configLostReason
 	if asked, err := normalizeHAURL(r.URL.Query().Get("instead_of")); err != nil || asked != ha.peerURLLocked() {
 		writing = 0 // it may be this very hub under another address
 	}
 	ha.mu.RUnlock()
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"ok":          true,
-		"ready":       true,
+		"ready":       !configLost && role != "unknown",
 		"role":        role,
 		"version":     version,
 		"protocol":    haProtocolVersion,
 		"has_arbiter": strings.TrimSpace(ha.opts.LeaseURL) != "",
 		"votes":       votes,
 		"writing_ms":  writing.Milliseconds(),
-	})
+	}
+	if lostReason != "" {
+		out["error"] = lostReason
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // haOutagePromote allows an authenticated browser (holding the scoped
@@ -470,6 +474,8 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 	policyVer := ha.policyVersion
 	bootLoadErr := ha.bootLoadErr
 	warnings := append([]string(nil), ha.loadWarnings...)
+	configLost := ha.configLost
+	lostReason := ha.configLostReason
 	ha.mu.RUnlock()
 
 	synced := !lastSync.IsZero() && snapSHA != "" && (epoch == 0 || snapEpoch >= epoch) &&
@@ -512,7 +518,9 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 		"policy_version":  policyVer,
 		"boot_load_error": bootLoadErr,
 		"warnings":        warnings,
-		"ready":           true,
+		"config_lost":     configLost,
+		"state_reason":    lostReason,
+		"ready":           !configLost && role != "unknown",
 	})
 }
 

@@ -24,10 +24,11 @@ var errHAStaleTicket = errors.New("the state changed since the takeover was conf
 
 // haTakeover is the ticket given out last, and what it was given out for.
 type haTakeover struct {
-	ticket string
-	claim  haClaim
-	epoch  uint64
-	at     time.Duration
+	ticket     string
+	claim      haClaim
+	epoch      uint64
+	contactGen uint64
+	at         time.Duration
 }
 
 // takeoverWaitLocked is how long a person has to wait before this hub can take
@@ -66,7 +67,7 @@ func (s *Server) haOutageTicket(w http.ResponseWriter, r *http.Request) {
 		writeHAError(w, errHANotStandby)
 		return
 	}
-	m.takeover = haTakeover{randomToken(), m.claim, m.cfg.Lease.Epoch, m.clock()}
+	m.takeover = haTakeover{randomToken(), m.claim, m.cfg.Lease.Epoch, m.contactGen, m.clock()}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ticket": m.takeover.ticket})
 }
@@ -82,7 +83,8 @@ func (m *haManager) takeOver(ticket string) (HALease, error) {
 	}
 	got := m.takeover
 	good := got.ticket != "" && subtle.ConstantTimeCompare([]byte(got.ticket), []byte(ticket)) == 1 &&
-		got.claim == m.claim && got.epoch == m.cfg.Lease.Epoch && m.clock() <= got.at+haTicketValid
+		got.claim == m.claim && got.epoch == m.cfg.Lease.Epoch && got.contactGen == m.contactGen &&
+		m.clock() <= got.at+haTicketValid
 	if good {
 		m.takeover = haTakeover{}
 	}

@@ -516,6 +516,7 @@ func (m *haManager) ApplyStandbyPolicy(ver uint64, eligible bool, graceMin int) 
 	}
 	m.autoEligible = eligible
 	m.cfg.GraceMin = graceMin
+	m.notePrimaryContactLocked()
 	return m.saveLocalStateLocked()
 }
 
@@ -1045,6 +1046,9 @@ func (m *haManager) receiveSyncSnapshotStream(ctx context.Context, from string, 
 	if err := m.commitStagedSyncSnapshot(ctx, from, standbyDir, tmpPath, epoch, seq, gotHex, n); err != nil {
 		return 0, err
 	}
+	m.mu.Lock()
+	m.notePrimaryContactLocked()
+	m.mu.Unlock()
 	cleanup = false
 	return n, nil
 }
@@ -3802,6 +3806,7 @@ func (m *haManager) standbyPullOnce(ctx context.Context, primaryURL string) bool
 	}
 	m.mu.Lock()
 	m.primaryDownSince = time.Time{}
+	m.notePrimaryContactLocked()
 	m.mu.Unlock()
 	return true
 }
@@ -3830,6 +3835,7 @@ func (m *haManager) standbyHealthTickOnce(ctx context.Context, primaryURL string
 	if perr == nil && probe.Reachable && probe.Role == "primary" {
 		m.mu.Lock()
 		m.primaryDownSince = time.Time{}
+		m.notePrimaryContactLocked()
 		if m.primaryVotes != probe.votes && m.claim.id == claim { // a claim is newer
 			m.primaryVotes = probe.votes
 			if err := m.saveLocalStateLocked(); err != nil {

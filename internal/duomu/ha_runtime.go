@@ -320,7 +320,14 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 			return fmt.Errorf("checkpoint pre-swap herd.db: %w", cpErr)
 		}
 		if res.Busy != 0 || res.Checkpointed < res.Log {
-			return fmt.Errorf("checkpoint pre-swap herd.db incomplete (busy=%d log=%d checkpointed=%d)", res.Busy, res.Log, res.Checkpointed)
+			// A concurrent reader prevented WAL truncation; fall back to VACUUM INTO
+			// on a separate connection so we still preserve an immutable pre-swap copy.
+			vCtx, vCancel := context.WithTimeout(ctx, 10*time.Second)
+			preSwapPrevDir, preSwapBackupPath, err = preservePreSwapDBVacuum(vCtx, realDir, dbPath, requirePreSwapDB)
+			vCancel()
+			if err != nil {
+				return fmt.Errorf("checkpoint pre-swap herd.db incomplete (busy=%d log=%d checkpointed=%d) and vacuum fallback failed: %w", res.Busy, res.Log, res.Checkpointed, err)
+			}
 		}
 	}
 
@@ -572,7 +579,26 @@ func moveNoSymlinkWithCommit(from, to string, finish func(string) error, commit 
 	if fi, err := os.Lstat(to); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("refusing symlink destination %q", to)
 	}
-	return commit(from, to)
+	if err := commit(from, to); err != nil {
+		return err
+	}
+	return syncDirStrict(filepath.Dir(to))
+}
+
+func syncDirStrict(dir string) error {
+	if strings.TrimSpace(dir) == "" {
+		return nil
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	if syncErr != nil && (errors.Is(syncErr, os.ErrInvalid) || strings.Contains(syncErr.Error(), "invalid argument")) {
+		syncErr = nil
+	}
+	return errors.Join(syncErr, closeErr)
 }
 
 const (
@@ -739,6 +765,8 @@ func preservePreSwapDB(realDir, dbPath, incomingPath string, requireExisting boo
 		if copyErr != nil {
 			return "", "", errors.Join(linkErr, copyErr)
 		}
+	} else if err := syncDirStrict(prevDir); err != nil {
+		return "", "", err
 	}
 	return prevDir, backupPath, nil
 }
@@ -815,6 +843,9 @@ func preservePreSwapDBVacuum(ctx context.Context, realDir, dbPath string, requir
 		return "", "", openErr
 	}
 	if err := os.Rename(tmpPath, backupPath); err != nil {
+		return "", "", err
+	}
+	if err := syncDirStrict(prevDir); err != nil {
 		return "", "", err
 	}
 	cleanup = false
@@ -905,7 +936,7 @@ func writeAtomicWithCommitReader(dir, finalName string, r io.Reader, perm os.Fil
 		return err
 	}
 	cleanup = false
-	return nil
+	return syncDirStrict(dir)
 }
 
 // ---------------------------------------------------------------- node hub candidate sync

@@ -1,6 +1,7 @@
 package duomu
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -38,8 +39,9 @@ var (
 	errHAStaleSwitch = errors.New("this belongs to an earlier switch")
 	errHAPeerTooOld  = errors.New("the standby has an older version and cannot confirm that an earlier request is void: update the standby first")
 	errHAOwnerLost   = errors.New("this standby was paired before, but the record of its primary is gone: see the runbook")
-	errHAForeignSnap = errors.New("the snapshot here is not from the primary of this standby: sync with that first")
-	errHAConfigLost  = errors.New("the record of the standby is missing or unreadable")
+	errHAForeignSnap  = errors.New("the snapshot here is not from the primary of this standby: sync with that first")
+	errHAConfigLost   = errors.New("the record of the standby is missing or unreadable")
+	errHAStateUnknown = errors.New("the peer cannot prove its HA role because its local switch record is missing or unreadable")
 )
 
 // haOwner is the primary that a standby obeys. Without an ID a person has
@@ -82,6 +84,7 @@ type haSwitchState struct {
 	Blocked       string   `json:"blocked,omitempty"`
 	BootLoadError string   `json:"boot_load_error,omitempty"`
 	Warnings      []string `json:"warnings,omitempty"`
+	Error         string   `json:"error,omitempty"`
 }
 
 // HABootWait is why a primary does not take writes since its restart.
@@ -138,6 +141,14 @@ func (m *haManager) claimSwitch(primary haClaimRequest) (haSwitchState, error) {
 	if err != nil {
 		return haSwitchState{}, err
 	}
+	if m.configLost || m.role == "unknown" {
+		return haSwitchState{
+			Role:  "unknown",
+			Epoch: m.cfg.Lease.Epoch,
+			Hub:   self.ID,
+			Error: cmp.Or(m.configLostReason, errHAConfigLost.Error()),
+		}, nil
+	}
 	owner := m.cfg.Owner
 	switch {
 	case owner != nil && owner.Lost:
@@ -155,6 +166,7 @@ func (m *haManager) claimSwitch(primary haClaimRequest) (haSwitchState, error) {
 		return haSwitchState{}, fmt.Errorf("save the state: %w", err)
 	}
 	m.claim = haClaim{randomToken(), m.clock()}
+	m.notePrimaryContactLocked()
 	return haSwitchState{
 		ID:            m.claim.id,
 		Role:          m.role,
@@ -205,6 +217,9 @@ func (m *haManager) claimStandby(ctx context.Context, standby WarmStandby) (peer
 	sent := m.clock()
 	if err := m.askAsPrimary(ctx, standby, haSwitchPath, &peer); err != nil {
 		return haSwitchState{}, err
+	}
+	if peer.Role == "unknown" {
+		return peer, fmt.Errorf("%s state is unknown (%s): %w", standby.Name, cmp.Or(peer.Error, errHAConfigLost.Error()), errHAStateUnknown)
 	}
 	if peer.ID == "" || peer.Epoch == 0 || peer.Role != "primary" && peer.Role != "standby" {
 		return haSwitchState{}, fmt.Errorf("unclear answer from %s", standby.Name)
@@ -300,6 +315,8 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 				}
 			} else if errors.Is(err, errHAPeerTooOld) {
 				wait.Reason = "old"
+			} else if errors.Is(err, errHAStateUnknown) {
+				wait.Reason = "unknown"
 			}
 			m.waitAtBoot(wait)
 			return fmt.Errorf("%s has not said that it is on standby: %w", standby.Name, err)
