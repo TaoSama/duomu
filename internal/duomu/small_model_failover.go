@@ -1325,7 +1325,7 @@ func (sm *smallModelHost) runProbeFlight(
 		model:      model,
 		sysPrompt:  "You are a connectivity check endpoint. Reply with exactly: OK",
 		userPrompt: "ping",
-		maxTokens:  24,
+		maxTokens:  smallModelDefaultMaxTokens,
 	})
 	latencyMs := time.Since(start).Milliseconds()
 

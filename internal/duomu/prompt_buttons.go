@@ -1991,7 +1991,7 @@ func (s *Server) refinePromptButtonSuggestionWithAI(ctx context.Context, desc st
 		caller:               promptButtonsCaller,
 		sysPrompt:            sys,
 		userPrompt:           desc,
-		maxTokens:            600,
+		maxTokens:            smallModelDefaultMaxTokens,
 		perAttemptTimeout:    perAttempt,
 		backupAttemptTimeout: perAttempt,
 		totalBudget:          budget,

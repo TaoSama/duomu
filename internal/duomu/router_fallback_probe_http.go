@@ -65,7 +65,7 @@ func probeRouterNativeInference(ctx context.Context, endpoint string, headers ht
 func routerProbeResponseHasText(protocol string, raw []byte) bool {
 	details := &smallModelResponseDetails{}
 	reply, err := parseSmallModelReply(protocol, raw, details)
-	return strings.TrimSpace(reply) != "" && (err == nil || (details.Status == "incomplete" && details.Reason == "max_output_tokens"))
+	return strings.TrimSpace(reply) != "" && (err == nil || smallModelIsLengthTruncation(err) || (details.Status == "incomplete" && details.Reason == "max_output_tokens"))
 }
 
 func routerProbeResponsesStream(raw []byte) bool {

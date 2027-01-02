@@ -584,7 +584,8 @@
                 const replyPart = res.reply ? ` · ${res.reply}` : "";
                 state.testResult = { ok: true, text: tx("sm.testOk", { ms: res.latency_ms ?? 0, reply: replyPart }, `连通成功 · ${res.latency_ms ?? 0}ms${replyPart}`) };
               } else {
-                state.testResult = { ok: false, text: tx("sm.testFail", { err: res.error || "error" }, `连通失败：${res.error || "error"}`) };
+                const errText = res.error ? (globalThis.DuomuI18n?.localizeServerText?.(res.error) ?? res.error) : "error";
+                state.testResult = { ok: false, text: tx("sm.testFail", { err: errText }, `连通失败：${errText}`) };
               }
               draw();
             } catch (err) {

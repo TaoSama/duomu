@@ -1195,6 +1195,10 @@ func streamCodexDirectHTTP(ctx context.Context, target codexDirectProvider, sysP
 		}
 		text, perr := parseSmallModelReply(proto, raw, nil)
 		if perr != nil {
+			if errors.Is(perr, errSmallModelTruncated) {
+				msg := strings.TrimPrefix(perr.Error(), errSmallModelTruncated.Error()+": ")
+				return "", fmt.Errorf("%w: %s", errSmallModelTruncated, scrubCodexSecrets(msg, target.apiKey, target.proxySecrets, target.secrets))
+			}
 			return "", errors.New(scrubCodexSecrets(perr.Error(), target.apiKey, target.proxySecrets, target.secrets))
 		}
 		if text != "" && onDelta != nil {
