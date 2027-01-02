@@ -391,7 +391,6 @@ button.update-note:focus-visible {
   letter-spacing: 0;
 }
 .ha-pop-body {
-  flex: 1;
   min-height: 0;
   overflow: auto;
   padding: 8px 12px;
