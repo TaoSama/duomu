@@ -181,7 +181,7 @@
   html.kb-open #viewer[data-mode="log"] ~ .composer .cbar { flex: 0 1 42%; max-width: max-content; }
   /* Attachments, quotes and other optional rows scroll within their share of
      the line. They must never claim the full width or cover the editor. */
-  html.kb-open #viewer[data-mode="log"] ~ .composer .cbox > :not(.composer-editor, .cbar) {
+  html.kb-open #viewer[data-mode="log"] ~ .composer .cbox > :not(.composer-editor, .cbar, .pick-pop) {
     flex: 0 1 30%; flex-wrap: nowrap; overflow: auto; scrollbar-width: none;
     margin-block: 0; padding-block: 0; max-height: 36px;
   }
