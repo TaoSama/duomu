@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -67,8 +68,9 @@ func (in kbGroupReadRequest) ask() kbGroupAsk {
 // kbGroupText is what was read, before any of it is checked.
 type kbGroupText struct {
 	kbGroupPartsQuery
-	kind string
-	cut  bool // there is more that wasn't read
+	withheld map[string]int // names withheld before retrieving code or checking its content
+	kind     string
+	cut      bool // there is more that wasn't read
 }
 
 func (s *Server) kbGroupRead(w http.ResponseWriter, r *http.Request) {
@@ -104,6 +106,10 @@ func (s *Server) kbGroupReadChecked(ctx context.Context, in kbGroupReadRequest, 
 	if err != nil {
 		return reply, err
 	}
+	reply.Withheld = text.withheld
+	if len(reply.Withheld) != 0 && len(text.Parts) == 0 {
+		return reply, nil
+	}
 	q, err := text.checkedQuery()
 	if err != nil {
 		return reply, err
@@ -111,25 +117,27 @@ func (s *Server) kbGroupReadChecked(ctx context.Context, in kbGroupReadRequest, 
 	if in.From >= len(q.Parts) {
 		return reply, nil
 	}
-	q.Block, q.Groups, q.Upto = block, groups, min(in.From+kbGroupPageParts, len(q.Parts))
+	// A continuation is itself information. Ask for the later verdicts
+	// before deciding whether to advertise another page.
+	q.Block, q.Groups, q.Upto = block, groups, len(q.Parts)
 	deadline, _ := ctx.Deadline() // without one there is no time at all
 	q.Within = time.Until(deadline) - kbGroupReadReserve
-	// The parts before From are looked at too: whether the rest may be given
-	// can depend on them. They were kept when they were read.
 	checked, err := kbForGroup(ctx, s, "group-parts", q, (*kbEngine).kbGroupParts)
 	if err != nil {
 		return reply, err
 	}
-	reply.Withheld = map[string]int{}
+	if reply.Withheld == nil {
+		reply.Withheld = map[string]int{}
+	}
 	if checked.Refused != "" {
 		reply.Withheld[checked.Refused]++
 		return reply, nil
 	}
-	done := len(checked.Reasons)
-	if done != q.Upto {
+	if len(checked.Reasons) != q.Upto {
 		return reply, errors.New("incomplete part verdicts")
 	}
-	for i := in.From; i < done; i++ {
+	end := min(in.From+kbGroupPageParts, len(q.Parts))
+	for i := in.From; i < end; i++ {
 		if reason := checked.Reasons[i]; reason != "" {
 			reply.Withheld[reason]++
 			continue
@@ -141,10 +149,9 @@ func (s *Server) kbGroupReadChecked(ctx context.Context, in kbGroupReadRequest, 
 		reply.Results = append(reply.Results, q.Parts[i])
 		reply.Shown = append(reply.Shown, kbGroupNote{Ref: fmt.Sprintf("%s 第 %d 段起", q.Parts[i].URL, i+1), Title: q.Parts[i].Title})
 	}
-	if done < len(q.Parts) {
-		reply.Next = max(done, in.From)
+	if offset := slices.Index(checked.Reasons[end:], ""); offset >= 0 {
+		reply.Next = end + offset
 	}
-	reply.Cut = text.cut && reply.Next == 0
 	return reply, nil
 }
 
@@ -202,7 +209,7 @@ func (s *Server) kbGroupCode(ctx context.Context, block []kbGroupBlock, repo, fi
 		return text, err
 	}
 	text.Names = kbGroupCodeNames(repo, file)
-	if policy.withholdsCode(repo, file) {
+	if text.withholdsCode(policy, repo, file) {
 		return text, nil
 	}
 	var out struct {
@@ -228,7 +235,7 @@ func (s *Server) kbGroupCode(ctx context.Context, block []kbGroupBlock, repo, fi
 			return text, errors.New("unknown directory entry")
 		}
 		// One name on the list leaves out its line, not the names around it.
-		if policy.withholdsCode(repo, path.Join(file, entry.Name)) {
+		if text.withholdsCode(policy, repo, path.Join(file, entry.Name)) {
 			continue
 		}
 		names.WriteString(entry.Name)
@@ -249,8 +256,8 @@ func (s *Server) kbGroupCodeHits(ctx context.Context, block []kbGroupBlock, word
 	}
 	flags := map[string]string{"--query": words, "--limit": codeSearchHits}
 	if repo != "" {
-		if !codeRepoOK(repo) {
-			return text, errors.New("code: not a repository")
+		if text.withholdsCode(policy, repo, ".") {
+			return text, nil
 		}
 		flags["--repo-filter"] = "^" + regexp.QuoteMeta(repo) + "$"
 	}
@@ -262,7 +269,7 @@ func (s *Server) kbGroupCodeHits(ctx context.Context, block []kbGroupBlock, word
 	}
 	text.kind = kbGroupCodeHit
 	for _, hit := range out.Matches {
-		if hit.NotPermitted || policy.withholdsCode(hit.Repo, hit.Path) {
+		if hit.NotPermitted || text.withholdsCode(policy, hit.Repo, hit.Path) {
 			continue
 		}
 		var lines strings.Builder
@@ -288,7 +295,7 @@ func (s *Server) kbGroupRepos(ctx context.Context, block []kbGroupBlock, words s
 	}
 	text.kind = kbGroupRepository
 	for _, repo := range out.Repositories {
-		if policy.withholdsCode(repo.Path, ".") {
+		if text.withholdsCode(policy, repo.Path, ".") {
 			continue
 		}
 		text.Parts = append(text.Parts, kbGroupResult{Title: repo.Path,
@@ -298,18 +305,36 @@ func (s *Server) kbGroupRepos(ctx context.Context, block []kbGroupBlock, words s
 }
 
 func kbGroupCodeNames(repo, file string) []string {
-	names := []string{repo, path.Base(repo)}
+	names := []string{repo}
+	names = append(names, strings.Split(repo, "/")...)
 	if file != "." {
-		names = append(names, file, path.Base(file))
+		names = append(names, file)
+		if strings.Contains(file, "/") {
+			names = append(names, strings.Split(file, "/")...)
+		}
 	}
 	return names
 }
 
-func (p *kbGroupPolicy) withholdsCode(repo, file string) bool {
-	if !codeRepoOK(repo) || kbGroupHiddenRepoRe.MatchString(repo) || kbGroupHiddenFile(file) {
-		return true
+// Record only a reason, even when a name was rejected before opening the repository.
+func (text *kbGroupText) withholdsCode(p *kbGroupPolicy, repo, file string) bool {
+	var reason string
+	switch {
+	case !codeRepoOK(repo):
+		reason = kbGroupUnknownOrigin
+	case kbGroupHiddenRepoRe.MatchString(repo) || kbGroupHiddenFile(file):
+		reason = kbGroupSecret
+	default:
+		reason = p.withhold(&kbGroupUnit{kbGroupResult: kbGroupResult{Text: file}, kbGroupOrigin: kbGroupOrigin{names: kbGroupCodeNames(repo, file)}})
 	}
-	return p.withhold(&kbGroupUnit{kbGroupResult: kbGroupResult{Text: file}, kbGroupOrigin: kbGroupOrigin{names: kbGroupCodeNames(repo, file)}}) != ""
+	if reason == "" {
+		return false
+	}
+	if text.withheld == nil {
+		text.withheld = map[string]int{}
+	}
+	text.withheld[reason]++
+	return true
 }
 
 const (

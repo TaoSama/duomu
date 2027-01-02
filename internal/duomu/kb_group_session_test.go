@@ -181,7 +181,7 @@ func groupTestSessionPolicy(t *testing.T, sp *Super) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return kbHash(settings, departments)
+	return sharedSessionPolicy(settings, departments, 0)
 }
 
 func TestKBGroupSharedSessionDurableBeforeReply(t *testing.T) {
@@ -238,18 +238,44 @@ func TestKBGroupSharedSessionExpiresWhenPolicyChanges(t *testing.T) {
 			r.sp.st.Settings.ExtOtherTriggerEnabled = true
 			r.worker.Restricted, r.worker.ConvTrigger, r.worker.Status = false, "", "idle"
 			r.sp.st.Triggers = []*Trigger{tr}
-			before := r.sp.sharedSessionMismatch(r.worker, tr)
+			before := r.sp.sharedSessionMismatch(r.worker, tr, 0)
 			r.sp.mu.Unlock()
 			if before {
 				t.Fatal("unchanged grant rejected")
 			}
 			change(r)
-			if !r.sp.sharedSessionMismatch(r.worker, tr) {
+			if !r.sp.sharedSessionMismatch(r.worker, tr, 0) {
 				t.Fatal("old session still reusable")
 			}
 			if _, _, _, ok := r.sp.prepareDelivery(r.worker.Name, r.worker.PaneID, []*Trigger{tr}); ok {
 				t.Fatal("delivered a follow-up under a different policy")
 			}
 		})
+	}
+}
+
+func TestKBGroupSharedSessionExpiresAfterTakeover(t *testing.T) {
+	r := newKBGroupRig(t)
+	r.sp.s.ha = &haManager{role: "primary", cfg: HAConfig{LastTransition: &HATransition{Epoch: 3}}}
+	r.exec(`UPDATE kv SET v=json_set(v,'$.takeover',3) WHERE k=?`, kbGroupSettingsKey)
+	r.project("clean", "压测", [2]string{kbGroupChatID("open"), "压测通过"})
+	r.mark("")
+	if got := r.search("压测"); !strings.Contains(got, "压测通过") {
+		t.Fatalf("search: %s", got)
+	}
+	tr := &Trigger{ID: "next", Source: larkSource, Thread: kbGroupTestChat, Text: "再讲讲", At: time.Now(), Status: "queued", Action: "respond", WaitForConvWorker: true, Targets: []string{r.worker.Name},
+		LarkRequest: &larkRequest{Actor: larkMember, OtherTrigger: true, Sender: kbGroupTestInsider}}
+	r.sp.mu.Lock()
+	r.sp.st.Settings.ExtOtherTriggerEnabled = true
+	r.worker.Restricted, r.worker.ConvTrigger, r.worker.Status = false, "", "idle"
+	r.sp.st.Triggers = []*Trigger{tr}
+	r.sp.mu.Unlock()
+	// The new primary may have exactly the same settings and lists.
+	ha := r.sp.s.ha
+	ha.mu.Lock()
+	ha.cfg.LastTransition.Epoch++
+	ha.mu.Unlock()
+	if _, _, _, ok := r.sp.prepareDelivery(r.worker.Name, r.worker.PaneID, []*Trigger{tr}); ok {
+		t.Fatal("delivered a follow-up after takeover under the old grant")
 	}
 }
