@@ -539,3 +539,73 @@ test("round 3 P1 #1 & #2 (two real tabs): delayed pre-leave GET and delayed OFF 
     await browser.close();
   }
 });
+
+test("round 4 P1 (browser): delayed turn-off across language switch + plain 503 on step 2 keeps rebuilt card OFF after closing sheet", { skip: !playwrightPath, timeout: 60000 }, async () => {
+  const { chromium } = createRequire(import.meta.url)(playwrightPath);
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.COLLIE_TEST_CHROMIUM || undefined });
+  try {
+    const { context, page } = await openDemoPage(browser, { hash: "#/auto/hooks/ext/kb", width: 1440, height: 900, mobile: false });
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    try {
+      const card = page.locator("#kb-group-card");
+      await card.waitFor({ state: "visible" });
+      await page.waitForFunction(() => document.querySelector("#kb-group-enabled")?.disabled === false);
+
+      // Enable search first so saving a withheld change runs step 1 (turn off) then step 2 (save list).
+      await page.locator("#kb-group-enabled").click();
+      await page.waitForFunction(() => document.querySelector("#kb-group-enabled")?.getAttribute("aria-checked") === "true");
+
+      // Delay step 1 POST; return plain-text HTTP 503 on step 2 POST.
+      await page.evaluate(() => {
+        const prev = window.fetch;
+        window.__r4Posts = 0;
+        window.__r4ReleaseStep1 = null;
+        window.fetch = async (input, init) => {
+          const url = typeof input === "string" ? input : input.url;
+          if (init?.method === "POST" && url.includes("/api/super/kb/group")) {
+            window.__r4Posts++;
+            if (window.__r4Posts === 1) {
+              return new Promise((resolve) => {
+                window.__r4ReleaseStep1 = () => resolve(prev(input, init));
+              });
+            }
+            if (window.__r4Posts === 2) {
+              return new Response("Service Unavailable", { status: 503, statusText: "Service Unavailable", headers: { "Content-Type": "text/plain" } });
+            }
+          }
+          return prev(input, init);
+        };
+      });
+
+      await page.locator("#kb-group-open-block").click();
+      const dlg = page.locator("#kb-grp-sheet");
+      await dlg.waitFor({ state: "visible" });
+      await dlg.locator('[data-kb-grp-rm-block="0"]').click();
+      await dlg.locator("#kb-grp-block-save").click();
+      await page.waitForFunction(() => typeof window.__r4ReleaseStep1 === "function");
+
+      // Switch page to English while step 1 is delayed.
+      await page.evaluate(() => { globalThis.DuomuI18n?.setLang("en"); });
+      await page.waitForFunction(() => /Colleague search/.test(document.querySelector("#kb-group-card")?.textContent || ""), null, { timeout: 5000 });
+
+      // Release step 1 -> step 2 returns plain 503.
+      await page.evaluate(() => window.__r4ReleaseStep1());
+      await page.waitForFunction(() => /Search was turned off, but the new list was not saved/i.test(document.querySelector("#kb-grp-sheet")?.textContent || ""), null, { timeout: 5000 });
+
+      // Wait ~3.8s and close the sheet, matching the reported sequence.
+      await page.waitForTimeout(3800);
+      await dlg.locator('[data-kb-grp-act="close"]').first().click();
+      await dlg.waitFor({ state: "hidden" });
+
+      const serverState = await page.evaluate(async () => (await fetch("/api/super/kb/group")).json());
+      assert.equal(serverState.enabled, false, "server is OFF");
+      assert.equal(await page.locator("#kb-group-enabled").getAttribute("aria-checked"), "false", "card switch MUST show OFF matching server");
+      assert.deepEqual(errors, []);
+    } finally {
+      await context.close();
+    }
+  } finally {
+    await browser.close();
+  }
+});

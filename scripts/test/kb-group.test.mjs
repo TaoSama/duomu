@@ -1357,3 +1357,70 @@ test("round 3 invariant: same-version out-of-order poll drops older request and 
   await settle();
   assert.match(f.root.innerHTML, /待判<\/span><strong>0<\/strong>/, "older same-version poll must not regress counts");
 });
+
+test("round 4 P1: delayed step-1 turn-off across language switch followed by step-2 503 shows OFF on rebuilt card and reloads true state", async () => {
+  const f = groupFixture({ ...saved, enabled: true, version: 1, pending: 0 });
+  f.sandbox.location = { hash: "#/auto/hooks/ext/kb" };
+  let releaseStep1;
+  let postN = 0;
+  let getCount = 0;
+  const origApi = f.shared.api;
+  f.shared.api = (path, opts) => {
+    if (path === "/api/super/kb/group" && !opts?.body) {
+      getCount++;
+      return origApi(path, opts);
+    }
+    if (path === "/api/super/kb/group" && opts?.body) {
+      postN++;
+      if (postN === 1) {
+        return new Promise((resolve) => {
+          releaseStep1 = () => resolve(origApi(path, opts));
+        });
+      }
+      if (postN === 2) {
+        return Promise.reject(Object.assign(new Error("Service Unavailable"), { status: 503, data: {} }));
+      }
+    }
+    return origApi(path, opts);
+  };
+
+  await f.shared.hydrateKBGroupCard(f.root);
+  await settle();
+  assert.equal(f.root.querySelector("#kb-group-enabled").getAttribute("aria-checked"), "true");
+
+  // Open withheld sheet while search is ON, remove 1 mention, start Save (step 1 turn-off delayed).
+  await f.root.querySelector("#kb-group-open-block").click();
+  const dlg = f.sheet();
+  await dlg.querySelector("#kb-grp-block-list").querySelector('[data-kb-grp-rm-block="0"]').click();
+  const savePromise = dlg.querySelector("#kb-grp-block-save").click();
+  await settle();
+  assert.equal(typeof releaseStep1, "function", "step 1 turn-off POST is delayed");
+
+  // Switch page to English while step 1 is still pending (rebuilt card loads v1 ON).
+  f.shared.stopKBGroupPoll();
+  f.root.isConnected = false;
+  f.i18n.setLang("en");
+  const newRoot = makeNode("section");
+  newRoot.id = "kb-group-card";
+  await f.shared.hydrateKBGroupCard(newRoot);
+  await settle();
+  assert.equal(newRoot.querySelector("#kb-group-enabled").getAttribute("aria-checked"), "true", "rebuilt card initially shows v1 ON");
+  const getsBeforeRelease = getCount;
+
+  // Release step 1 (commits v2 OFF) -> step 2 returns plain 503.
+  releaseStep1();
+  await savePromise;
+  await settle();
+
+  assert.equal(postN, 2, "both step 1 and step 2 ran");
+  assert.equal(f.server.cfg.enabled, false, "server is OFF after step 1");
+  assert.equal(dlg.open, true, "sheet stays open after step 2 503");
+  assert.match(dlg.querySelector(".kb-grp-alert").textContent, /Search was turned off, but the new list was not saved/i);
+  assert.equal(newRoot.querySelector("#kb-group-enabled").getAttribute("aria-checked"), "false", "rebuilt card MUST show OFF after confirmed turn-off");
+  assert.ok(getCount > getsBeforeRelease, "failed step 2 reloads authoritative state from server");
+
+  // Closing the sheet leaves the rebuilt card showing OFF matching the server.
+  await dlg.querySelector('[data-kb-grp-act="close"]').click();
+  await settle();
+  assert.equal(newRoot.querySelector("#kb-group-enabled").getAttribute("aria-checked"), "false", "card remains OFF after closing sheet");
+});
