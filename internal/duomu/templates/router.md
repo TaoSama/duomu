@@ -706,6 +706,8 @@ Each block has a strict syntax:
   per objective, then `- [ ]` (open), `- [~]` (in progress) or `- [x]` (done) lines for its
   key results, as `**title**：detail`, with a percentage or `n/m` when known and
   `触发：condition` for one that waits. End a line with `（话题：TITLE）` to link a topic.
+  When marking a key result `[x]`, include the completion date (e.g. `2027-01-03 完成`)
+  before any trailing `（话题：TITLE）`.
   Read it when relevant (reports, check-ins, milestones). Update it when a milestone moves
   or the human sets or changes a goal. Dream moves items done for over 3 days to
   `memory/okr-done.md`.

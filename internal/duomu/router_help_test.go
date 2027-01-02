@@ -117,6 +117,13 @@ func TestRouterHelpReadsCurrentManualSections(t *testing.T) {
 			t.Fatalf("timers help lost %q:\n%s", want, timers)
 		}
 	}
+	okr, err := readRouterHelp(sp.routerDir(), "okr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(okr), " "), "When marking a key result `[x]`, include the completion date (e.g. `2027-01-03 完成`) before any trailing `（话题：TITLE）`.") {
+		t.Fatalf("okr help lost completion date rule:\n%s", okr)
+	}
 	if _, err := readRouterHelp(t.TempDir(), "cli"); err == nil || !strings.Contains(err.Error(), "Router working directory") {
 		t.Fatalf("missing manual error is not actionable: %v", err)
 	}
