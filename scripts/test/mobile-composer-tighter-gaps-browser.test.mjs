@@ -113,7 +113,7 @@ function assertUsable(card, label) {
 const heights = ({ card, dock, text, bar }) => ({ card, dock, text, bar });
 
 test("main chat input card: 118px at rest and on focus, 166px with three lines, on phones and unfolded foldables", async () => {
-  await Promise.all(["zh", "en"].map(async (lang) => {
+  for (const lang of ["zh", "en"]) {
     for (const size of SCREENS) await withChat({ size, lang }, async (page, label) => {
       const input = page.locator("#super-input");
       const rest = await readCard(page);
@@ -130,12 +130,12 @@ test("main chat input card: 118px at rest and on focus, 166px with three lines, 
       assert.deepEqual(heights(three), { ...TIGHT, card: 166, text: 76 }, `${label} three lines`);
       assertUsable(three, `${label} three lines`);
     });
-  }));
+  }
 });
 
 test("main chat input card stays whole with large text, dark theme, more shortcuts, files and quotes", async () => {
   const cases = [[360, 750], [712, 790]].flatMap((size) => ["zh", "en"].map((lang) => ({ size, lang })));
-  await Promise.all(cases.map((it) => withChat({ ...it, theme: "dark", text: "large" }, async (page, label) => {
+  for (const it of cases) await withChat({ ...it, theme: "dark", text: "large" }, async (page, label) => {
     const input = page.locator("#super-input");
     assert.deepEqual(heights(await readCard(page)), TIGHT, `${label} at rest`);
 
@@ -184,11 +184,11 @@ test("main chat input card stays whole with large text, dark theme, more shortcu
     await page.locator("#re-draft button").click();
     await page.locator("#re-draft").waitFor({ state: "hidden" });
     assert.deepEqual(heights(await readCard(page)), TIGHT, `${label}: back to rest after a quote`);
-  })));
+  });
 });
 
 test("a draft at its full height keeps its place when a quote comes and goes", async () => {
-  await Promise.all([[390, 844], [710, 900]].map((size) => withChat({ size }, async (page, label) => {
+  for (const size of [[390, 844], [710, 900]]) await withChat({ size }, async (page, label) => {
     const input = page.locator("#super-input");
     const quote = () => page.locator("#super-thread .re-btn").first().evaluate((button) => button.click());
     const unquote = async () => {
@@ -216,11 +216,11 @@ test("a draft at its full height keeps its place when a quote comes and goes", a
     assert.equal((await read()).top, middle, `${label}: a reader in the middle is left alone`);
     await unquote();
     assert.equal((await read()).top, middle, `${label}: and after the quote`);
-  })));
+  });
 });
 
 test("with the shortcuts off, a file adds no space of its own", async () => {
-  await Promise.all([[[390, 844], 180], [[710, 900], 194]].map(([size, high]) => withChat({ size }, async (page, label) => {
+  for (const [size, high] of [[[390, 844], 180], [[710, 900], 194]]) await withChat({ size }, async (page, label) => {
     await page.evaluate(() => { location.hash = "#/auto/hooks/ext/prompt-buttons"; });
     await page.locator("[data-ext-disable]").click();
     await page.locator("#ask-ok").click();
@@ -231,7 +231,7 @@ test("with the shortcuts off, a file adds no space of its own", async () => {
     await page.locator("#super-composer .file").waitFor();
     await page.locator("#super-input").fill(THREE_LINES);
     assert.equal((await readCard(page)).card, high, label);
-  })));
+  });
 });
 
 test("other input cards keep their heights: desktop, tablet, sideways phone, sessions", async () => {
@@ -243,7 +243,7 @@ test("other input cards keep their heights: desktop, tablet, sideways phone, ses
     { size: [390, 844], hash: "#/p/w16%3Ap1", want: { card: 122, dock: 44, text: 32, bar: 44 } },
     { size: [712, 790], hash: "#/p/w16%3Ap1", want: { card: 136, dock: 44, text: 44, bar: 46 } },
   ];
-  await Promise.all(specs.map((it) => withChat(it, async (page, label) => {
+  for (const it of specs) await withChat(it, async (page, label) => {
     assert.deepEqual(heights(await readCard(page, it.hash ? "#composer" : undefined)), it.want, `${label} ${it.hash || ""}`);
-  })));
+  });
 });
