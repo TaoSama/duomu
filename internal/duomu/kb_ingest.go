@@ -24,9 +24,10 @@ type kbProjectRefreshCursor struct {
 // point short-circuits while the experiment is off and never propagates an
 // error to the originating transaction: a KB fault must not break the inbox.
 type kbIngest struct {
-	engine        *kbEngine
-	refreshMu     sync.Mutex
-	refreshCursor kbProjectRefreshCursor
+	engine           *kbEngine
+	refreshMu        sync.Mutex
+	refreshCursor    kbProjectRefreshCursor
+	refreshLoggedErr map[string]string
 }
 
 const (
