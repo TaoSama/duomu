@@ -250,7 +250,7 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 		}
 		return true
 	}
-	if look.typed > 0 || look.queuedTotal > 0 {
+	if look.typed > 0 || look.queuedTotal > 0 || screenHasQueued(kind, res.Text) {
 		// A collapsed/unattributable draft in the input box or an unattributed
 		// queued item may belong to the previous attempt: hold instead of re-pasting.
 		sp.mu.Lock()

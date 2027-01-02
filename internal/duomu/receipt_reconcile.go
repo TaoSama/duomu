@@ -18,6 +18,20 @@ const (
 	receiptReconcileFor       = 5 * time.Minute
 )
 
+// queuedReadBackDeadline returns the read-only deadline after a queued sign was
+// seen on an unacknowledged attempt: 15s after the last sighting, capped at 60s
+// from since.
+func queuedReadBackDeadline(since, queuedSeenAt time.Time) time.Time {
+	if since.IsZero() || queuedSeenAt.IsZero() {
+		return time.Time{}
+	}
+	until := queuedSeenAt.Add(receiptReadBackWait)
+	if maxUntil := since.Add(receiptQueuedReadBackWait); until.After(maxUntil) {
+		return maxUntil
+	}
+	return until
+}
+
 func (sp *Super) currentReceiptLocked(t *Trigger) bool {
 	e, _ := sp.entryLocked(t.Receipt.EntryID)
 	return e != nil && !e.Removed && e.TriggerID == t.ID
@@ -421,12 +435,13 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 		at     time.Time
 	}
 	type item struct {
-		trigger  *Trigger
-		readBack *deliveryReadBack
-		baseline *deliveryBaseline
-		outcome  string
-		since    time.Time
-		position int
+		trigger      *Trigger
+		readBack     *deliveryReadBack
+		baseline     *deliveryBaseline
+		outcome      string
+		since        time.Time
+		queuedSeenAt time.Time
+		position     int
 	}
 	pending := map[string]map[batchKey][]item{}
 	sp.mu.Lock()
@@ -451,7 +466,7 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				if !attempt.OutcomeAt.IsZero() {
 					since = attempt.OutcomeAt
 				}
-				batches[key] = append(batches[key], item{t, attempt.ReadBack, baseline, attempt.Outcome, since, attempt.MidTurnPosition})
+				batches[key] = append(batches[key], item{t, attempt.ReadBack, baseline, attempt.Outcome, since, attempt.QueuedSeenAt, attempt.MidTurnPosition})
 			}
 		}
 	}
@@ -462,11 +477,22 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 		evidence := deliveryReceipt{Submitted: readBack.Submitted}
 		var reason string
 		until := readBack.Until
+		queuedSeenAt := items[0].queuedSeenAt
 		checkNow := now
 		if cur := sp.now(); cur.After(checkNow) {
 			checkNow = cur
 		}
-		maxUntil := items[0].since.Add(receiptQueuedReadBackWait)
+		if !found && readBack.Submitted == nil && waiting && queuedSign && checkNow.After(queuedSeenAt) {
+			queuedSeenAt = checkNow
+		}
+		// A queued sign extends read-back only; readBack.Until keeps the
+		// original 15s limit for recovery Enter.
+		readUntil := until
+		if readBack.Submitted == nil {
+			if qUntil := queuedReadBackDeadline(items[0].since, queuedSeenAt); qUntil.After(readUntil) {
+				readUntil = qUntil
+			}
+		}
 		switch {
 		case found:
 			evidence.Confirmed = receiptTime()
@@ -477,17 +503,9 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 			// A zero deadline records that an acknowledged submission is
 			// waiting for the current turn, even across a Hub restart.
 			until = time.Time{}
-		case waiting && queuedSign && !items[0].since.IsZero() && checkNow.Before(maxUntil):
-			extended := checkNow.Add(receiptReadBackWait)
-			if extended.After(maxUntil) {
-				extended = maxUntil
-			}
-			if extended.After(until) {
-				until = extended
-			}
 		case until.IsZero():
 			until = now.Add(receiptReadBackWait)
-		case !now.Before(until) || !sp.now().Before(until):
+		case !now.Before(readUntil) || !sp.now().Before(readUntil):
 			reason = readBack.Reason
 			if reason == "" {
 				// A remote node can echo an empty prompt_unconfirmed message;
@@ -495,7 +513,10 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				reason = promptUnknown.why()
 			}
 		}
-		if evidence.Confirmed == nil && reason == "" && until.Equal(readBack.Until) {
+		untilChanged := !until.Equal(readBack.Until)
+		queuedChanged := !queuedSeenAt.Equal(items[0].queuedSeenAt)
+		settling := evidence.Confirmed != nil || reason != ""
+		if !settling && !untilChanged && !queuedChanged {
 			return
 		}
 		sp.mu.Lock()
@@ -506,8 +527,8 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				list = append(list, c.trigger)
 			}
 		}
-		if until.Equal(readBack.Until) {
-			if reason != "" && canAutoRetry && !readBack.EnterSent && len(list) != 0 && isRouterWorkerDelivery(list[0], target) &&
+		if settling {
+			if reason != "" && canAutoRetry && queuedSeenAt.IsZero() && !readBack.EnterSent && len(list) != 0 && isRouterWorkerDelivery(list[0], target) &&
 				sp.retryRouterWorkerDeliveryLocked(target, list, reason, true) {
 				return
 			}
@@ -528,7 +549,12 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 			next.Until = until
 			sp.updateDeliveryLocked(list, nil, func(t *Trigger) {
 				attempt := t.Deliveries[target]
-				attempt.ReadBack = &next
+				if untilChanged {
+					attempt.ReadBack = &next
+				}
+				if queuedChanged && queuedSeenAt.After(attempt.QueuedSeenAt) {
+					attempt.QueuedSeenAt = queuedSeenAt
+				}
 				t.Deliveries[target] = attempt
 			})
 		}
