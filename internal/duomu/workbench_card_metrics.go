@@ -2,11 +2,11 @@ package duomu
 
 import (
 	"encoding/json"
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata"
 	"unicode"
 
 	"github.com/TaoSama/duomu/internal/extproto"
@@ -19,116 +19,91 @@ const (
 )
 
 var (
-	wbTimestamp      = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[-+]\d\d:\d\d)`)
-	wbReadingDay     = regexp.MustCompile(`(?:^|·)\s*(\d{4}-\d\d-\d\d)\s*$`) // as in web/time.js readingDay
-	wbSeriesSuffix   = regexp.MustCompile(`\s*\d+$`)                         // as in web/workbench-reading.js seriesName
-	wbElectricLabel  = regexp.MustCompile(`(?i)用电|耗电|电量|电表|\belectricity\b|\bdaily\s+power\b`)
-	wbElectricDated  = regexp.MustCompile(`(?i)用电|耗电|电量|电表|\belectricity\b|\bdaily\s+power\b|\bpower\b`)
-	wbElectricUnit   = regexp.MustCompile(`(?i)(?:^|\s|\d)(?:[kmg]?wh|度)(?:\s|$)`)
-	wbCountDetail    = regexp.MustCompile(`[（(]([^（）()]+)[）)]\s*$`)
-	wbDetailFigure   = regexp.MustCompile(`^(\D{1,20}?)\s*(\d[\d,]*)$`)
+	wbTimestamp          = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[-+]\d\d:\d\d)`)
+	wbReadingDay         = regexp.MustCompile(`(?:^|·)\s*(\d{4}-\d\d-\d\d)\s*$`) // as in web/time.js readingDay
+	wbSeriesSuffix       = regexp.MustCompile(`\s*\d+$`)                         // as in web/workbench-reading.js seriesName
+	wbDailyElectricityID = regexp.MustCompile(`^(?:sensor\.)?home_electricity_daily_\d+$`)
+	wbUTCOffset          = regexp.MustCompile(`^[+-](?:[01]\d|2[0-3]):[0-5]\d$`)
+	wbCountDetail        = regexp.MustCompile(`[（(]([^（）()]+)[）)]\s*$`)
+	wbDetailFigure       = regexp.MustCompile(`^(\D{1,20}?)\s*(\d[\d,]*)$`)
 )
 
-func wbFormatOffset(seconds int) string {
-	sign := "+"
-	if seconds < 0 {
-		sign = "-"
-		seconds = -seconds
-	}
-	return fmt.Sprintf("%s%02d:%02d", sign, seconds/3600, (seconds%3600)/60)
-}
-
-func wbTimeZoneOf(t time.Time) string {
-	if t.IsZero() {
+// wbCleanTimeZone validates an explicit IANA time zone name (e.g.
+// "Asia/Singapore", "UTC") or fixed UTC offset ("+08:00"). It rejects "Local"
+// and never guesses from process time or sync timestamps.
+func wbCleanTimeZone(raw string) string {
+	tz := strings.TrimSpace(raw)
+	if tz == "" || tz == "Local" {
 		return ""
 	}
-	if loc := t.Location(); loc != nil {
-		if name := loc.String(); name != "" && name != "Local" && name != "UTC" {
-			return name
-		}
+	if tz == "Z" {
+		return "UTC"
 	}
-	_, off := t.Zone()
-	return wbFormatOffset(off)
-}
-
-// wbViewTimeZone extracts the data source's time zone or UTC offset from an
-// extension view so relative electricity days follow the source's calendar
-// rather than the browser's.
-func wbViewTimeZone(view extproto.WorkbenchView) string {
-	if tz := strings.TrimSpace(view.TimeZone); tz != "" {
+	if wbUTCOffset.MatchString(tz) {
 		return tz
 	}
-	if !view.UpdatedAt.IsZero() {
-		return wbTimeZoneOf(view.UpdatedAt)
-	}
-	for _, section := range view.Sections {
-		for _, row := range section.Rows {
-			if raw := wbTimestamp.FindString(row.Detail); raw != "" {
-				if at, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-					return wbTimeZoneOf(at)
-				}
-			}
-		}
+	if _, err := time.LoadLocation(tz); err == nil {
+		return tz
 	}
 	return ""
 }
 
-func wbIsElectricityMetric(m wbCardMetric) bool {
-	if wbElectricUnit.MatchString(m.Value) {
-		return true
-	}
-	if m.Date != "" {
-		return wbElectricDated.MatchString(m.Label)
-	}
-	return wbElectricLabel.MatchString(m.Label)
+// wbViewTimeZone returns only the explicit time zone reported by the source
+// view, never inferring from updated_at or local process time.
+func wbViewTimeZone(view extproto.WorkbenchView) string {
+	return wbCleanTimeZone(view.TimeZone)
 }
 
-func wbElectricitySeries(metrics []wbCardMetric) map[string]bool {
-	out := map[string]bool{}
-	for _, m := range metrics {
-		if m.Date != "" && wbIsElectricityMetric(m) {
-			out[wbSeriesName(m.Label)] = true
-		}
+func wbRowTimeZone(row extproto.WorkbenchRow, viewTz string) string {
+	if tz := wbCleanTimeZone(row.TimeZone); tz != "" {
+		return tz
 	}
-	return out
+	return wbCleanTimeZone(viewTz)
 }
 
-func wbIsElectricityIn(m wbCardMetric, series map[string]bool) bool {
-	if wbIsElectricityMetric(m) {
-		return true
-	}
-	return m.Date != "" && series[wbSeriesName(m.Label)]
-}
-
-func wbHasElectricityMetrics(metrics []wbCardMetric) bool {
-	return len(wbElectricitySeries(metrics)) > 0 || func() bool {
-		for _, m := range metrics {
-			if wbIsElectricityMetric(m) {
-				return true
-			}
-		}
+// wbIsDailyElectricityRow decides once, by source-declared identity rather
+// than by unit or wording, whether row is a daily electricity reading (such as
+// sensor.home_electricity_daily_1..3 or a daily energy sub-meter explicitly
+// marked reading="daily_electricity" by its extension).
+func wbIsDailyElectricityRow(row extproto.WorkbenchRow) bool {
+	if row.Kind != "metric" {
 		return false
-	}()
+	}
+	if row.Reading == extproto.WorkbenchReadingDailyElectricity {
+		return true
+	}
+	return wbDailyElectricityID.MatchString(strings.TrimSpace(row.ID))
 }
 
-func wbViewHasElectricity(view extproto.WorkbenchView) bool {
-	for _, section := range view.Sections {
-		for _, row := range section.Rows {
-			if m, ok := wbViewRowMetric(row); ok && wbIsElectricityMetric(m) {
-				return true
+// wbTagViewReadings stamps resolved reading identity and source time zone onto
+// daily electricity rows before sending a rendered view to the browser,
+// leaving all other rows completely untouched.
+func wbTagViewReadings(view *extproto.WorkbenchView) {
+	viewTz := wbViewTimeZone(*view)
+	view.TimeZone = viewTz
+	for i := range view.Sections {
+		for j := range view.Sections[i].Rows {
+			r := &view.Sections[i].Rows[j]
+			if !wbIsDailyElectricityRow(*r) {
+				continue
 			}
+			r.Reading = extproto.WorkbenchReadingDailyElectricity
+			r.TimeZone = wbRowTimeZone(*r, viewTz)
 		}
 	}
-	return false
 }
 
 // wbViewRowMetric parses one metric row of an extension view into the same
 // structured figure used by overview cards and Today summaries.
-func wbViewRowMetric(row extproto.WorkbenchRow) (wbCardMetric, bool) {
+func wbViewRowMetric(row extproto.WorkbenchRow, viewTz string) (wbCardMetric, bool) {
 	if row.Kind != "metric" {
 		return wbCardMetric{}, false
 	}
 	m := wbCardMetric{Label: clip(oneLine(row.Label), wbCardLabelMax), Value: oneLine(row.Value), Tone: row.Tone, Trend: row.Trend}
+	if wbIsDailyElectricityRow(row) {
+		m.Reading = extproto.WorkbenchReadingDailyElectricity
+		m.TimeZone = wbRowTimeZone(row, viewTz)
+	}
 	if day := wbReadingDay.FindStringSubmatch(row.Detail); day != nil {
 		if parsed, err := time.Parse(time.DateOnly, day[1]); err == nil {
 			m.Date = parsed.Format(time.DateOnly)
@@ -151,10 +126,10 @@ func wbSeriesName(label string) string {
 	return label
 }
 
-// wbHomeSummaryMetrics picks the summary figures for Today from a view's settled
-// metrics: for an undated metric, the first one; for a dated series, the newest
-// arrived day and, if a newer day is still pending, that pending day first so
-// Today never silently hides a missing yesterday.
+// wbHomeSummaryMetrics picks the summary figures for Today from a daily
+// electricity series: for an undated metric, the first one; for a dated series,
+// the newest arrived day and, if a newer day is still pending, that pending day
+// first so Today never silently hides a missing yesterday.
 func wbHomeSummaryMetrics(metrics []wbCardMetric) []wbCardMetric {
 	if len(metrics) == 0 {
 		return nil
@@ -194,39 +169,28 @@ func wbHomeSummaryMetrics(metrics []wbCardMetric) []wbCardMetric {
 	}
 }
 
-// wbMetricsSummaryText formats a fallback one-line summary for summary metrics.
-// The browser formats dated metrics into relative days (昨天 / 前天 / 三天前)
-// in the reader's time zone and language from the structured Metrics field.
+// wbMetricsSummaryText formats a plain-text fallback for daily electricity
+// summary metrics without calendar dates or guessed relative days. The browser
+// computes relative days from the structured Metrics field using the source's
+// explicit TimeZone.
 func wbMetricsSummaryText(metrics []wbCardMetric) string {
 	if len(metrics) == 0 {
 		return ""
 	}
-	if len(metrics) == 1 {
-		return wbMetricSummaryText(metrics[0])
-	}
-	var parts []string
+	parts := make([]string, 0, len(metrics))
 	for _, m := range metrics {
-		val := m.Value
-		if val == "" {
-			val = "暂无数据"
-		}
-		if m.Date != "" {
-			parts = append(parts, m.Date+" "+val)
-		} else {
-			parts = append(parts, val)
-		}
+		parts = append(parts, wbMetricSummaryText(m))
 	}
-	return wbHomeLine(wbSeriesName(metrics[0].Label) + "（" + strings.Join(parts, " · ") + "）")
+	return wbHomeLine(strings.Join(parts, " · "))
 }
 
-// wbMetricSummaryText formats a fallback one-line summary for a single metric.
+// wbMetricSummaryText formats one daily electricity metric without guessing a
+// day or printing a calendar date, keeping a trailing label digit separated
+// from a leading number with " · ".
 func wbMetricSummaryText(m wbCardMetric) string {
 	val := m.Value
 	if val == "" {
 		val = "暂无数据"
-	}
-	if m.Date != "" {
-		return wbHomeLine(wbSeriesName(m.Label) + "（" + m.Date + "）" + val)
 	}
 	sep := " "
 	if len(m.Label) > 0 && len(val) > 0 {
@@ -249,11 +213,12 @@ func wbViewCard(view extproto.WorkbenchView) wbCard {
 		}
 		return wbCard{State: wbCardFailed}
 	}
-	card := wbCard{State: wbCardEmpty, Source: view.UpdatedAt, TimeZone: wbViewTimeZone(view)}
+	viewTz := wbViewTimeZone(view)
+	card := wbCard{State: wbCardEmpty, Source: view.UpdatedAt, TimeZone: viewTz}
 	for _, section := range view.Sections {
 		for _, row := range section.Rows {
 			card.State = wbCardReady
-			if m, ok := wbViewRowMetric(row); ok {
+			if m, ok := wbViewRowMetric(row, viewTz); ok {
 				card.Metrics = append(card.Metrics, m)
 			}
 		}

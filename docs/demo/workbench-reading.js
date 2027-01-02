@@ -29,46 +29,10 @@
   const CARD_FIGURES = 6;
   const TIMESTAMP = /(?:[^\s·]+\s*·\s*)?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[-+]\d\d:\d\d))/;
   const NO_VALUE = /^(?:|-|—|暂无|暂无数据|不可用|unknown|unavailable)$/i;
-  const ELECTRIC_LABEL = /用电|耗电|电量|电表|\belectricity\b|\bdaily\s+power\b/i;
-  const ELECTRIC_DATED = /用电|耗电|电量|电表|\belectricity\b|\bdaily\s+power\b|\bpower\b/i;
-  const ELECTRIC_UNIT = /(?:^|\s|\d)(?:[kmg]?wh|度)(?:\s|$)/i;
+  const DAILY_ELECTRICITY = "daily_electricity";
 
-  function zoneOf(timestamp) {
-    const m = /(Z|[+-]\d{2}:\d{2})$/i.exec(String(timestamp || "").trim());
-    if (!m) return "";
-    return m[1].toUpperCase() === "Z" ? "UTC" : m[1];
-  }
-
-  function sourceZoneOf(obj, fallback) {
-    const explicit = String(obj?.time_zone || "").trim();
-    if (explicit) return explicit;
-    const fromSource = zoneOf(obj?.source_at || obj?.updated_at);
-    if (fromSource) return fromSource;
-    const fromAt = zoneOf(obj?.at);
-    if (fromAt && fromAt !== "UTC") return fromAt;
-    if (fallback) return sourceZoneOf(fallback);
-    return "";
-  }
-
-  function ownElectricity(m, date) {
-    if (!m) return false;
-    if (ELECTRIC_UNIT.test(String(m.value || ""))) return true;
-    const label = String(m.label || "");
-    return date ? ELECTRIC_DATED.test(label) : ELECTRIC_LABEL.test(label);
-  }
-
-  function isElectricityMetric(m, peers) {
-    if (!m) return false;
-    const date = m.date || (m.detail ? rowTime(m.detail).date : "");
-    if (ownElectricity(m, date)) return true;
-    if (!date || !Array.isArray(peers) || !peers.length) return false;
-    const series = seriesName({ ...m, date });
-    return peers.some((p) => {
-      if (!p) return false;
-      const pd = p.date || (p.detail ? rowTime(p.detail).date : "");
-      return pd && seriesName({ ...p, date: pd }) === series && ownElectricity(p, pd);
-    });
-  }
+  const isDailyElectricity = (m) => m?.reading === DAILY_ELECTRICITY;
+  const readingTimeZone = (m, fallback = "") => String(m?.time_zone || fallback || "").trim();
 
   function ago(at, now = Date.now()) {
     const ms = now - Date.parse(at);
@@ -120,53 +84,58 @@
   const isMissing = (value) => NO_VALUE.test(String(value ?? "").trim());
   const figureParts = (value) => isMissing(value) ? { number: tx("wb.figNoData", "暂无数据"), unit: "" } : splitValue(value);
 
-  // describeReading is the single shared resolver for a reading's label,
-  // calendar day, pending/missing state, and formatted number/unit across
-  // Today, Overview, Preview and Module pages. Daily electricity readings always
-  // compute relative days in the source's time zone and never fall back to a
-  // calendar date; all other modules keep the general dayLabel rules.
-  function describeReading(m, now = Date.now(), { tz = "", peers } = {}) {
+  // describeDailyElectricity is the single shared resolver for daily
+  // electricity readings across Today, Overview, Preview and Module pages.
+  // Relative days are computed strictly in the source's explicit time_zone
+  // (never the process or browser zone) and never fall back to a calendar date.
+  // When time_zone is missing, day is empty and the source label is kept so
+  // sibling readings remain distinct without guessing a day.
+  function describeDailyElectricity(m, now = Date.now(), tz = "") {
     const parsed = m?.detail ? rowTime(m.detail) : null;
     const date = m?.date || parsed?.date || "";
     const at = m?.at || parsed?.at || "";
     const detail = parsed ? parsed.detail : "";
-    const label = figureLabel({ ...m, date });
-    const electric = isElectricityMetric(m, peers);
-    const day = date ? (electric && relativeDayLabel ? relativeDayLabel(date, now, tz) : dayLabel(date, now)) : "";
+    const zone = readingTimeZone(m, tz);
+    const day = date && zone && relativeDayLabel ? relativeDayLabel(date, now, zone) : "";
+    const label = day ? seriesName({ ...m, date }) : String(m?.label || "");
     const missing = isMissing(m?.value);
     const { number, unit } = figureParts(m?.value);
     const text = [number, unit].filter(Boolean).join(" ");
-    return { label, date, day, at, detail, missing, number, unit, text, electric };
+    return { label, date, day, at, detail, missing, number, unit, text, zone };
   }
 
-  // readingSummary writes one or more readings for a compact summary line
-  // (Today glance): dated electricity readings show relative days in the
-  // source's time zone and reader's language; undated readings never guess a
-  // day and keep trailing label digits apart from numbers.
+  function formatUndatedElectricity(r) {
+    const sep = /\d$/.test(r.label) && /^[-+]?\d/.test(r.text) ? " · " : " ";
+    return `${r.label}${sep}${r.text}`;
+  }
+
+  // readingSummary writes one or more daily electricity readings for a compact
+  // summary line (Today glance). When the source's time_zone is known it shows
+  // relative days in that zone; when missing it keeps the original label with a
+  // clear separator and never guesses a day or writes a calendar date.
   function readingSummary(metrics, now = Date.now(), { tz = "" } = {}) {
     const list = Array.isArray(metrics) ? metrics : metrics ? [metrics] : [];
     if (!list.length) return "";
-    const parts = list.map((m) => describeReading(m, now, { tz, peers: list }));
+    const parts = list.map((m) => describeDailyElectricity(m, now, tz));
     if (parts.length === 1) {
       const r = parts[0];
       if (r.day) {
         return tx("wb.figSummaryDated", "{label}（{day}）{value}", { label: r.label, day: r.day, value: r.text });
       }
-      const sep = /\d$/.test(r.label) && /^[-+]?\d/.test(r.text) ? " · " : " ";
-      return `${r.label}${sep}${r.text}`;
+      return formatUndatedElectricity(r);
     }
-    const items = parts.map((r) => r.day
-      ? tx("wb.figSummaryItem", "{day} {value}", { day: r.day, value: r.text })
-      : r.text
-    ).join(" · ");
-    return tx("wb.figSummarySeries", "{label}（{items}）", { label: parts[0].label, items });
+    if (parts.every((r) => r.day)) {
+      const items = parts.map((r) => tx("wb.figSummaryItem", "{day} {value}", { day: r.day, value: r.text })).join(" · ");
+      return tx("wb.figSummarySeries", "{label}（{items}）", { label: parts[0].label, items });
+    }
+    return parts.map(formatUndatedElectricity).join(" · ");
   }
 
   function summaryText(summary, now = Date.now()) {
     if (!summary) return "";
-    const list = summary.metrics?.length ? summary.metrics : summary.metric ? [summary.metric] : null;
-    if (!list) return summary.text || "";
-    const metric = readingSummary(list, now, { tz: sourceZoneOf(summary) });
+    const list = summary.metrics?.length ? summary.metrics : null;
+    if (!list || !list.every(isDailyElectricity)) return summary.text || "";
+    const metric = readingSummary(list, now, { tz: readingTimeZone(summary) });
     return [summary.state, metric].filter(Boolean).join(" · ");
   }
 
@@ -183,10 +152,21 @@
   // The words over a number. A daily figure goes by its day, and only the
   // first of a series spells out what is counted; another one its source has
   // not touched for an hour says so, in the warning colour once it is hours old.
-  function headHTML(r, prev, esc, now) {
+  function headHTML(m, previous, esc, now) {
+    const label = esc(figureLabel(m));
+    const day = m.date && dayLabel(m.date, now);
+    if (day) {
+      const again = previous?.date && figureLabel(previous) === figureLabel(m);
+      return `<span${again ? ' class="visually-hidden"' : ""}>${label}</span><span>${esc(day)}</span>`;
+    }
+    const age = m.at ? now - Date.parse(m.at) : 0;
+    return `<span>${label}</span>${age >= HOUR ? `<small${age >= STALE_AFTER ? ' class="is-stale"' : ""}>${esc(ago(m.at, now))}</small>` : ""}`;
+  }
+
+  function electricHeadHTML(r, prev, esc, now) {
     const label = esc(r.label);
     if (r.day) {
-      const again = prev?.date && prev.label === r.label;
+      const again = prev?.day && prev.label === r.label;
       return `<span${again ? ' class="visually-hidden"' : ""}>${label}</span><span>${esc(r.day)}</span>`;
     }
     const age = r.at ? now - Date.parse(r.at) : 0;
@@ -196,20 +176,26 @@
   // figuresHTML draws figures: {label, value, tone?, at?, date?, trend?}. A
   // value that has not arrived is said in words, never as 0. previous is the
   // figure drawn just before these, when they are drawn one by one.
-  function figuresHTML(metrics, esc, { max = CARD_FIGURES, now = Date.now(), previous, tz = "", peers } = {}) {
+  function figuresHTML(metrics, esc, { max = CARD_FIGURES, now = Date.now(), previous, tz = "" } = {}) {
     const shown = (metrics || []).slice(0, max);
     if (!shown.length) return "";
-    const ctxPeers = peers || (previous ? [previous, ...shown] : shown);
-    const resolved = shown.map((m) => describeReading(m, now, { tz, peers: ctxPeers }));
-    const prev0 = previous ? describeReading(previous, now, { tz, peers: ctxPeers }) : null;
     return `<dl class="wb-figs" data-count="${shown.length}"${shown.length > 1 && shown.every(isZero) ? " data-zero" : ""}>${shown.map((m, i) => {
-      const r = resolved[i];
-      return `<div class="wb-fig${r.date ? " is-dated" : ""}">
-        <dt>${headHTML(r, i > 0 ? resolved[i - 1] : prev0, esc, now)}</dt>
+      const prev = i > 0 ? shown[i - 1] : previous;
+      if (isDailyElectricity(m)) {
+        const r = describeDailyElectricity(m, now, tz);
+        const prevR = prev && isDailyElectricity(prev) ? describeDailyElectricity(prev, now, tz) : null;
+        return `<div class="wb-fig${r.day ? " is-dated" : ""}">
+        <dt>${electricHeadHTML(r, prevR, esc, now)}</dt>
         <dd${m.tone ? ` data-tone="${esc(m.tone)}"` : ""}${r.missing ? ' class="is-missing"' : ""}><b>${esc(r.number)}</b>${r.unit ? `<span>${esc(r.unit)}</span>` : ""}</dd>
+        ${sparkSVG(m.trend)}</div>`;
+      }
+      const missing = isMissing(m.value), { number, unit } = figureParts(m.value);
+      return `<div class="wb-fig${m.date ? " is-dated" : ""}">
+        <dt>${headHTML(m, prev, esc, now)}</dt>
+        <dd${m.tone ? ` data-tone="${esc(m.tone)}"` : ""}${missing ? ' class="is-missing"' : ""}><b>${esc(number)}</b>${unit ? `<span>${esc(unit)}</span>` : ""}</dd>
         ${sparkSVG(m.trend)}</div>`;
     }).join("")}</dl>`;
   }
 
-  window.duomuWorkbenchReading = { ago, splitValue, sparkSVG, rowTime, figureLabel, figureText, isMissing, zoneOf, sourceZoneOf, isElectricityMetric, describeReading, readingSummary, summaryText, figuresHTML, CARD_FIGURES };
+  window.duomuWorkbenchReading = { ago, splitValue, sparkSVG, rowTime, figureLabel, figureText, isMissing, isDailyElectricity, readingTimeZone, describeDailyElectricity, readingSummary, summaryText, figuresHTML, CARD_FIGURES };
 })();

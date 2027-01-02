@@ -12,6 +12,8 @@ const (
 	WorkbenchMaxRows    = 80
 	WorkbenchMaxTrend   = 32
 	WorkbenchMaxSummary = 500 // Unicode characters
+
+	WorkbenchReadingDailyElectricity = "daily_electricity"
 )
 
 type WorkbenchViewRequest struct {
@@ -23,7 +25,7 @@ type WorkbenchView struct {
 	Status    string             `json:"status,omitempty"`
 	Summary   string             `json:"summary,omitempty"` // plain text
 	UpdatedAt time.Time          `json:"updated_at,omitzero"`
-	TimeZone  string             `json:"time_zone,omitempty"` // IANA time zone or UTC offset (e.g. "Asia/Singapore", "+08:00")
+	TimeZone  string             `json:"time_zone,omitempty"` // IANA time zone reported by the source (e.g. "Asia/Singapore")
 	Sections  []WorkbenchSection `json:"sections"`
 }
 
@@ -33,13 +35,16 @@ type WorkbenchSection struct {
 }
 
 type WorkbenchRow struct {
-	Kind   string           `json:"kind"` // text | metric
-	Label  string           `json:"label"`
-	Value  string           `json:"value,omitempty"`
-	Detail string           `json:"detail,omitempty"`
-	Tone   string           `json:"tone,omitempty"` // ok | warn | bad
-	Trend  []float64        `json:"trend,omitempty"`
-	Action *WorkbenchButton `json:"action,omitempty"`
+	Kind     string           `json:"kind"`               // text | metric
+	ID       string           `json:"id,omitempty"`       // source-assigned reading/entity identity
+	Reading  string           `json:"reading,omitempty"`  // semantic reading kind (e.g. "daily_electricity")
+	TimeZone string           `json:"time_zone,omitempty"` // IANA time zone for this reading (overrides view.TimeZone)
+	Label    string           `json:"label"`
+	Value    string           `json:"value,omitempty"`
+	Detail   string           `json:"detail,omitempty"`
+	Tone     string           `json:"tone,omitempty"` // ok | warn | bad
+	Trend    []float64        `json:"trend,omitempty"`
+	Action   *WorkbenchButton `json:"action,omitempty"`
 }
 
 type WorkbenchButton struct {

@@ -36,19 +36,19 @@
     const href = "#/wb/" + encodeURIComponent(id);
     const R = window.duomuWorkbenchReading;
     const rows = (view?.sections || []).flatMap((section) => section.rows || []);
-    const tz = R?.sourceZoneOf?.(view) || "";
+    const tz = String(view?.time_zone || "").trim();
     return rows.flatMap((row) => {
-      const rawLabel = typeof row?.label === "string" ? row.label.trim() : "";
-      const rawValue = typeof row?.value === "string" || Number.isFinite(row?.value) ? String(row.value).trim() : "";
+      const label = typeof row?.label === "string" ? row.label.trim() : "";
+      const value = typeof row?.value === "string" || Number.isFinite(row?.value) ? String(row.value).trim() : "";
       const tone = row?.tone;
-      if (!rawLabel || (row.kind !== "metric" && !tone)) return [];
-      if (row.kind === "metric" && R?.describeReading && R?.isElectricityMetric?.({ label: rawLabel, value: rawValue, detail: row.detail }, rows)) {
-        const r = R.describeReading({ label: rawLabel, value: rawValue, detail: row.detail }, Date.now(), { tz, peers: rows });
+      if (row?.kind === "metric" && R?.isDailyElectricity?.(row) && R?.describeDailyElectricity) {
+        if (!label) return [];
+        const r = R.describeDailyElectricity({ ...row, label, value }, Date.now(), tz);
         if (!r.date && r.missing) return [];
-        return [{ label: r.label, value: r.text, date: r.date, tz, electric: true, tone, kind: "metric", href }];
+        return [{ label: r.label, value: r.text, date: r.date, reading: row.reading, time_zone: r.zone, tone, kind: "metric", href }];
       }
-      if (!rawValue) return [];
-      return [{ label: rawLabel, value: rawValue, tone, kind: row.kind === "metric" ? "metric" : "status", href }];
+      if (!label || !value || (row.kind !== "metric" && !tone)) return [];
+      return [{ label, value, tone, kind: row.kind === "metric" ? "metric" : "status", href }];
     });
   }
 
@@ -258,7 +258,8 @@
       const previous = moduleSummaries[source] || {};
       const entries = Object.entries(summaries);
       const sameMetric = (a, b) => (a?.label || "") === (b?.label || "") &&
-        (a?.value || "") === (b?.value || "") && (a?.date || "") === (b?.date || "");
+        (a?.value || "") === (b?.value || "") && (a?.date || "") === (b?.date || "") &&
+        (a?.reading || "") === (b?.reading || "") && (a?.time_zone || "") === (b?.time_zone || "");
       const sameMetrics = (a, b) => {
         const la = a?.metrics?.length ? a.metrics : a?.metric ? [a.metric] : [];
         const lb = b?.metrics?.length ? b.metrics : b?.metric ? [b.metric] : [];

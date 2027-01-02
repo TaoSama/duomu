@@ -195,19 +195,34 @@
       const peekCard = cardOf(pm);
       const { rows } = rowsOf(pm, peekView);
       const list = rows.length ? rows.slice(0, 6) : (peekCard?.metrics || []);
-      const peekTz = R.sourceZoneOf?.(peekView, peekCard) || "";
+      const peekTz = String(peekView?.time_zone || peekCard?.time_zone || "").trim();
       peekHTML = `<section class="wb-peek-panel" tabindex="-1" style="${washStyle(vis.wash)}" aria-label="${esc(pmTitle)}" data-wb-peek-panel="${esc(pm.id)}">
           <div class="wb-peek-head">
             <span class="wb-tile-name"><span class="wb-tile-ico-chip">${icon(pm)}</span><span>${esc(pmTitle)}</span></span>
             <button type="button" class="wb-sticker-btn" data-wb-peek="${esc(pm.id)}">${ico("x")}<span>${esc(tx("wb.peekClose", "收起"))}</span></button>
           </div>
           <div class="wb-peek-rows">${list.map((r) => {
-            const info = R.describeReading(r, Date.now(), { tz: peekTz, peers: list });
-            const value = r.value || info.date || r.kind === "metric" ? info.text : "";
-            const sub = [info.detail, info.day, info.at && R.ago(info.at)].filter(Boolean).join(" · ");
+            if (R.isDailyElectricity?.(r)) {
+              const info = R.describeDailyElectricity(r, Date.now(), peekTz);
+              const value = r.value || info.date || r.kind === "metric" ? info.text : "";
+              const sub = [info.detail, info.day, info.at && R.ago(info.at)].filter(Boolean).join(" · ");
+              return `<div class="wb-peek-item">
+                <div class="wb-peek-item-copy">
+                  <div class="wb-peek-item-title">${esc(info.label)}</div>
+                  ${sub ? `<div class="wb-peek-item-sub">${esc(sub)}</div>` : ""}
+                </div>
+                <div class="wb-peek-item-right">
+                  ${value ? `<span class="wb-ext-reading" data-tone="${esc(r.tone || "")}">${esc(value)}</span>` : ""}
+                  ${r.action ? `<button type="button" class="btn small" data-wb-collage-action="${esc(r.action.id)}" data-wb-collage-mod="${esc(pm.id)}" ${!canAct || r.action.disabled ? "disabled" : ""}>${esc(r.action.label)}</button>` : ""}
+                </div>
+              </div>`;
+            }
+            const row = R.rowTime(r.detail), { detail } = row, at = row.at || r.at, date = row.date || r.date;
+            const value = r.value || date || r.kind === "metric" ? R.figureText(r.value) : "";
+            const sub = [detail, date && window.duomuTime.dayLabel(date), at && R.ago(at)].filter(Boolean).join(" · ");
             return `<div class="wb-peek-item">
               <div class="wb-peek-item-copy">
-                <div class="wb-peek-item-title">${esc(info.label)}</div>
+                <div class="wb-peek-item-title">${esc(R.figureLabel({ ...r, date }))}</div>
                 ${sub ? `<div class="wb-peek-item-sub">${esc(sub)}</div>` : ""}
               </div>
               <div class="wb-peek-item-right">
@@ -241,7 +256,7 @@
           <a class="wb-tile-name" href="${href(named)}"${linkAttr(named)}><span class="wb-tile-ico-chip">${icon(m)}</span><span>${esc(modTitle(m))}</span></a>
           ${stateOf(m)}${m.snap_err || web?.snap_err ? `<span class="wb-tile-snap">${esc(tx("wb.snapFailed", "存档没成功"))}</span>` : ""}${acts ? `<div class="wb-tile-acts">${acts}</div>` : ""}
         </div>
-        ${R.figuresHTML(card?.metrics, esc, { tz: R.sourceZoneOf?.(card) || "" })}
+        ${R.figuresHTML(card?.metrics, esc, { tz: card?.time_zone || "" })}
         ${spotArt(vis.art)}
       </article>${isHero ? peekHTML : ""}`;
     }).join("");

@@ -63,11 +63,7 @@ func (s *Server) wbHomeExtensionSummaries(ctx context.Context, modules []WBModul
 			validateWBView(&view, target.supports(wbCapAction) && !target.NoWrites) != nil {
 			return wbHomeSummary{Text: "暂时无法读取视图状态", Empty: true}
 		}
-		summary := wbHomeViewSummary(view)
-		if len(summary.Metrics) > 0 && summary.TimeZone == "" {
-			summary.TimeZone = wbTimeZoneOf(time.Now())
-		}
-		return summary
+		return wbHomeViewSummary(view)
 	})
 }
 
@@ -103,22 +99,23 @@ func wbHomeViewSummary(view extproto.WorkbenchView) wbHomeSummary {
 	if wbViewDisconnected(status) {
 		return wbHomeSummary{Text: status, Empty: true}
 	}
-	var settled []wbCardMetric
+	viewTz := wbViewTimeZone(view)
+	var dailyElectric []wbCardMetric
 	var state, plainMetric string
 	firstMetricElectric := false
-	seenMetric := false
 	for _, section := range view.Sections {
 		for _, row := range section.Rows {
 			if row.Kind == "metric" {
-				m, settledOK := wbViewRowMetric(row)
-				if settledOK {
-					settled = append(settled, m)
+				if wbIsDailyElectricityRow(row) {
+					if m, ok := wbViewRowMetric(row, viewTz); ok {
+						if plainMetric == "" && len(dailyElectric) == 0 {
+							firstMetricElectric = true
+						}
+						dailyElectric = append(dailyElectric, m)
+					}
+					continue
 				}
 				label, value := wbHomeLine(row.Label), wbHomeLine(row.Value)
-				if !seenMetric && (settledOK || (label != "" && !wbNoValue(value))) {
-					seenMetric = true
-					firstMetricElectric = settledOK && wbIsElectricityMetric(m)
-				}
 				if label != "" && !wbNoValue(value) && plainMetric == "" {
 					plainMetric = label + " " + value
 				}
@@ -133,15 +130,8 @@ func wbHomeViewSummary(view extproto.WorkbenchView) wbHomeSummary {
 			}
 		}
 	}
-	elecSeries := wbElectricitySeries(settled)
-	var electric []wbCardMetric
-	for _, m := range settled {
-		if wbIsElectricityIn(m, elecSeries) {
-			electric = append(electric, m)
-		}
-	}
-	if len(electric) > 0 && (firstMetricElectric || (len(settled) > 0 && wbIsElectricityIn(settled[0], elecSeries))) {
-		if picked := wbHomeSummaryMetrics(electric); len(picked) > 0 {
+	if firstMetricElectric && len(dailyElectric) > 0 {
+		if picked := wbHomeSummaryMetrics(dailyElectric); len(picked) > 0 {
 			metricText := wbMetricsSummaryText(picked)
 			text := metricText
 			if state != "" {
@@ -154,7 +144,11 @@ func wbHomeViewSummary(view extproto.WorkbenchView) wbHomeSummary {
 					break
 				}
 			}
-			return wbHomeSummary{Text: text, Empty: state == "" && allMissing, State: state, Metrics: picked, TimeZone: wbViewTimeZone(view)}
+			tz := viewTz
+			if tz == "" {
+				tz = picked[0].TimeZone
+			}
+			return wbHomeSummary{Text: text, Empty: state == "" && allMissing, State: state, Metrics: picked, TimeZone: tz}
 		}
 	}
 	if state != "" && plainMetric != "" {

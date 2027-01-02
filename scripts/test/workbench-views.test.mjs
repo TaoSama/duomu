@@ -204,7 +204,7 @@ test("extension trend refreshes reuse the default two-digit number formatter", a
   assert.equal(constructions, 1);
 });
 
-test("extension view localizes undated missing metric values", async () => {
+test("extension view localizes undated missing daily_electricity values and keeps other rows verbatim", async () => {
   const main = { innerHTML: "", contains: () => false };
   const viewCtx = {
     window: {}, document: { documentElement: { lang: "en", dataset: { lang: "en" } }, querySelector: () => ({}), addEventListener() {} },
@@ -221,7 +221,10 @@ test("extension view localizes undated missing metric values", async () => {
     async api() {
       return {
         state: "ready",
-        view: { sections: [{ rows: [{ kind: "metric", label: "Daily power", value: "unavailable" }] }] },
+        view: { sections: [{ rows: [
+          { kind: "metric", reading: "daily_electricity", label: "Daily power", value: "unavailable" },
+          { kind: "metric", label: "Weather", value: "Cloudy" },
+        ] }] },
       };
     },
   });
@@ -229,6 +232,7 @@ test("extension view localizes undated missing metric values", async () => {
     views.showExtension({ id: "example:panel" }, main);
     await new Promise(setImmediate);
     assert.match(main.innerHTML, /No data yet/);
+    assert.match(main.innerHTML, /Weather[\s\S]*Cloudy/);
     assert.doesNotMatch(main.innerHTML, /unavailable/);
   } finally {
     views.hideExtension();

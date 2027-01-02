@@ -18,8 +18,6 @@ after(async () => { await browser?.close(); });
 const power = (value, date) => ({ label: "Power 1", value, date });
 const meters = (...values) => ({ state: "ready", at: "2026-12-30T15:50:00Z",
   metrics: values.map(([value, date]) => power(value, date)) });
-const dailyPages = (...values) => ({ state: "ready", at: "2026-12-30T15:50:00Z",
-  metrics: values.map(([value, date]) => ({ label: "Pages 1", value, date })) });
 
 // The overview with cards in place of the sample ones: { module id: card }.
 async function openOverview(t, cards, { lang = "zh", width = 1440, height = 900, time = "2026-12-30T23:58:00+08:00", zone = "Asia/Shanghai", hash = "#/wb/_/modules", render, modules = {} } = {}) {
@@ -68,11 +66,11 @@ const fig = (page, id) => page.locator(`:is([data-wb-tile="${id}"], [data-wb-sho
   return `${shown}=${el.querySelector("dd").textContent}`;
 }));
 
-test("daily figures of non-electricity modules go by the reader's own calendar, across midnight and in both languages", async (t) => {
-  const cards = { books: dailyPages(["6.97 mm", "2026-12-29"], ["8.32 mm", "2026-12-28"], ["11.50 mm", "2026-12-27"]) };
+test("daily figures go by the reader's own calendar, across midnight and in both languages", async (t) => {
+  const cards = { books: meters(["6.97 kWh", "2026-12-29"], ["8.32 kWh", "2026-12-28"], ["11.50 kWh", "2026-12-27"]) };
   for (const [lang, before, after] of [
-    ["zh", ["Pages 昨天=6.97mm", "前天=8.32mm", "三天前=11.5mm"], ["Pages 前天=6.97mm", "三天前=8.32mm", "12月27日=11.5mm"]],
-    ["en", ["Pages Yesterday=6.97mm", "2 days ago=8.32mm", "3 days ago=11.5mm"], ["Pages 2 days ago=6.97mm", "3 days ago=8.32mm", "Dec 27=11.5mm"]],
+    ["zh", ["Power 昨天=6.97kWh", "前天=8.32kWh", "三天前=11.5kWh"], ["Power 前天=6.97kWh", "三天前=8.32kWh", "12月27日=11.5kWh"]],
+    ["en", ["Power Yesterday=6.97kWh", "2 days ago=8.32kWh", "3 days ago=11.5kWh"], ["Power 2 days ago=6.97kWh", "3 days ago=8.32kWh", "Dec 27=11.5kWh"]],
   ]) {
     const page = await openOverview(t, cards, { lang });
     await page.waitForSelector('[data-wb-tile="books"] .wb-fig');
@@ -86,16 +84,16 @@ test("daily figures of non-electricity modules go by the reader's own calendar, 
   // December 31 in Shanghai is still the 30th here.
   const west = await openOverview(t, cards, { zone: "America/Los_Angeles", time: "2026-12-31T08:00:00+08:00" });
   await west.waitForSelector('[data-wb-tile="books"] .wb-fig');
-  assert.deepEqual((await fig(west, "books")).slice(0, 2), ["Pages 昨天=6.97mm", "前天=8.32mm"]);
+  assert.deepEqual((await fig(west, "books")).slice(0, 2), ["Power 昨天=6.97kWh", "前天=8.32kWh"]);
 });
 
 test("a day whose figure is late says so, a real 0 stays 0, and the figure appears by itself", async (t) => {
-  const page = await openOverview(t, { books: dailyPages(["", "2026-12-29"], ["0 mm", "2026-12-28"], ["11.50 mm", "2026-12-20"]) }, { time: "2026-12-30T08:00:00+08:00" });
+  const page = await openOverview(t, { books: meters(["", "2026-12-29"], ["0 kWh", "2026-12-28"], ["11.50 kWh", "2026-12-20"]) }, { time: "2026-12-30T08:00:00+08:00" });
   await page.waitForSelector('[data-wb-tile="books"] .wb-fig');
-  assert.deepEqual(await fig(page, "books"), ["Pages 昨天=暂无数据", "前天=0mm", "12月20日=11.5mm"]);
-  await page.evaluate((card) => { window.testCards = { books: card }; }, dailyPages(["6.97 mm", "2026-12-29"], ["0 mm", "2026-12-28"]));
+  assert.deepEqual(await fig(page, "books"), ["Power 昨天=暂无数据", "前天=0kWh", "12月20日=11.5kWh"]);
+  await page.evaluate((card) => { window.testCards = { books: card }; }, meters(["6.97 kWh", "2026-12-29"], ["0 kWh", "2026-12-28"]));
   await page.clock.runFor(61_000);
-  assert.deepEqual(await fig(page, "books"), ["Pages 昨天=6.97mm", "前天=0mm"]);
+  assert.deepEqual(await fig(page, "books"), ["Power 昨天=6.97kWh", "前天=0kWh"]);
 });
 
 test("an extension's own page names the days the same way", async (t) => {
@@ -266,41 +264,41 @@ test("electricity reading stays consistent across Today, Overview, and Module pa
   const makeView = (v1, d1 = "2027-01-01", d2 = "2026-12-31", d3 = "2026-12-30") => ({
     version: 1,
     status: "已连接 · 实时更新",
-    updated_at: "2027-01-02T19:45:00+08:00",
+    updated_at: "2027-01-02T11:45:00Z", // UTC extension process timestamp must not override HA time_zone
     time_zone: "Asia/Singapore",
     sections: [{
       title: "能耗与传感器",
       rows: [
-        { kind: "metric", label: "每日用电 1", value: v1, detail: "数据日期 · " + d1 },
-        { kind: "metric", label: "每日用电 2", value: "8.32 kWh", detail: "数据日期 · " + d2 },
-        { kind: "metric", label: "每日用电 3", value: "11.50 kWh", detail: "数据日期 · " + d3 },
+        { kind: "metric", reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 1", value: v1, detail: "数据日期 · " + d1 },
+        { kind: "metric", reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 2", value: "8.32 kWh", detail: "数据日期 · " + d2 },
+        { kind: "metric", reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 3", value: "11.50 kWh", detail: "数据日期 · " + d3 },
       ],
     }],
   });
   const makeCard = (v1, d1 = "2027-01-01", d2 = "2026-12-31", d3 = "2026-12-30") => ({
     state: "ready",
-    at: "2027-01-02T19:45:00+08:00",
-    source_at: "2027-01-02T19:45:00+08:00",
+    at: "2027-01-02T11:45:00Z",
+    source_at: "2027-01-02T11:45:00Z",
     time_zone: "Asia/Singapore",
     metrics: [
-      { label: "每日用电 1", value: v1 === "暂无数据" ? "" : v1, date: d1 },
-      { label: "每日用电 2", value: "8.32 kWh", date: d2 },
-      { label: "每日用电 3", value: "11.50 kWh", date: d3 },
+      { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 1", value: v1 === "暂无数据" ? "" : v1, date: d1 },
+      { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 2", value: "8.32 kWh", date: d2 },
+      { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 3", value: "11.50 kWh", date: d3 },
     ],
   });
   const makeSummary = (v1, d1 = "2027-01-01", d2 = "2026-12-31") => v1 === "暂无数据"
     ? {
-      text: `每日用电（${d1} 暂无数据 · ${d2} 8.32 kWh）`,
+      text: "每日用电 1 暂无数据 · 每日用电 2 · 8.32 kWh",
       time_zone: "Asia/Singapore",
       metrics: [
-        { label: "每日用电 1", value: "", date: d1 },
-        { label: "每日用电 2", value: "8.32 kWh", date: d2 },
+        { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 1", value: "", date: d1 },
+        { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 2", value: "8.32 kWh", date: d2 },
       ],
     }
     : {
-      text: `每日用电（${d1}）${v1}`,
+      text: `每日用电 1 · ${v1}`,
       time_zone: "Asia/Singapore",
-      metrics: [{ label: "每日用电 1", value: v1, date: d1 }],
+      metrics: [{ reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 1", value: v1, date: d1 }],
     };
 
   for (const [lang, wantMorning, wantEvening, want0212] of [
@@ -403,33 +401,33 @@ test("electricity reading stays consistent across Today, Overview, and Module pa
   }
 });
 
-test("electricity follows source time zone in Los Angeles and stays relative at 4+ days old across all four views", async (t) => {
+test("electricity follows explicit source time_zone across UTC/LA browser zones, handles missing time_zone and daily 千瓦时 sub-meter", async (t) => {
   const extId = "ext-11a0b2c3d4e5f60718293a4b5c6d";
   const cases = [
     {
-      name: "LA browser at Singapore 07:30 morning placeholder",
+      name: "LA browser + UTC extension timestamp at Singapore 07:30 morning placeholder",
       time: "2027-01-03T07:30:00+08:00",
       card: {
-        state: "ready", at: "2027-01-03T07:30:00+08:00", source_at: "2027-01-03T07:30:00+08:00", time_zone: "Asia/Singapore",
+        state: "ready", at: "2027-01-02T23:30:00Z", source_at: "2027-01-02T23:30:00Z", time_zone: "Asia/Singapore",
         metrics: [
-          { label: "每日用电 1", value: "", date: "2027-01-02" },
-          { label: "每日用电 2", value: "3.14 kWh", date: "2027-01-01" },
-          { label: "每日用电 3", value: "8.32 kWh", date: "2026-12-31" },
+          { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 1", value: "", date: "2027-01-02" },
+          { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 2", value: "3.14 kWh", date: "2027-01-01" },
+          { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 3", value: "8.32 kWh", date: "2026-12-31" },
         ],
       },
       view: {
-        version: 1, status: "已连接 · 实时更新", updated_at: "2027-01-03T07:30:00+08:00",
+        version: 1, status: "已连接 · 实时更新", updated_at: "2027-01-02T23:30:00Z", time_zone: "Asia/Singapore",
         sections: [{ title: "能耗与传感器", rows: [
-          { kind: "metric", label: "每日用电 1", value: "暂无数据", detail: "数据日期 · 2027-01-02" },
-          { kind: "metric", label: "每日用电 2", value: "3.14 kWh", detail: "数据日期 · 2027-01-01" },
-          { kind: "metric", label: "每日用电 3", value: "8.32 kWh", detail: "数据日期 · 2026-12-31" },
+          { kind: "metric", reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 1", value: "暂无数据", detail: "数据日期 · 2027-01-02" },
+          { kind: "metric", reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 2", value: "3.14 kWh", detail: "数据日期 · 2027-01-01" },
+          { kind: "metric", reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 3", value: "8.32 kWh", detail: "数据日期 · 2026-12-31" },
         ] }],
       },
       summary: {
-        text: "每日用电（2027-01-02 暂无数据 · 2027-01-01 3.14 kWh）", time_zone: "Asia/Singapore",
+        text: "每日用电 1 暂无数据 · 每日用电 2 · 3.14 kWh", time_zone: "Asia/Singapore",
         metrics: [
-          { label: "每日用电 1", value: "", date: "2027-01-02" },
-          { label: "每日用电 2", value: "3.14 kWh", date: "2027-01-01" },
+          { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 1", value: "", date: "2027-01-02" },
+          { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 2", value: "3.14 kWh", date: "2027-01-01" },
         ],
       },
       wantToday: { zh: "每日用电（昨天 暂无数据 · 前天 3.14 kWh）", en: "每日用电 (Yesterday: No data yet · 2 days ago: 3.14 kWh)" },
@@ -441,38 +439,87 @@ test("electricity follows source time zone in Los Angeles and stays relative at 
         zh: ["每日用电 昨天 暂无数据", "每日用电 前天 3.14 kWh", "每日用电 三天前 8.32 kWh"],
         en: ["每日用电 Yesterday No data yet", "每日用电 2 days ago 3.14 kWh", "每日用电 3 days ago 8.32 kWh"],
       },
+      wantExt: {
+        zh: /昨天 暂无数据.*前天 3\.14 kWh.*三天前 8\.32 kWh/,
+        en: /Yesterday No data yet.*2 days ago 3\.14 kWh.*3 days ago 8\.32 kWh/,
+      },
+      checkMidnight: true,
     },
     {
-      name: "4+ days old electricity never shows a calendar date",
+      name: "4+ days old daily sub-meter in 千瓦时 never shows a calendar date",
       time: "2027-01-06T09:00:00+08:00",
       card: {
-        state: "ready", at: "2027-01-06T09:00:00+08:00", source_at: "2027-01-06T09:00:00+08:00", time_zone: "Asia/Singapore",
+        state: "ready", at: "2027-01-06T01:00:00Z", source_at: "2027-01-06T01:00:00Z", time_zone: "Asia/Singapore",
         metrics: [
-          { label: "每日用电 1", value: "4.25 kWh", date: "2027-01-02" },
-          { label: "每日用电 2", value: "3.14 kWh", date: "2027-01-01" },
-          { label: "每日用电 3", value: "8.32 kWh", date: "2026-12-31" },
+          { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "分表 1", value: "4.25 千瓦时", date: "2027-01-02" },
+          { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "分表 2", value: "3.14 千瓦时", date: "2027-01-01" },
+          { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "分表 3", value: "8.32 千瓦时", date: "2026-12-31" },
         ],
       },
       view: {
-        version: 1, status: "已连接 · 实时更新", updated_at: "2027-01-06T09:00:00+08:00",
+        version: 1, status: "已连接 · 实时更新", updated_at: "2027-01-06T01:00:00Z", time_zone: "Asia/Singapore",
         sections: [{ title: "能耗与传感器", rows: [
-          { kind: "metric", label: "每日用电 1", value: "4.25 kWh", detail: "数据日期 · 2027-01-02" },
-          { kind: "metric", label: "每日用电 2", value: "3.14 kWh", detail: "数据日期 · 2027-01-01" },
-          { kind: "metric", label: "每日用电 3", value: "8.32 kWh", detail: "数据日期 · 2026-12-31" },
+          { kind: "metric", reading: "daily_electricity", time_zone: "Asia/Singapore", label: "分表 1", value: "4.25 千瓦时", detail: "数据日期 · 2027-01-02" },
+          { kind: "metric", reading: "daily_electricity", time_zone: "Asia/Singapore", label: "分表 2", value: "3.14 千瓦时", detail: "数据日期 · 2027-01-01" },
+          { kind: "metric", reading: "daily_electricity", time_zone: "Asia/Singapore", label: "分表 3", value: "8.32 千瓦时", detail: "数据日期 · 2026-12-31" },
         ] }],
       },
       summary: {
-        text: "每日用电（2027-01-02）4.25 kWh", time_zone: "Asia/Singapore",
-        metrics: [{ label: "每日用电 1", value: "4.25 kWh", date: "2027-01-02" }],
+        text: "分表 1 · 4.25 千瓦时", time_zone: "Asia/Singapore",
+        metrics: [{ reading: "daily_electricity", time_zone: "Asia/Singapore", label: "分表 1", value: "4.25 千瓦时", date: "2027-01-02" }],
       },
-      wantToday: { zh: "每日用电（四天前）4.25 kWh", en: "每日用电 (4 days ago) 4.25 kWh" },
+      wantToday: { zh: "分表（四天前）4.25 千瓦时", en: "分表 (4 days ago) 4.25 千瓦时" },
       wantCard: {
-        zh: ["每日用电 四天前=4.25kWh", "五天前=3.14kWh", "六天前=8.32kWh"],
-        en: ["每日用电 4 days ago=4.25kWh", "5 days ago=3.14kWh", "6 days ago=8.32kWh"],
+        zh: ["分表 四天前=4.25千瓦时", "五天前=3.14千瓦时", "六天前=8.32千瓦时"],
+        en: ["分表 4 days ago=4.25千瓦时", "5 days ago=3.14千瓦时", "6 days ago=8.32千瓦时"],
       },
       wantPeek: {
-        zh: ["每日用电 四天前 4.25 kWh", "每日用电 五天前 3.14 kWh", "每日用电 六天前 8.32 kWh"],
-        en: ["每日用电 4 days ago 4.25 kWh", "每日用电 5 days ago 3.14 kWh", "每日用电 6 days ago 8.32 kWh"],
+        zh: ["分表 四天前 4.25 千瓦时", "分表 五天前 3.14 千瓦时", "分表 六天前 8.32 千瓦时"],
+        en: ["分表 4 days ago 4.25 千瓦时", "分表 5 days ago 3.14 千瓦时", "分表 6 days ago 8.32 千瓦时"],
+      },
+      wantExt: {
+        zh: /四天前 4\.25 千瓦时.*五天前 3\.14 千瓦时.*六天前 8\.32 千瓦时/,
+        en: /4 days ago 4\.25 千瓦时.*5 days ago 3\.14 千瓦时.*6 days ago 8\.32 千瓦时/,
+      },
+    },
+    {
+      name: "missing source time_zone never guesses Today or shows a calendar date",
+      time: "2027-01-03T07:30:00+08:00",
+      card: {
+        state: "ready", at: "2027-01-02T23:30:00Z", source_at: "2027-01-02T23:30:00Z",
+        metrics: [
+          { reading: "daily_electricity", label: "每日用电 1", value: "", date: "2027-01-02" },
+          { reading: "daily_electricity", label: "每日用电 2", value: "3.14 kWh", date: "2027-01-01" },
+          { reading: "daily_electricity", label: "每日用电 3", value: "8.32 kWh", date: "2026-12-31" },
+        ],
+      },
+      view: {
+        version: 1, status: "已连接 · 实时更新", updated_at: "2027-01-02T23:30:00Z",
+        sections: [{ title: "能耗与传感器", rows: [
+          { kind: "metric", reading: "daily_electricity", label: "每日用电 1", value: "暂无数据", detail: "数据日期 · 2027-01-02" },
+          { kind: "metric", reading: "daily_electricity", label: "每日用电 2", value: "3.14 kWh", detail: "数据日期 · 2027-01-01" },
+          { kind: "metric", reading: "daily_electricity", label: "每日用电 3", value: "8.32 kWh", detail: "数据日期 · 2026-12-31" },
+        ] }],
+      },
+      summary: {
+        text: "每日用电 1 暂无数据 · 每日用电 2 · 3.14 kWh",
+        metrics: [
+          { reading: "daily_electricity", label: "每日用电 1", value: "", date: "2027-01-02" },
+          { reading: "daily_electricity", label: "每日用电 2", value: "3.14 kWh", date: "2027-01-01" },
+        ],
+      },
+      wantToday: { zh: "每日用电 1 暂无数据 · 每日用电 2 · 3.14 kWh", en: "每日用电 1 No data yet · 每日用电 2 · 3.14 kWh" },
+      wantCard: {
+        zh: ["每日用电 1=暂无数据", "每日用电 2=3.14kWh", "每日用电 3=8.32kWh"],
+        en: ["每日用电 1=No data yet", "每日用电 2=3.14kWh", "每日用电 3=8.32kWh"],
+      },
+      wantPeek: {
+        zh: ["每日用电 1 暂无数据", "每日用电 2 3.14 kWh", "每日用电 3 8.32 kWh"],
+        en: ["每日用电 1 No data yet", "每日用电 2 3.14 kWh", "每日用电 3 8.32 kWh"],
+      },
+      wantExt: {
+        zh: /每日用电 1 暂无数据.*每日用电 2 3\.14 kWh.*每日用电 3 8\.32 kWh/,
+        en: /每日用电 1 No data yet.*每日用电 2 3\.14 kWh.*每日用电 3 8\.32 kWh/,
       },
     },
   ];
@@ -519,8 +566,8 @@ test("electricity follows source time zone in Los Angeles and stays relative at 
       await page.evaluate(() => { location.hash = "#/wb"; });
       const todayRow = page.locator(".wb-agenda-glance .wb-agenda-reading.is-module-summary", { hasText: "Home Assistant" });
       await todayRow.locator(":scope > :last-child", { hasText: tc.wantToday[lang] }).waitFor();
-      assert.doesNotMatch(await todayRow.innerText(), /1月2日|Jan 2|12月31日|Dec 31/);
-      if (tc.name.startsWith("LA")) {
+      assert.doesNotMatch(await todayRow.innerText(), /1月2日|Jan 2|12月31日|Dec 31|今天 暂无数据|Today: No data yet/);
+      if (tc.checkMidnight) {
         // Crossing Singapore midnight while Today stays open in Los Angeles (LA is still 08:00 same day).
         await page.clock.setSystemTime(new Date("2027-01-03T23:59:30+08:00"));
         await page.clock.runFor(61_000);
@@ -543,12 +590,8 @@ test("electricity follows source time zone in Los Angeles and stays relative at 
       await page.evaluate((id) => { location.hash = "#/wb/" + id; }, extId);
       await page.waitForSelector(".wb-ext-figures .wb-fig");
       const extText = (await page.locator(".wb-ext-figures .wb-fig").allInnerTexts()).map((x) => x.replace(/\s+/g, " ").trim()).join(" | ");
-      assert.doesNotMatch(extText, /1月2日|Jan 2|1月1日|Jan 1|12月31日|Dec 31/);
-      if (tc.name.startsWith("LA")) {
-        assert.match(extText, lang === "en" ? /Yesterday No data yet.*2 days ago 3\.14 kWh.*3 days ago 8\.32 kWh/ : /昨天 暂无数据.*前天 3\.14 kWh.*三天前 8\.32 kWh/);
-      } else {
-        assert.match(extText, lang === "en" ? /4 days ago 4\.25 kWh.*5 days ago 3\.14 kWh.*6 days ago 8\.32 kWh/ : /四天前 4\.25 kWh.*五天前 3\.14 kWh.*六天前 8\.32 kWh/);
-      }
+      assert.doesNotMatch(extText, /1月2日|Jan 2|1月1日|Jan 1|12月31日|Dec 31|今天 暂无数据|Today No data yet/);
+      assert.match(extText, tc.wantExt[lang], `${tc.name} ${lang} ext: ${extText}`);
       await context.close();
     }
   }

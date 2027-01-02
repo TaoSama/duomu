@@ -69,11 +69,22 @@ func TestWorkbenchHomeViewSummary(t *testing.T) {
 		{extproto.WorkbenchView{Status: "授权过期", Sections: sections}, wbHomeSummary{Text: "授权过期", Empty: true}},
 		{extproto.WorkbenchView{Status: "连接中断", Sections: sections}, wbHomeSummary{Text: "连接中断", Empty: true}},
 		{extproto.WorkbenchView{Sections: []extproto.WorkbenchSection{{Rows: sections[0].Rows[2:4]}}}, wbHomeSummary{Text: "原生视图已就绪", Empty: true}},
-		// Non-electricity metrics stay verbatim as on main (no rounding, no dropping non-numeric text).
+		// Non-electricity metrics stay verbatim as on main (no rounding, no dropping non-numeric text, no regex false positives).
 		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: []extproto.WorkbenchSection{{Rows: []extproto.WorkbenchRow{{Kind: "metric", Label: "温度", Value: "22.0 °C"}}}}}, wbHomeSummary{Text: "温度 22.0 °C"}},
 		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: []extproto.WorkbenchSection{{Rows: []extproto.WorkbenchRow{{Kind: "metric", Label: "电压", Value: "0.00367 V"}}}}}, wbHomeSummary{Text: "电压 0.00367 V"}},
 		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: []extproto.WorkbenchSection{{Rows: []extproto.WorkbenchRow{{Kind: "metric", Label: "库存", Value: "123456 件"}}}}}, wbHomeSummary{Text: "库存 123456 件"}},
 		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: []extproto.WorkbenchSection{{Rows: []extproto.WorkbenchRow{{Kind: "metric", Label: "天气", Value: "多云"}}}}}, wbHomeSummary{Text: "天气 多云"}},
+		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: []extproto.WorkbenchSection{{Rows: []extproto.WorkbenchRow{{Kind: "metric", Label: "电池电量", Value: "68%"}}}}}, wbHomeSummary{Text: "电池电量 68%"}},
+		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: []extproto.WorkbenchSection{{Rows: []extproto.WorkbenchRow{{Kind: "metric", Label: "角度", Value: "12.50 度"}}}}}, wbHomeSummary{Text: "角度 12.50 度"}},
+		// Mixed view: when weather comes before daily electricity, main's first-metric rule wins and weather is never dropped.
+		{extproto.WorkbenchView{Status: "已连接 · 实时更新", TimeZone: "Asia/Singapore", Sections: []extproto.WorkbenchSection{{Rows: []extproto.WorkbenchRow{
+			{Kind: "metric", Label: "天气", Value: "多云"},
+			{Kind: "metric", ID: "sensor.home_electricity_daily_1", Reading: extproto.WorkbenchReadingDailyElectricity, Label: "每日用电 1", Value: "9.42 kWh", Detail: "数据日期 · 2027-01-01"},
+		}}}}, wbHomeSummary{Text: "天气 多云"}},
+		// Non-daily sub-meter without daily_electricity identity stays verbatim on main's path.
+		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: []extproto.WorkbenchSection{{Rows: []extproto.WorkbenchRow{
+			{Kind: "metric", ID: "sensor.submeter_total", Label: "分表总计", Value: "128.50 千瓦时"},
+		}}}}, wbHomeSummary{Text: "分表总计 128.50 千瓦时"}},
 	} {
 		got := wbHomeViewSummary(c.view)
 		if !reflect.DeepEqual(got, c.want) {
@@ -83,26 +94,31 @@ func TestWorkbenchHomeViewSummary(t *testing.T) {
 }
 
 func TestWorkbenchElectricityFullDayReplay(t *testing.T) {
-	// Replay a fake Home Assistant electricity extension across a full day:
-	// 07:30 morning placeholder (pending yesterday + newest arrived 2 days ago),
-	// all-pending, reversed sensor order, 19:45 real number 9.42 kWh,
-	// 00:00 midnight & 02:12 SGT before morning rotation (daily_1 is still 2027-01-01),
-	// confirmed real 0, unavailable with/without date, undated digit-suffix label, and invalid date.
-	sg := time.FixedZone("SGT", 8*3600)
+	// Replay a fake Home Assistant electricity extension across a full day.
+	// UpdatedAt is deliberately in UTC (simulating an extension process in UTC)
+	// while view.TimeZone carries Home Assistant's own config time_zone ("Asia/Singapore").
 	viewOf := func(rows ...extproto.WorkbenchRow) extproto.WorkbenchView {
 		return extproto.WorkbenchView{
 			Version:   1,
 			Status:    "已连接 · 实时更新",
-			UpdatedAt: time.Date(2027, 1, 3, 2, 12, 0, 0, sg),
+			UpdatedAt: time.Date(2027, 1, 2, 18, 12, 0, 0, time.UTC),
+			TimeZone:  "Asia/Singapore",
 			Sections:  []extproto.WorkbenchSection{{Title: "能耗与传感器", Rows: rows}},
 		}
 	}
-	dayRow := func(label, value, day string) extproto.WorkbenchRow {
+	dayRow := func(idx int, label, value, day string) extproto.WorkbenchRow {
 		detail := ""
 		if day != "" {
 			detail = "数据日期 · " + day
 		}
-		return extproto.WorkbenchRow{Kind: "metric", Label: label, Value: value, Detail: detail}
+		return extproto.WorkbenchRow{
+			Kind:    "metric",
+			ID:      fmt.Sprintf("sensor.home_electricity_daily_%d", idx),
+			Reading: extproto.WorkbenchReadingDailyElectricity,
+			Label:   label,
+			Value:   value,
+			Detail:  detail,
+		}
 	}
 
 	steps := []struct {
@@ -110,107 +126,143 @@ func TestWorkbenchElectricityFullDayReplay(t *testing.T) {
 		view        extproto.WorkbenchView
 		wantText    string
 		wantEmpty   bool
+		wantTZ      string
 		wantMetrics []wbCardMetric
 	}{
 		{
 			name: "07:30 morning placeholder keeps daily_1 pending visible alongside newest arrived day",
 			view: viewOf(
-				dayRow("每日用电 1", "暂无数据", "2027-01-01"),
-				dayRow("每日用电 2", "8.32 kWh", "2026-12-31"),
-				dayRow("每日用电 3", "11.50 kWh", "2026-12-30"),
+				dayRow(1, "每日用电 1", "暂无数据", "2027-01-01"),
+				dayRow(2, "每日用电 2", "8.32 kWh", "2026-12-31"),
+				dayRow(3, "每日用电 3", "11.50 kWh", "2026-12-30"),
 			),
-			wantText: "每日用电（2027-01-01 暂无数据 · 2026-12-31 8.32 kWh）",
+			wantText: "每日用电 1 暂无数据 · 每日用电 2 · 8.32 kWh",
+			wantTZ:   "Asia/Singapore",
 			wantMetrics: []wbCardMetric{
-				{Label: "每日用电 1", Value: "", Date: "2027-01-01"},
-				{Label: "每日用电 2", Value: "8.32 kWh", Date: "2026-12-31"},
+				{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "Asia/Singapore", Label: "每日用电 1", Value: "", Date: "2027-01-01"},
+				{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "Asia/Singapore", Label: "每日用电 2", Value: "8.32 kWh", Date: "2026-12-31"},
 			},
 		},
 		{
 			name: "all pending days stay empty on newest pending day",
 			view: viewOf(
-				dayRow("每日用电 1", "暂无数据", "2027-01-01"),
-				dayRow("每日用电 2", "暂无数据", "2026-12-31"),
+				dayRow(1, "每日用电 1", "暂无数据", "2027-01-01"),
+				dayRow(2, "每日用电 2", "暂无数据", "2026-12-31"),
 			),
-			wantText: "每日用电（2027-01-01）暂无数据", wantEmpty: true,
-			wantMetrics: []wbCardMetric{{Label: "每日用电 1", Value: "", Date: "2027-01-01"}},
+			wantText: "每日用电 1 暂无数据", wantEmpty: true, wantTZ: "Asia/Singapore",
+			wantMetrics: []wbCardMetric{{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "Asia/Singapore", Label: "每日用电 1", Value: "", Date: "2027-01-01"}},
 		},
 		{
 			name: "reversed sensor order still picks newest pending and newest arrived day",
 			view: viewOf(
-				dayRow("每日用电 3", "11.50 kWh", "2026-12-30"),
-				dayRow("每日用电 2", "8.32 kWh", "2026-12-31"),
-				dayRow("每日用电 1", "暂无数据", "2027-01-01"),
+				dayRow(3, "每日用电 3", "11.50 kWh", "2026-12-30"),
+				dayRow(2, "每日用电 2", "8.32 kWh", "2026-12-31"),
+				dayRow(1, "每日用电 1", "暂无数据", "2027-01-01"),
 			),
-			wantText: "每日用电（2027-01-01 暂无数据 · 2026-12-31 8.32 kWh）",
+			wantText: "每日用电 1 暂无数据 · 每日用电 2 · 8.32 kWh",
+			wantTZ:   "Asia/Singapore",
 			wantMetrics: []wbCardMetric{
-				{Label: "每日用电 1", Value: "", Date: "2027-01-01"},
-				{Label: "每日用电 2", Value: "8.32 kWh", Date: "2026-12-31"},
+				{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "Asia/Singapore", Label: "每日用电 1", Value: "", Date: "2027-01-01"},
+				{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "Asia/Singapore", Label: "每日用电 2", Value: "8.32 kWh", Date: "2026-12-31"},
 			},
 		},
 		{
 			name: "19:45 evening real reading arrives for 2027-01-01",
 			view: viewOf(
-				dayRow("每日用电 1", "9.42 kWh", "2027-01-01"),
-				dayRow("每日用电 2", "8.32 kWh", "2026-12-31"),
-				dayRow("每日用电 3", "11.50 kWh", "2026-12-30"),
+				dayRow(1, "每日用电 1", "9.42 kWh", "2027-01-01"),
+				dayRow(2, "每日用电 2", "8.32 kWh", "2026-12-31"),
+				dayRow(3, "每日用电 3", "11.50 kWh", "2026-12-30"),
 			),
-			wantText:    "每日用电（2027-01-01）9.42 kWh",
-			wantMetrics: []wbCardMetric{{Label: "每日用电 1", Value: "9.42 kWh", Date: "2027-01-01"}},
+			wantText:    "每日用电 1 · 9.42 kWh",
+			wantTZ:      "Asia/Singapore",
+			wantMetrics: []wbCardMetric{{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "Asia/Singapore", Label: "每日用电 1", Value: "9.42 kWh", Date: "2027-01-01"}},
 		},
 		{
-			name: "02:12 after midnight still carries true date 2027-01-01 matching overview card",
+			name: "daily electricity identified by entity ID alone without Reading field",
 			view: viewOf(
-				dayRow("每日用电 1", "9.42 kWh", "2027-01-01"),
-				dayRow("每日用电 2", "8.32 kWh", "2026-12-31"),
-				dayRow("每日用电 3", "11.50 kWh", "2026-12-30"),
+				extproto.WorkbenchRow{Kind: "metric", ID: "sensor.home_electricity_daily_1", Label: "每日用电 1", Value: "9.42 kWh", Detail: "数据日期 · 2027-01-01"},
 			),
-			wantText:    "每日用电（2027-01-01）9.42 kWh",
-			wantMetrics: []wbCardMetric{{Label: "每日用电 1", Value: "9.42 kWh", Date: "2027-01-01"}},
+			wantText:    "每日用电 1 · 9.42 kWh",
+			wantTZ:      "Asia/Singapore",
+			wantMetrics: []wbCardMetric{{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "Asia/Singapore", Label: "每日用电 1", Value: "9.42 kWh", Date: "2027-01-01"}},
+		},
+		{
+			name: "daily sub-meter in 千瓦时 with daily_electricity identity uses electricity path",
+			view: viewOf(
+				extproto.WorkbenchRow{Kind: "metric", ID: "sensor.submeter_daily_1", Reading: extproto.WorkbenchReadingDailyElectricity, Label: "分表 1", Value: "3.14 千瓦时", Detail: "数据日期 · 2027-01-01"},
+				extproto.WorkbenchRow{Kind: "metric", ID: "sensor.submeter_daily_2", Reading: extproto.WorkbenchReadingDailyElectricity, Label: "分表 2", Value: "2.50 千瓦时", Detail: "数据日期 · 2026-12-31"},
+			),
+			wantText:    "分表 1 · 3.14 千瓦时",
+			wantTZ:      "Asia/Singapore",
+			wantMetrics: []wbCardMetric{{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "Asia/Singapore", Label: "分表 1", Value: "3.14 千瓦时", Date: "2027-01-01"}},
+		},
+		{
+			name: "missing source time_zone never falls back to UpdatedAt offset or process zone",
+			view: extproto.WorkbenchView{
+				Version:   1,
+				Status:    "已连接 · 实时更新",
+				UpdatedAt: time.Date(2027, 1, 2, 23, 30, 0, 0, time.UTC),
+				Sections: []extproto.WorkbenchSection{{Title: "能耗与传感器", Rows: []extproto.WorkbenchRow{
+					dayRow(1, "每日用电 1", "暂无数据", "2027-01-02"),
+					dayRow(2, "每日用电 2", "9.42 kWh", "2027-01-01"),
+				}}},
+			},
+			wantText: "每日用电 1 暂无数据 · 每日用电 2 · 9.42 kWh",
+			wantTZ:   "",
+			wantMetrics: []wbCardMetric{
+				{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "", Label: "每日用电 1", Value: "", Date: "2027-01-02"},
+				{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "", Label: "每日用电 2", Value: "9.42 kWh", Date: "2027-01-01"},
+			},
 		},
 		{
 			name: "confirmed real zero stays 0 kWh with its day",
 			view: viewOf(
-				dayRow("每日用电 1", "0 kWh", "2027-01-01"),
-				dayRow("每日用电 2", "8.32 kWh", "2026-12-31"),
+				dayRow(1, "每日用电 1", "0 kWh", "2027-01-01"),
+				dayRow(2, "每日用电 2", "8.32 kWh", "2026-12-31"),
 			),
-			wantText:    "每日用电（2027-01-01）0 kWh",
-			wantMetrics: []wbCardMetric{{Label: "每日用电 1", Value: "0 kWh", Date: "2027-01-01"}},
+			wantText:    "每日用电 1 · 0 kWh",
+			wantTZ:      "Asia/Singapore",
+			wantMetrics: []wbCardMetric{{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "Asia/Singapore", Label: "每日用电 1", Value: "0 kWh", Date: "2027-01-01"}},
 		},
 		{
 			name: "unavailable with known date keeps pending day visible alongside arrived day",
 			view: viewOf(
-				dayRow("每日用电 1", "unavailable", "2027-01-02"),
-				dayRow("每日用电 2", "9.42 kWh", "2027-01-01"),
+				dayRow(1, "每日用电 1", "unavailable", "2027-01-02"),
+				dayRow(2, "每日用电 2", "9.42 kWh", "2027-01-01"),
 			),
-			wantText: "每日用电（2027-01-02 暂无数据 · 2027-01-01 9.42 kWh）",
+			wantText: "每日用电 1 暂无数据 · 每日用电 2 · 9.42 kWh",
+			wantTZ:   "Asia/Singapore",
 			wantMetrics: []wbCardMetric{
-				{Label: "每日用电 1", Value: "", Date: "2027-01-02"},
-				{Label: "每日用电 2", Value: "9.42 kWh", Date: "2027-01-01"},
+				{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "Asia/Singapore", Label: "每日用电 1", Value: "", Date: "2027-01-02"},
+				{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "Asia/Singapore", Label: "每日用电 2", Value: "9.42 kWh", Date: "2027-01-01"},
 			},
 		},
 		{
 			name: "unavailable without date skips to next dated sensor",
 			view: viewOf(
-				dayRow("每日用电 1", "unavailable", ""),
-				dayRow("每日用电 2", "9.42 kWh", "2027-01-01"),
+				dayRow(1, "每日用电 1", "unavailable", ""),
+				dayRow(2, "每日用电 2", "9.42 kWh", "2027-01-01"),
 			),
-			wantText:    "每日用电（2027-01-01）9.42 kWh",
-			wantMetrics: []wbCardMetric{{Label: "每日用电 2", Value: "9.42 kWh", Date: "2027-01-01"}},
+			wantText:    "每日用电 2 · 9.42 kWh",
+			wantTZ:      "Asia/Singapore",
+			wantMetrics: []wbCardMetric{{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "Asia/Singapore", Label: "每日用电 2", Value: "9.42 kWh", Date: "2027-01-01"}},
 		},
 		{
 			name: "undated sensor ending in digit separates number and never guesses day",
 			view: viewOf(extproto.WorkbenchRow{
-				Kind: "metric", Label: "每日用电 1", Value: "9.42 kWh",
-				Detail: "数据时间 · 2027-01-02T19:45:00+08:00",
+				Kind: "metric", ID: "sensor.home_electricity_daily_1", Reading: extproto.WorkbenchReadingDailyElectricity,
+				Label: "每日用电 1", Value: "9.42 kWh", Detail: "数据时间 · 2027-01-02T19:45:00+08:00",
 			}),
 			wantText:    "每日用电 1 · 9.42 kWh",
-			wantMetrics: []wbCardMetric{{Label: "每日用电 1", Value: "9.42 kWh"}},
+			wantTZ:      "Asia/Singapore",
+			wantMetrics: []wbCardMetric{{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "Asia/Singapore", Label: "每日用电 1", Value: "9.42 kWh"}},
 		},
 		{
 			name:        "invalid calendar date is rejected instead of accepted as date",
-			view:        viewOf(dayRow("每日用电 1", "9.42 kWh", "2026-02-31")),
+			view:        viewOf(dayRow(1, "每日用电 1", "9.42 kWh", "2026-02-31")),
 			wantText:    "每日用电 1 · 9.42 kWh",
-			wantMetrics: []wbCardMetric{{Label: "每日用电 1", Value: "9.42 kWh"}},
+			wantTZ:      "Asia/Singapore",
+			wantMetrics: []wbCardMetric{{Reading: extproto.WorkbenchReadingDailyElectricity, TimeZone: "Asia/Singapore", Label: "每日用电 1", Value: "9.42 kWh"}},
 		},
 	}
 
@@ -221,23 +273,23 @@ func TestWorkbenchElectricityFullDayReplay(t *testing.T) {
 			if got.Text != tc.wantText || got.Empty != tc.wantEmpty {
 				t.Fatalf("summary = %+v, want text=%q empty=%v", got, tc.wantText, tc.wantEmpty)
 			}
-			if got.TimeZone != "SGT" && got.TimeZone != "+08:00" {
-				t.Fatalf("summary.TimeZone = %q, want source zone", got.TimeZone)
+			if got.TimeZone != tc.wantTZ {
+				t.Fatalf("summary.TimeZone = %q, want %q", got.TimeZone, tc.wantTZ)
 			}
-			if card.TimeZone != got.TimeZone {
-				t.Fatalf("card.TimeZone = %q != summary.TimeZone = %q", card.TimeZone, got.TimeZone)
+			if card.TimeZone != tc.wantTZ {
+				t.Fatalf("card.TimeZone = %q, want %q", card.TimeZone, tc.wantTZ)
 			}
 			if len(got.Metrics) != len(tc.wantMetrics) {
 				t.Fatalf("summary.Metrics = %+v, want %+v", got.Metrics, tc.wantMetrics)
 			}
 			for i, want := range tc.wantMetrics {
 				m := got.Metrics[i]
-				if m.Label != want.Label || m.Value != want.Value || m.Date != want.Date {
-					t.Fatalf("summary.Metrics[%d] = %+v, want label=%q val=%q date=%q", i, m, want.Label, want.Value, want.Date)
+				if m.Reading != want.Reading || m.TimeZone != want.TimeZone || m.Label != want.Label || m.Value != want.Value || m.Date != want.Date {
+					t.Fatalf("summary.Metrics[%d] = %+v, want %+v", i, m, want)
 				}
 				found := false
 				for _, cm := range card.Metrics {
-					if cm.Label == m.Label && cm.Value == m.Value && cm.Date == m.Date {
+					if cm.Reading == m.Reading && cm.TimeZone == m.TimeZone && cm.Label == m.Label && cm.Value == m.Value && cm.Date == m.Date {
 						found = true
 						break
 					}
@@ -347,41 +399,44 @@ func TestWorkbenchElectricityReplayHTTP(t *testing.T) {
 		return got.Summaries[mod.ID]
 	}
 
-	sg := time.FixedZone("", 8*3600)
-	makeView := func(v1 string) extproto.WorkbenchView {
+	makeView := func(v1, haTZ string, updatedAt time.Time) extproto.WorkbenchView {
 		return extproto.WorkbenchView{
 			Version:   1,
 			Status:    "已连接 · 实时更新",
-			UpdatedAt: time.Date(2027, 1, 3, 7, 30, 0, 0, sg),
+			UpdatedAt: updatedAt,
+			TimeZone:  haTZ,
 			Sections: []extproto.WorkbenchSection{{Title: "能耗与传感器", Rows: []extproto.WorkbenchRow{
-				{Kind: "metric", Label: "每日用电 1", Value: v1, Detail: "数据日期 · 2027-01-01"},
-				{Kind: "metric", Label: "每日用电 2", Value: "8.32 kWh", Detail: "数据日期 · 2026-12-31"},
-				{Kind: "metric", Label: "每日用电 3", Value: "11.50 kWh", Detail: "数据日期 · 2026-12-30"},
+				{Kind: "metric", ID: "sensor.home_electricity_daily_1", Reading: extproto.WorkbenchReadingDailyElectricity, Label: "每日用电 1", Value: v1, Detail: "数据日期 · 2027-01-01"},
+				{Kind: "metric", ID: "sensor.home_electricity_daily_2", Reading: extproto.WorkbenchReadingDailyElectricity, Label: "每日用电 2", Value: "8.32 kWh", Detail: "数据日期 · 2026-12-31"},
+				{Kind: "metric", ID: "sensor.home_electricity_daily_3", Reading: extproto.WorkbenchReadingDailyElectricity, Label: "每日用电 3", Value: "11.50 kWh", Detail: "数据日期 · 2026-12-30"},
 			}}},
 		}
 	}
 
-	// 1. 07:30 morning: daily_1 pending, daily_2 arrived; source timezone preserved across summary, card, and render
-	currentView.Store(makeView("暂无数据"))
+	// 1. Extension process in UTC, HA reports Asia/Singapore: source time_zone is preserved everywhere, never overwritten by UTC.
+	currentView.Store(makeView("暂无数据", "Asia/Singapore", time.Date(2027, 1, 2, 23, 30, 0, 0, time.UTC)))
 	morningCard := fetchCards("")
 	morningSum := fetchSummary()
-	if morningCard.TimeZone != "+08:00" || morningSum.TimeZone != "+08:00" {
-		t.Fatalf("expected +08:00 source zone: card=%q summary=%q", morningCard.TimeZone, morningSum.TimeZone)
+	if morningCard.TimeZone != "Asia/Singapore" || morningSum.TimeZone != "Asia/Singapore" {
+		t.Fatalf("expected Asia/Singapore source zone: card=%q summary=%q", morningCard.TimeZone, morningSum.TimeZone)
 	}
 	renderW := get("/api/wb/" + mod.ID + "/render")
 	var rendered struct {
 		State string                 `json:"state"`
 		View  extproto.WorkbenchView `json:"view"`
 	}
-	if err := json.Unmarshal(renderW.Body.Bytes(), &rendered); err != nil || rendered.View.TimeZone != "+08:00" {
+	if err := json.Unmarshal(renderW.Body.Bytes(), &rendered); err != nil || rendered.View.TimeZone != "Asia/Singapore" {
 		t.Fatalf("render time_zone = %q (%v)", rendered.View.TimeZone, err)
+	}
+	if rendered.View.Sections[0].Rows[0].Reading != extproto.WorkbenchReadingDailyElectricity || rendered.View.Sections[0].Rows[0].TimeZone != "Asia/Singapore" {
+		t.Fatalf("rendered row missing identity/tz: %+v", rendered.View.Sections[0].Rows[0])
 	}
 	if len(morningSum.Metrics) != 2 || !reflect.DeepEqual(morningSum.Metrics[0], morningCard.Metrics[0]) || !reflect.DeepEqual(morningSum.Metrics[1], morningCard.Metrics[1]) {
 		t.Fatalf("07:30 mismatch: summary=%+v card=%+v", morningSum.Metrics, morningCard.Metrics)
 	}
 
-	// 2. 19:45 evening & 02:12 post-midnight: daily_1 arrived with 9.42 kWh for 2027-01-01
-	currentView.Store(makeView("9.42 kWh"))
+	// 2. 19:45 evening & 02:12 post-midnight: daily_1 arrived with 9.42 kWh for 2027-01-01.
+	currentView.Store(makeView("9.42 kWh", "Asia/Singapore", time.Date(2027, 1, 2, 11, 45, 0, 0, time.UTC)))
 	eveningCard := fetchCards("9.42 kWh")
 	eveningSum := fetchSummary()
 	if len(eveningSum.Metrics) != 1 || !reflect.DeepEqual(eveningSum.Metrics[0], eveningCard.Metrics[0]) {
@@ -389,6 +444,23 @@ func TestWorkbenchElectricityReplayHTTP(t *testing.T) {
 	}
 	if eveningSum.Metrics[0].Date != "2027-01-01" || eveningSum.Metrics[0].Value != "9.42 kWh" {
 		t.Fatalf("unexpected evening metric: %+v", eveningSum.Metrics[0])
+	}
+
+	// 3. Missing HA time_zone stays empty across summary, card, and render (never inferred from UTC UpdatedAt or hub local time).
+	currentView.Store(makeView("0 kWh", "", time.Date(2027, 1, 2, 23, 30, 0, 0, time.UTC)))
+	noTZCard := fetchCards("0 kWh")
+	noTZSum := fetchSummary()
+	renderNoTZ := get("/api/wb/" + mod.ID + "/render")
+	var renderedNoTZ struct {
+		State string                 `json:"state"`
+		View  extproto.WorkbenchView `json:"view"`
+	}
+	if err := json.Unmarshal(renderNoTZ.Body.Bytes(), &renderedNoTZ); err != nil {
+		t.Fatal(err)
+	}
+	if noTZCard.TimeZone != "" || noTZSum.TimeZone != "" || renderedNoTZ.View.TimeZone != "" || noTZSum.Metrics[0].TimeZone != "" {
+		t.Fatalf("missing source time_zone must stay empty: card=%q sum=%q render=%q metric=%q",
+			noTZCard.TimeZone, noTZSum.TimeZone, renderedNoTZ.View.TimeZone, noTZSum.Metrics[0].TimeZone)
 	}
 }
 

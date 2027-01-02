@@ -424,7 +424,7 @@ test("workbench refreshes only when a home summary source changes", async () => 
 });
 
 test("workbench detects metric changes in home summaries, normalizes electricity readouts, and keeps other metrics verbatim", async () => {
-  let now = 0, changes = 0;
+  let now = Date.parse("2027-01-02T07:30:00+08:00"), changes = 0;
   const Clock = class extends Date { static now() { return now; } };
   const ctx = vm.createContext({
     Date: Clock, Intl, AbortController, setInterval: () => 1, clearInterval() {}, console: { warn() {} },
@@ -438,11 +438,11 @@ test("workbench detects metric changes in home summaries, normalizes electricity
   ctx.DuomuI18n.setLang("zh");
   const { duomuWorkbenchReadouts } = ctx.window;
   let summary = {
-    text: "每日用电（2027-01-01 暂无数据 · 2026-12-31 8.32 kWh）",
-    time_zone: "+08:00",
+    text: "每日用电 1 暂无数据 · 每日用电 2 · 8.32 kWh",
+    time_zone: "Asia/Singapore",
     metrics: [
-      { label: "每日用电 1", value: "", date: "2027-01-01" },
-      { label: "每日用电 2", value: "8.32 kWh", date: "2026-12-31" },
+      { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 1", value: "", date: "2027-01-01" },
+      { reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 2", value: "8.32 kWh", date: "2026-12-31" },
     ],
   };
   const { open, project } = duomuWorkbenchReadouts.mount({
@@ -452,12 +452,15 @@ test("workbench detects metric changes in home summaries, normalizes electricity
       return {
         state: "ready",
         view: {
-          updated_at: "2027-01-02T07:30:00+08:00",
+          updated_at: "2027-01-01T23:30:00Z",
+          time_zone: "Asia/Singapore",
           sections: [{
             rows: [
-              { kind: "metric", label: "每日用电 1", value: "暂无数据", detail: "数据日期 · 2027-01-01" },
-              { kind: "metric", label: "每日用电 2", value: "11.50 kWh", detail: "数据日期 · 2026-12-31" },
+              { kind: "metric", reading: "daily_electricity", label: "每日用电 1", value: "暂无数据", detail: "数据日期 · 2027-01-01" },
+              { kind: "metric", reading: "daily_electricity", label: "每日用电 2", value: "11.50 kWh", detail: "数据日期 · 2026-12-31" },
               { kind: "metric", label: "完成度", value: "68%" },
+              { kind: "metric", label: "电池电量", value: "68%" },
+              { kind: "metric", label: "角度", value: "12.50 度" },
               { kind: "metric", label: "温度", value: "22.0 °C" },
               { kind: "metric", label: "电压", value: "0.00367 V" },
               { kind: "metric", label: "库存", value: "123456 件" },
@@ -480,10 +483,12 @@ test("workbench detects metric changes in home summaries, normalizes electricity
   await new Promise(setImmediate);
   now += 30_000;
   const first = project(cfg);
-  assert.deepEqual(Array.from(first.metrics.life, ({ label, value, date, tz }) => [label, value, date || "", tz || ""]), [
-    ["每日用电", "暂无数据", "2027-01-01", "+08:00"],
-    ["每日用电", "11.5 kWh", "2026-12-31", "+08:00"],
+  assert.deepEqual(Array.from(first.metrics.life, ({ label, value, date, time_zone }) => [label, value, date || "", time_zone || ""]), [
+    ["每日用电", "暂无数据", "2027-01-01", "Asia/Singapore"],
+    ["每日用电", "11.5 kWh", "2026-12-31", "Asia/Singapore"],
     ["完成度", "68%", "", ""],
+    ["电池电量", "68%", "", ""],
+    ["角度", "12.50 度", "", ""],
     ["温度", "22.0 °C", "", ""],
     ["电压", "0.00367 V", "", ""],
     ["库存", "123456 件", "", ""],
@@ -494,6 +499,8 @@ test("workbench detects metric changes in home summaries, normalizes electricity
     ["每日用电", "No data yet"],
     ["每日用电", "11.5 kWh"],
     ["完成度", "68%"],
+    ["电池电量", "68%"],
+    ["角度", "12.50 度"],
     ["温度", "22.0 °C"],
     ["电压", "0.00367 V"],
     ["库存", "123456 件"],
@@ -507,9 +514,9 @@ test("workbench detects metric changes in home summaries, normalizes electricity
   assert.equal(changes, 0, "identical summary does not trigger redraw");
   now += 30_000;
   summary = {
-    text: "每日用电（2027-01-01 暂无数据 · 2026-12-31 8.32 kWh）",
-    time_zone: "+08:00",
-    metrics: [{ label: "每日用电 1", value: "9.42 kWh", date: "2027-01-01" }],
+    text: "每日用电 1 暂无数据 · 每日用电 2 · 8.32 kWh",
+    time_zone: "Asia/Singapore",
+    metrics: [{ reading: "daily_electricity", time_zone: "Asia/Singapore", label: "每日用电 1", value: "9.42 kWh", date: "2027-01-01" }],
   };
   open(haOnly, true);
   await new Promise(setImmediate);

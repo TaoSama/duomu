@@ -98,42 +98,44 @@
   }
 
   function todayUtcInZone(nowMs, tz) {
-    if (tz) {
-      const off = /^([+-])(\d{2}):(\d{2})$/.exec(tz);
-      if (off) {
-        const sign = off[1] === "-" ? -1 : 1;
-        const d = new Date(nowMs + sign * (+off[2] * 60 + +off[3]) * 60_000);
-        return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-      }
-      if (tz === "Z" || tz === "UTC") {
-        const d = new Date(nowMs);
-        return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-      }
-      try {
-        let fmt = zoneDayFmt.get(tz);
-        if (!fmt) {
-          fmt = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });
-          zoneDayFmt.set(tz, fmt);
-        }
-        const parts = fmt.formatToParts(nowMs);
-        const y = +parts.find((x) => x.type === "year")?.value;
-        const m = +parts.find((x) => x.type === "month")?.value;
-        const d = +parts.find((x) => x.type === "day")?.value;
-        if (y && m && d) return Date.UTC(y, m - 1, d);
-      } catch {}
+    const zone = String(tz || "").trim();
+    if (!zone || zone === "Local") return NaN;
+    const off = /^([+-])(\d{2}):(\d{2})$/.exec(zone);
+    if (off) {
+      const sign = off[1] === "-" ? -1 : 1;
+      const d = new Date(nowMs + sign * (+off[2] * 60 + +off[3]) * 60_000);
+      return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
     }
-    const now = new Date(nowMs);
-    return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+    if (zone === "Z" || zone === "UTC") {
+      const d = new Date(nowMs);
+      return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+    }
+    try {
+      let fmt = zoneDayFmt.get(zone);
+      if (!fmt) {
+        fmt = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" });
+        zoneDayFmt.set(zone, fmt);
+      }
+      const parts = fmt.formatToParts(nowMs);
+      const y = +parts.find((x) => x.type === "year")?.value;
+      const m = +parts.find((x) => x.type === "month")?.value;
+      const d = +parts.find((x) => x.type === "day")?.value;
+      if (y && m && d) return Date.UTC(y, m - 1, d);
+    } catch {}
+    return NaN;
   }
 
   // relativeDayLabel names a calendar day ("2026-12-29") strictly as a relative
-  // day (昨天, 前天, 三天前, 四天前, ...) in tz (or the browser's zone when tz is
-  // empty), never as a calendar date. Used for daily electricity readings.
+  // day (昨天, 前天, 三天前, 四天前, ...) in the explicit source time zone tz,
+  // never as a calendar date and never guessing from the browser's zone when tz
+  // is missing or invalid. Used for daily electricity readings.
   function relativeDayLabel(day, nowMs = Date.now(), tz = "") {
     const m = DAY_RE.exec(String(day || ""));
     const utc = m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : NaN;
     if (!m || new Date(utc).toISOString().slice(0, 10) !== m[0]) return "";
-    const ago = Math.round((todayUtcInZone(nowMs, tz) - utc) / 86_400_000);
+    const today = todayUtcInZone(nowMs, tz);
+    if (!Number.isFinite(today)) return "";
+    const ago = Math.round((today - utc) / 86_400_000);
     if (ago < 0) return "";
     if (ago === 0) return tx("common.today", "今天");
     const name = DAY_NAMES[ago - 1];

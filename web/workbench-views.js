@@ -77,39 +77,44 @@
     }
 
     // An extension writes when a reading was taken as a timestamp.
-    function detailOf(row, tz = "", peers) {
-      const { detail, at, day } = R.describeReading(row, Date.now(), { tz, peers });
-      return [detail, day, at && R.ago(at)].filter(Boolean).join(" · ");
+    function detailOf(row, tz = "") {
+      if (R.isDailyElectricity?.(row)) {
+        const { detail, at, day } = R.describeDailyElectricity(row, Date.now(), tz);
+        return [detail, day, at && R.ago(at)].filter(Boolean).join(" · ");
+      }
+      const { detail, at, date } = R.rowTime(row.detail);
+      return [detail, date && window.duomuTime.dayLabel(date), at && R.ago(at)].filter(Boolean).join(" · ");
     }
 
     // A section's plain readings are figures, as on the overview; rows with a
     // button, or in words, stay a list.
-    const isFigure = (row) => row.kind === "metric" && !row.action && (/^[-+]?\d/.test(row.value || "") || !!R.describeReading(row).date);
+    const isFigure = (row) => row.kind === "metric" && !row.action && (/^[-+]?\d/.test(row.value || "") || !!R.rowTime(row.detail).date);
     function figuresHTML(m, rows, tz = "") {
       if (!rows.length) return "";
       const seen = new Map((card(m.id)?.metrics || []).map((metric) => [metric.label + (metric.date || ""), metric.trend]));
       let previous;
       return `<div class="wb-ext-figures">${rows.map((row) => {
-        const { detail, at, date } = R.describeReading(row, Date.now(), { tz, peers: rows });
+        const { detail, at, date } = R.rowTime(row.detail);
         const trend = row.trend?.length ? row.trend : seen.get(row.label + (date || ""));
         const figure = { ...row, at, date, trend: undefined };
-        const html = R.figuresHTML([figure], esc, { previous, tz, peers: rows });
+        const html = R.figuresHTML([figure], esc, { previous, tz });
         previous = figure;
         return `<div>${html}
           ${detail ? `<div class="wb-ext-detail">${esc(detail)}</div>` : ""}${trendHTML(trend)}</div>`;
       }).join("")}</div>`;
     }
 
-    function rowHTML(row, ready, tz = "", peers) {
+    function rowHTML(row, ready, tz = "") {
       const tone = row.tone ? ` data-tone="${esc(row.tone)}"` : "";
-      const displayValue = row.kind === "metric" && R.isElectricityMetric?.(row, peers) && R.isMissing?.(row.value)
-        ? R.describeReading(row, Date.now(), { tz, peers }).text
+      const displayValue = R.isDailyElectricity?.(row) && R.isMissing?.(row.value)
+        ? R.describeDailyElectricity(row, Date.now(), tz).text
         : row.value;
       const value = displayValue ? `<span class="wb-ext-reading${row.kind === "metric" ? " wb-metric" : ""}"${tone}>${esc(displayValue)}</span>` : "";
       const action = row.action ? `<button class="btn small" type="button" data-wb-action="${esc(row.action.id)}" ${ready && !row.action.disabled ? "" : "disabled"}>${esc(row.action.label)}</button>` : "";
+      const detail = detailOf(row, tz);
       return `<div class="wb-ext-row">
         <div><div class="wb-ext-label"${value ? "" : tone}>${esc(row.label)}</div>
-          ${detailOf(row, tz, peers) ? `<div class="wb-ext-detail">${esc(detailOf(row, tz, peers))}</div>` : ""}</div>
+          ${detail ? `<div class="wb-ext-detail">${esc(detail)}</div>` : ""}</div>
         ${value || action ? `<div class="wb-ext-value">${value}${action}</div>` : ""}
         ${trendHTML(row.trend)}</div>`;
     }
@@ -122,13 +127,13 @@
       if (ready) globalThis.duomuInlineNotice?.(noticeId, null);
       const notice = view && !ready && !refreshing
         ? globalThis.duomuInlineNotice?.(noticeId, [problem, failure || announce]) : null;
-      const sourceTz = R.sourceZoneOf?.(view, card(m.id)) || "";
+      const sourceTz = String(view?.time_zone || card(m.id)?.time_zone || "").trim();
       const sections = (view?.sections || []).map((sec) => {
         const rows = sec.rows || [];
         return `<section class="wb-ext-section">
         ${sec.title ? `<h2>${esc(sec.title)}</h2>` : ""}
         ${figuresHTML(m, rows.filter(isFigure), sourceTz)}
-        ${rows.filter((row) => !isFigure(row)).map((row) => rowHTML(row, ready, sourceTz, rows)).join("")}</section>`;
+        ${rows.filter((row) => !isFigure(row)).map((row) => rowHTML(row, ready, sourceTz)).join("")}</section>`;
       }).join("");
       const source = [];
       if (view?.updated_at) {

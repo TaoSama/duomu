@@ -224,13 +224,7 @@ func (s *Server) wbRender(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
 	}
-	if view.TimeZone == "" {
-		if tz := wbViewTimeZone(view); tz != "" {
-			view.TimeZone = tz
-		} else if wbViewHasElectricity(view) {
-			view.TimeZone = wbTimeZoneOf(time.Now())
-		}
-	}
+	wbTagViewReadings(&view)
 	writeJSON(w, 200, map[string]any{"state": "ready", "view": view})
 }
 
@@ -253,7 +247,8 @@ func validateWBView(view *extproto.WorkbenchView, actions bool) error {
 				continue
 			}
 			if utf8.RuneCountInString(r.Label) > 160 || utf8.RuneCountInString(r.Value) > 500 ||
-				utf8.RuneCountInString(r.Detail) > 500 || len(r.Trend) > extproto.WorkbenchMaxTrend {
+				utf8.RuneCountInString(r.Detail) > 500 || len(r.Trend) > extproto.WorkbenchMaxTrend ||
+				len(r.ID) > 160 || len(r.Reading) > 40 || len(r.TimeZone) > 80 {
 				return errors.New("扩展视图超出显示上限")
 			}
 			switch r.Tone {

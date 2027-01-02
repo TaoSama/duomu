@@ -52,13 +52,15 @@ const (
 )
 
 type wbCardMetric struct {
-	Key   string    `json:"key,omitempty"` // a figure Duomu names itself: "records"
-	Label string    `json:"label"`
-	Value string    `json:"value"`
-	Tone  string    `json:"tone,omitempty"`
-	At    time.Time `json:"at,omitzero"`    // when the source last changed it
-	Date  string    `json:"date,omitempty"` // the day it counts, "2006-01-02"; with no Value it is still to come
-	Trend []float64 `json:"trend,omitempty"`
+	Key      string    `json:"key,omitempty"`       // a figure Duomu names itself: "records"
+	Reading  string    `json:"reading,omitempty"`   // semantic reading kind when declared (e.g. "daily_electricity")
+	TimeZone string    `json:"time_zone,omitempty"` // source IANA time zone carried with the reading
+	Label    string    `json:"label"`
+	Value    string    `json:"value"`
+	Tone     string    `json:"tone,omitempty"`
+	At       time.Time `json:"at,omitzero"`    // when the source last changed it
+	Date     string    `json:"date,omitempty"` // the day it counts, "2006-01-02"; with no Value it is still to come
+	Trend    []float64 `json:"trend,omitempty"`
 }
 
 type wbCard struct {
@@ -201,7 +203,11 @@ func (wb *workbench) syncCardsLocked(sources map[string]wbCardSource) (changed b
 
 // settle leaves only what a card would take in today.
 func (e *wbCardEntry) settle() {
+	e.Card.TimeZone = wbCleanTimeZone(e.Card.TimeZone)
 	e.Card.Metrics = slices.DeleteFunc(e.Card.Metrics, func(m wbCardMetric) bool { return !m.settle() })
+	for i := range e.Card.Metrics {
+		e.Card.Metrics[i].TimeZone = wbCleanTimeZone(e.Card.Metrics[i].TimeZone)
+	}
 	maps.DeleteFunc(e.Samples, func(label string, _ []wbCardSample) bool {
 		return !slices.ContainsFunc(e.Card.Metrics, func(m wbCardMetric) bool { return m.Label == label })
 	})
@@ -432,11 +438,7 @@ func wbReadViewCard(ctx context.Context, t wbExtensionTarget) wbCard {
 		log.Printf("workbench: card %s: invalid view", t.Key)
 		return wbCard{State: wbCardFailed}
 	}
-	card := wbViewCard(view)
-	if card.TimeZone == "" && wbHasElectricityMetrics(card.Metrics) {
-		card.TimeZone = wbTimeZoneOf(time.Now())
-	}
-	return card
+	return wbViewCard(view)
 }
 
 // wbCards answers the overview. It never waits for a source: the page asks
