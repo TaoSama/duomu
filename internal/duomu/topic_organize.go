@@ -16,6 +16,7 @@ type topicRow struct {
 	id, topic, thread string
 	at                time.Time
 	inDB              bool
+	ask               bool
 }
 
 type topicInventory struct {
@@ -61,12 +62,14 @@ func (sp *Super) readTopicInventoryTx(tx *sql.Tx) (topicInventory, error) {
 		return inv, err
 	}
 	rows.Close()
+	inMem := make(map[string]bool, len(sp.st.Entries))
 	for _, e := range sp.st.Entries {
 		if e == nil || e.ID == "" {
 			continue
 		}
+		inMem[e.ID] = true
 		row := inv.entries[e.ID]
-		row.id, row.topic, row.thread, row.at = e.ID, e.Topic, e.Thread, e.At
+		row.id, row.topic, row.thread, row.at, row.ask = e.ID, e.Topic, e.Thread, e.At, askEntry(e)
 		inv.entries[e.ID] = row
 	}
 	if err := sp.readTopicOwnersTx(tx, &inv); err != nil {
@@ -97,6 +100,41 @@ func (sp *Super) readTopicInventoryTx(tx *sql.Tx) (topicInventory, error) {
 		row := inv.tasks[path]
 		row.id, row.topic = path, task.Topic
 		inv.tasks[path] = row
+	}
+	checkedDecisions := map[string]bool{}
+	for _, task := range sp.st.TaskFollowups {
+		if task == nil || cleanTopic(task.Topic) != "" || task.Decision == "" {
+			continue
+		}
+		id := task.Decision
+		if inMem[id] || checkedDecisions[id] {
+			continue
+		}
+		checkedDecisions[id] = true
+		row, ok := inv.entries[id]
+		if !ok {
+			continue
+		}
+		if cached, ok := sp.heldCache[id]; ok {
+			row.ask = askEntry(cached)
+			inv.entries[id] = row
+			continue
+		}
+		if !row.inDB {
+			continue
+		}
+		var raw string
+		if err := tx.QueryRow(`SELECT data FROM entries WHERE id = ?`, id).Scan(&raw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			return inv, err
+		}
+		var e Entry
+		if json.Unmarshal([]byte(raw), &e) == nil {
+			row.ask = askEntry(&e)
+			inv.entries[id] = row
+		}
 	}
 	return inv, nil
 }

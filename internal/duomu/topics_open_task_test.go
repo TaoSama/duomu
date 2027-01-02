@@ -582,3 +582,94 @@ func TestTaskTopicDroppedByOldHubFallsBackCleanly(t *testing.T) {
 	}
 	wantTopic(t, sp, "Build", topicDoing, time.Time{})
 }
+
+// On a single-connection SQLite pool, organizing topics with a legacy task
+// whose decision card is cold (uncached) must read through the transaction's
+// inventory instead of opening a second connection and self-deadlocking.
+func TestTopicOrganizeColdTaskDecisionNoSingleConnDeadlock(t *testing.T) {
+	sp := manualCloseTestSuper(t)
+	sp.db.SetMaxOpenConns(1)
+	base := time.Now().Add(-time.Hour).Truncate(time.Second)
+
+	card, _, err := sp.reply(mainThread, "Confirm legacy plan", "", []string{"Go", "Wait"}, false, nil, nil, "", "", "OldCard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, _, err := sp.reply(mainThread, "Plain note", "", nil, false, nil, nil, "", "", "OldCard")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := sp.reply(mainThread, "Unrelated topic", "", nil, false, nil, nil, "", "", "Other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp.flush()
+
+	// Evict card and plain from memory and caches so they are cold DB-only rows.
+	sp.mu.Lock()
+	sp.st.Entries = []*Entry{other}
+	sp.heldCache = nil
+	const coldTaskPath = "tasks/cold-card.md"
+	const nonAskTaskPath = "tasks/cold-non-ask.md"
+	coldTask := &TaskFollowup{Path: coldTaskPath, CreatedAt: base, Waiting: true, Decision: card.ID, Version: 1}
+	nonAskTask := &TaskFollowup{Path: nonAskTaskPath, CreatedAt: base, Decision: plain.ID, Version: 1}
+	sp.st.TaskFollowups = map[string]*TaskFollowup{
+		coldTaskPath:   coldTask,
+		nonAskTaskPath: nonAskTask,
+	}
+	sp.mu.Unlock()
+	if _, err := sp.db.Exec(`INSERT INTO task_followups(path,data) VALUES(?,?),(?,?)`,
+		coldTaskPath, `{"path":"tasks/cold-card.md","waiting":true,"decision":"`+card.ID+`","version":1}`,
+		nonAskTaskPath, `{"path":"tasks/cold-non-ask.md","decision":"`+plain.ID+`","version":1}`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unrelated dry run must complete promptly without waiting on a second DB connection.
+	waitBefore := sp.db.Stats().WaitCount
+	dryCtx, dryCancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer dryCancel()
+	if preview, err := sp.organizeTopics(dryCtx, topicOrganizeRequest{From: "Other", To: "OtherNew", DryRun: true}); err != nil {
+		t.Fatalf("unrelated dry run failed: %v", err)
+	} else if preview.Entries != 1 || preview.Tasks != 0 {
+		t.Fatalf("unrelated dry run = %+v, want entries=1 tasks=0", preview)
+	}
+	if err := dryCtx.Err(); err != nil {
+		t.Fatalf("unrelated dry run hit deadline (single-conn deadlock): %v", err)
+	}
+	if got := sp.db.Stats().WaitCount - waitBefore; got != 0 {
+		t.Fatalf("unrelated dry run waited %d times for a DB connection", got)
+	}
+
+	// Real rename of OldCard (with cache cleared again) must also complete without waiting.
+	sp.mu.Lock()
+	sp.heldCache = nil
+	sp.mu.Unlock()
+	waitBefore = sp.db.Stats().WaitCount
+	mvCtx, mvCancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
+	defer mvCancel()
+	res, err := sp.organizeTopics(mvCtx, topicOrganizeRequest{From: "OldCard", To: "NewCard"})
+	if err != nil {
+		t.Fatalf("rename OldCard failed: %v", err)
+	}
+	if err := mvCtx.Err(); err != nil {
+		t.Fatalf("rename OldCard hit deadline (single-conn deadlock): %v", err)
+	}
+	if got := sp.db.Stats().WaitCount - waitBefore; got != 0 {
+		t.Fatalf("rename OldCard waited %d times for a DB connection", got)
+	}
+	if res.Tasks != 1 {
+		t.Fatalf("rename tasks = %d, want 1", res.Tasks)
+	}
+	if got := sp.st.TaskFollowups[coldTaskPath].Topic; got != "NewCard" {
+		t.Fatalf("in-memory cold task topic = %q, want NewCard", got)
+	}
+	if got := reorgScalar[string](t, sp.db, `SELECT COALESCE(data->>'topic','') FROM task_followups WHERE path=?`, coldTaskPath); got != "NewCard" {
+		t.Fatalf("persisted cold task topic = %q, want NewCard", got)
+	}
+	if got := sp.st.TaskFollowups[nonAskTaskPath].Topic; got != "" {
+		t.Fatalf("non-ask task moved to %q, want empty", got)
+	}
+	if got := reorgScalar[string](t, sp.db, `SELECT COALESCE(data->>'topic','') FROM task_followups WHERE path=?`, nonAskTaskPath); got != "" {
+		t.Fatalf("persisted non-ask task topic = %q, want empty", got)
+	}
+}
