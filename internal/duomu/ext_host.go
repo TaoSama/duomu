@@ -61,57 +61,64 @@ type extHost struct {
 
 	departments larkDepartments
 
-	cfgMu            sync.Mutex // one configure at a time: an old program stops before a new one starts
-	marketMu         sync.Mutex // the marketplaces' list and tokens
-	marketRefresh    atomic.Bool
-	autoWake         chan struct{}
-	alertWake        chan struct{}
-	alertViews       atomic.Pointer[[]resourceAlertView]
-	updateLocks      sync.Map
-	updateMu         sync.Mutex
-	updateJobs       map[string]ExtUpdateJob
-	deferredUpdates  map[string]extDeferredUpdate
-	updateStartWait  time.Duration
-	updateStableWait time.Duration
-	updatePollWait   time.Duration
-	lastActivity     sync.Map
-	logins           sync.Map
-	draftMu          sync.Mutex // in-flight AI reply drafts (never auto-sent)
-	drafts           map[string]*inboxDraft
-	draftsRestored   bool
-	draftPrunedAt    time.Time
-	docDraftMu            sync.Mutex // in-flight document comment drafts (cancel & dedup)
-	docDraftsByID         map[string]*activeDocDraft
-	docDraftsByKey        map[docDraftKey]*activeDocDraft
-	docDraftsByClientRef  map[string]*activeDocDraft
-	canceledDocClientRefs map[string]time.Time
-	deciding         sync.Map // cards whose terminal submission is in progress
-	ownerConfirmRuns threadLanes // one run of approved calls per thread
-	preloads         inboxPreloads
-	sourceReads      sync.Map // conversations whose stored copy is being brought up to date
-	sending          sync.Map // refs claimed by trySend, including preparation
-	sendAttempts     sync.Map // ref -> time the active connector send RPC started
-	actionEchoMu     sync.Mutex
-	inFlightActions  map[string]*inFlightActionSend // ref -> in-flight larkx action send
-	replayingEchoes  map[string]bool                // target -> its released messages are being replayed
-	heldEchoSeq      uint64
-	heldActionEchoes map[string]*heldActionEcho     // conv:msgID -> held incoming message
-	actionHoldTimeout time.Duration                 // defaults to actionEchoHoldTimeout (5s)
-	progressEdits     sync.Map // msgID -> true while an in-place progress edit RPC is running
-	progressRecalling sync.Map // conv\x00msgID -> true while a progress recall RPC is in flight
-	starting         sync.Map // conversation IDs with a dedicated worker launch in flight (key -> uint64 token)
-	startingSeq      atomic.Uint64
-	mu               sync.Mutex
-	cat              map[string]*ExtManifest
-	sets             map[string]ExtSetting
-	runs             map[string]*extRun
-	ctx              context.Context
-	githubWebhook    githubWebhookState
-	botAgents        map[string]larkBotAgentSettings
-	larkBotViews     map[string][]extproto.BotStatus // last list per runtime computer, only for display
-	inboxOutages     map[string]*channelOutage
-	inboxItems       map[string]*inboxItemSnapshot // guarded by mu
-	inboxList        inboxListCache
+	cfgMu                     sync.Mutex // one configure at a time: an old program stops before a new one starts
+	marketMu                  sync.Mutex // the marketplaces' list and tokens
+	marketRefresh             atomic.Bool
+	autoWake                  chan struct{}
+	alertWake                 chan struct{}
+	alertViews                atomic.Pointer[[]resourceAlertView]
+	updateLocks               sync.Map
+	updateMu                  sync.Mutex
+	updateJobs                map[string]ExtUpdateJob
+	deferredUpdates           map[string]extDeferredUpdate
+	updateStartWait           time.Duration
+	updateStableWait          time.Duration
+	updatePollWait            time.Duration
+	lastActivity              sync.Map
+	logins                    sync.Map
+	draftMu                   sync.Mutex // in-flight AI reply drafts (never auto-sent)
+	drafts                    map[string]*inboxDraft
+	draftsRestored            bool
+	draftPrunedAt             time.Time
+	docDraftMu                sync.Mutex // in-flight document comment drafts (cancel & dedup)
+	docDraftsByID             map[string]*activeDocDraft
+	docDraftsByKey            map[docDraftKey]*activeDocDraft
+	docDraftsByClientRef      map[string]*activeDocDraft
+	canceledDocClientRefs     map[string]time.Time
+	deciding                  sync.Map    // cards whose terminal submission is in progress
+	ownerConfirmRuns          threadLanes // one run of approved calls per thread
+	preloads                  inboxPreloads
+	sourceReads               sync.Map // conversations whose stored copy is being brought up to date
+	sending                   sync.Map // refs claimed by trySend, including preparation
+	sendAttempts              sync.Map // ref -> time the active connector send RPC started
+	actionEchoMu              sync.Mutex
+	inFlightActions           map[string]*inFlightActionSend // ref -> in-flight larkx action send
+	replayingEchoes           map[string]bool                // target -> its released messages are being replayed
+	heldEchoSeq               uint64
+	heldActionEchoes          map[string]*heldActionEcho // conv:msgID -> held incoming message
+	unreadableActionEchoHolds map[string]string          // hold id -> decode error (quarantined on disk)
+	actionHoldTimeout         time.Duration              // defaults to actionEchoHoldTimeout (5s)
+	progressEdits             sync.Map                   // msgID -> true while an in-place progress edit RPC is running
+	progressRecalling         sync.Map                   // conv\x00msgID -> true while a progress recall RPC is in flight
+	starting                  sync.Map                   // conversation IDs with a dedicated worker launch in flight (key -> uint64 token)
+	startingSeq               atomic.Uint64
+	mu                        sync.Mutex
+	stopped                   atomic.Bool
+	cat                       map[string]*ExtManifest
+	sets                      map[string]ExtSetting
+	setsUnreadable            bool
+	runs                      map[string]*extRun
+	stoppingRuns              []*extRun
+	ctx                       context.Context
+	githubWebhook             githubWebhookState
+	githubWebhookUnreadable   bool
+	botAgents                 map[string]larkBotAgentSettings
+	unreadableBotAgents       map[string]string
+	larkBotViews              map[string][]extproto.BotStatus // last list per runtime computer, only for display
+	larkBotViewsUnreadable    bool
+	inboxOutages              map[string]*channelOutage
+	inboxItems                map[string]*inboxItemSnapshot // guarded by mu
+	inboxList                 inboxListCache
 
 	// Serializes receipt sweeps across reconnect and outbox events.
 	progressReceipts sync.Mutex
@@ -140,37 +147,57 @@ type extRun struct {
 	done          chan struct{}
 	wake          chan struct{}
 
-	mu                sync.Mutex
-	peer              *extproto.Peer
-	proc              extProcState
-	status            extproto.Status
-	settingsSendMu    sync.Mutex
-	settingsMu        sync.Mutex
-	settingsBusy      bool
-	settingsPending   bool
-	statusAt          time.Time
-	channelHealthyAt  time.Time
-	channelAttachedAt time.Time
-	dialErr           string
-	pull              chan struct{}
-	pulling           sync.Mutex
+	mu                  sync.Mutex
+	peer                *extproto.Peer
+	proc                extProcState
+	status              extproto.Status
+	settingsSendMu      sync.Mutex
+	settingsMu          sync.Mutex
+	settingsBusy        bool
+	settingsPending     bool
+	statusAt            time.Time
+	channelHealthyAt    time.Time
+	channelAttachedAt   time.Time
+	dialErr             string
+	pull                chan struct{}
+	pulling             sync.Mutex
 	readSyncGate        chan struct{}
 	readThroughInflight map[string]struct{}
 	readPass            uint64
-	readHotSeen       map[string]uint64
-	readHotCycle      uint64
-	readColdSeen      map[string]uint64
-	readColdCycle     uint64
-	readColdDue       bool
+	readHotSeen         map[string]uint64
+	readHotCycle        uint64
+	readColdSeen        map[string]uint64
+	readColdCycle       uint64
+	readColdDue         bool
+}
+
+func (h *extHost) isStopped() bool {
+	return h == nil || h.stopped.Load()
 }
 
 func newExtHost(s *Server, sp *Super, home string) *extHost {
-	store := newExtStore(sp.db)
+	h, err := newExtHostWithMode(s, sp, home, false)
+	if err != nil {
+		log.Printf("ext: init host: %v", err)
+	}
+	return h
+}
+
+func newExtHostWithErr(s *Server, sp *Super, home string) (*extHost, error) {
+	return newExtHostWithMode(s, sp, home, false)
+}
+
+func newExtHostWithMode(s *Server, sp *Super, home string, strictDecode bool) (*extHost, error) {
+	store, err := newExtStoreWithMode(sp.db, strictDecode)
+	if err != nil {
+		return nil, err
+	}
 	h := &extHost{s: s, sp: sp, home: home, store: store, departments: larkDepartments{started: time.Now()},
 		cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}, runs: map[string]*extRun{},
 		drafts: map[string]*inboxDraft{}, autoWake: make(chan struct{}, 1), alertWake: make(chan struct{}, 1),
 		inFlightActions: map[string]*inFlightActionSend{}, heldActionEchoes: map[string]*heldActionEcho{},
-		updateJobs: map[string]ExtUpdateJob{}, deferredUpdates: map[string]extDeferredUpdate{},
+		unreadableActionEchoHolds: map[string]string{},
+		updateJobs:                map[string]ExtUpdateJob{}, deferredUpdates: map[string]extDeferredUpdate{},
 		updateStartWait: extUpdateStartWait, updateStableWait: extUpdateStableWait, updatePollWait: extUpdatePollWait}
 	h.lastPendingSig.Store("")
 	if sp != nil {
@@ -192,21 +219,90 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 			h.cat[m.ID] = m
 		}
 	}
-	h.loadDBState(sp)
-	h.smallModel = newSmallModelHost(h)
+	if err := h.loadDBStateWithMode(sp, strictDecode); err != nil {
+		return nil, err
+	}
+	sm, err := newSmallModelHostWithMode(h, strictDecode)
+	if err != nil {
+		return nil, err
+	}
+	h.smallModel = sm
 	h.adoptFooterColor()
-	h.recoverActionEchoHolds()
-	return h
+	if err := h.recoverActionEchoHoldsWithMode(strictDecode); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// reloadWarnings returns sorted keys of any single rows quarantined for decode
+// errors during load (preserved on disk and protected against overwrite/delete).
+func (h *extHost) reloadWarnings() []string {
+	if h == nil {
+		return nil
+	}
+	var out []string
+	if h.store != nil {
+		h.store.mu.Lock()
+		for id := range h.store.unreadableConvs {
+			out = append(out, "ext_convs:"+id)
+		}
+		h.store.mu.Unlock()
+	}
+	h.actionEchoMu.Lock()
+	for id := range h.unreadableActionEchoHolds {
+		out = append(out, "ext_action_echo_holds:"+id)
+	}
+	h.actionEchoMu.Unlock()
+	h.mu.Lock()
+	if h.setsUnreadable {
+		out = append(out, "kv:ext_settings")
+	}
+	if h.larkBotViewsUnreadable {
+		out = append(out, "kv:"+larkBotViewsKey)
+	}
+	for k := range h.unreadableBotAgents {
+		out = append(out, "kv:"+k)
+	}
+	if h.githubWebhookUnreadable {
+		out = append(out, "kv:"+managedStateKey)
+	}
+	h.mu.Unlock()
+	if h.smallModel != nil {
+		h.smallModel.mu.Lock()
+		if h.smallModel.providersUnreadable {
+			out = append(out, "kv:"+smallModelKVKey)
+		}
+		h.smallModel.mu.Unlock()
+	}
+	sort.Strings(out)
+	return out
 }
 
 func (h *extHost) loadDBState(sp *Super) {
+	if err := h.loadDBStateWithMode(sp, false); err != nil {
+		log.Printf("ext: load db state: %v", err)
+	}
+}
+
+func (h *extHost) loadDBStateWithMode(sp *Super, strictDecode bool) error {
 	h.mu.Lock()
 	h.sets = map[string]ExtSetting{}
+	h.setsUnreadable = false
 	var sets []ExtSetting
 	if h.store != nil {
-		if raw := h.store.kv("ext_settings"); raw != "" {
+		raw, err := h.store.readKV("ext_settings")
+		if err != nil {
+			h.mu.Unlock()
+			return fmt.Errorf("read kv \"ext_settings\": %w", err)
+		}
+		if raw != "" {
 			if err := json.Unmarshal([]byte(raw), &sets); err != nil {
-				log.Printf("ext: settings: %v", err)
+				log.Printf("ext: unreadable kv \"ext_settings\" (preserving on disk): %v", err)
+				if strictDecode {
+					h.mu.Unlock()
+					return fmt.Errorf("decode kv \"ext_settings\": %w", err)
+				}
+				h.setsUnreadable = true
 			}
 		}
 	}
@@ -220,7 +316,7 @@ func (h *extHost) loadDBState(sp *Super) {
 		}
 		h.sets[x.ID] = x
 	}
-	if sp != nil && sp.kb != nil {
+	if sp != nil && sp.kb != nil && !h.setsUnreadable {
 		// The engine owns the switch, including changes made by older binaries.
 		set, exists := h.sets[featureKB]
 		enabled := sp.kb.currentSettings().Enabled
@@ -229,16 +325,23 @@ func (h *extHost) loadDBState(sp *Super) {
 			h.sets[featureKB], cleaned = set, true
 		}
 	}
-	if cleaned && h.store != nil {
+	if cleaned && h.store != nil && !h.setsUnreadable {
 		h.saveSetsLocked()
 	}
 	h.refreshLarkPendingLocked()
 	h.loadWechatAvatarLocked()
 	h.mu.Unlock()
 
-	h.loadLarkBotViews()
-	h.loadBotAgents()
-	h.loadGitHubWebhook()
+	if err := h.loadLarkBotViewsWithMode(strictDecode); err != nil {
+		return err
+	}
+	if err := h.loadBotAgentsWithMode(strictDecode); err != nil {
+		return err
+	}
+	if err := h.loadGitHubWebhookWithMode(strictDecode); err != nil {
+		return err
+	}
+	return nil
 }
 
 func (h *extHost) stopRuns() []*extRun {
@@ -246,16 +349,32 @@ func (h *extHost) stopRuns() []*extRun {
 		return nil
 	}
 	h.mu.Lock()
-	runs := make([]*extRun, 0, len(h.runs))
+	// Keep tracking previously stopped runs whose goroutines have not exited yet
+	// so a subsequent stopForSwap still drains them before closing the database.
+	alive := h.stoppingRuns[:0]
+	for _, r := range h.stoppingRuns {
+		if r == nil || r.done == nil {
+			continue
+		}
+		select {
+		case <-r.done:
+		default:
+			alive = append(alive, r)
+		}
+	}
+	newlyStopped := make([]*extRun, 0, len(h.runs))
 	for _, r := range h.runs {
-		runs = append(runs, r)
+		newlyStopped = append(newlyStopped, r)
+		alive = append(alive, r)
 	}
 	h.runs = map[string]*extRun{}
+	h.stoppingRuns = alive
+	all := append([]*extRun(nil), alive...)
 	h.mu.Unlock()
-	for _, r := range runs {
+	for _, r := range newlyStopped {
 		r.stop(false)
 	}
-	return runs
+	return all
 }
 
 func (h *extHost) cancelDocDrafts() {
@@ -286,6 +405,7 @@ func (h *extHost) stopForSwap(ctx context.Context) {
 	if h == nil {
 		return
 	}
+	h.stopped.Store(true)
 	runs := h.stopRuns()
 	for _, r := range runs {
 		r.waitDone(ctx)
@@ -384,6 +504,10 @@ func (h *extHost) Run(ctx context.Context) {
 }
 
 func (h *extHost) saveSetsLocked() {
+	if h.setsUnreadable {
+		log.Printf("ext: refusing to overwrite unreadable kv \"ext_settings\"")
+		return
+	}
 	b, err := json.Marshal(h.settingsListLocked())
 	if err != nil {
 		log.Printf("ext: encode settings: %v", err)
@@ -1083,6 +1207,9 @@ func (r *extRun) event(name string, params json.RawMessage) {
 // handle answers the extension's requests (secrets never get here: the
 // process side keeps them on its computer).
 func (r *extRun) handle(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	if r == nil || r.h.isStopped() {
+		return nil, extproto.Errorf(extproto.ErrHubUnavailable, "extension host stopped; retry later")
+	}
 	switch method {
 	case extproto.MUsageProviderPublish:
 		if err := ctx.Err(); err != nil {

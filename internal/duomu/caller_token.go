@@ -467,6 +467,7 @@ func (sp *Super) boundWorkerLocked(bc boundCaller) *Worker {
 }
 
 func (s *Server) boundCallerStatus(r *http.Request) (boundCaller, bool, int) {
+	curSup := s.currentSuper()
 	if s == nil || r == nil {
 		return boundCaller{}, false, 0
 	}
@@ -480,10 +481,10 @@ func (s *Server) boundCallerStatus(r *http.Request) (boundCaller, bool, int) {
 	case strings.HasPrefix(tok, workerCallerTokenPrefix):
 		rest := strings.TrimPrefix(tok, workerCallerTokenPrefix)
 		instanceID, secret, sep := strings.Cut(rest, ".")
-		if !sep || instanceID == "" || secret == "" || s.sup == nil {
+		if !sep || instanceID == "" || secret == "" || curSup == nil {
 			return boundCaller{}, true, http.StatusUnauthorized
 		}
-		rec, found := s.sup.lookupWorkerCallerToken(instanceID)
+		rec, found := curSup.lookupWorkerCallerToken(instanceID)
 		if !found || subtle.ConstantTimeCompare([]byte(hashToken(secret)), []byte(rec.TokenHash)) != 1 {
 			return boundCaller{}, true, http.StatusUnauthorized
 		}
@@ -501,10 +502,10 @@ func (s *Server) boundCallerStatus(r *http.Request) (boundCaller, bool, int) {
 	case strings.HasPrefix(tok, routerCallerTokenPrefix):
 		rest := strings.TrimPrefix(tok, routerCallerTokenPrefix)
 		id, secret, sep := strings.Cut(rest, ".")
-		if !sep || id == "" || secret == "" || s.sup == nil {
+		if !sep || id == "" || secret == "" || curSup == nil {
 			return boundCaller{}, true, http.StatusUnauthorized
 		}
-		rec, found, unavailable := s.sup.lookupRouterCallerToken(r.Context(), id, hashToken(secret))
+		rec, found, unavailable := curSup.lookupRouterCallerToken(r.Context(), id, hashToken(secret))
 		if unavailable && s.machinePaired(rec.Machine) {
 			return boundCaller{}, true, http.StatusServiceUnavailable
 		}

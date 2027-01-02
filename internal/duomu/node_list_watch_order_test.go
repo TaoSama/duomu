@@ -172,12 +172,7 @@ func TestCompletionOnlyWatchAfterLiveUpdatesAgentWithoutWaitingForHeartbeat(t *t
 	})
 
 	now := time.Date(2026, 12, 8, 21, 0, 0, 0, time.UTC)
-	hub := &Server{
-		herdr: hubHerdr,
-		home:  dir,
-		sup:   &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-		seen:  seenPanes{now: func() time.Time { return now }},
-	}
+	hub := withTestSuper(&Server{herdr: hubHerdr, home: dir, seen: seenPanes{now: func() time.Time { return now }}}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 
 	// 1. Wait for initial watch frame (round 6 done) and mark seen.
 	deadline := time.Now().Add(5 * time.Second)

@@ -9,9 +9,10 @@ import (
 )
 
 func (s *Server) inboxSearch(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	account := s.ext.larkAccountID()
-	matches, err := s.ext.store.searchMessages(r.Context(), query, account)
+	account := extHost.larkAccountID()
+	matches, err := extHost.store.searchMessages(r.Context(), query, account)
 	if err != nil {
 		log.Printf("inbox: search messages: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "未能搜索收件箱消息"})

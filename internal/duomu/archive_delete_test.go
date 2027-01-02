@@ -47,7 +47,7 @@ func TestArchiveDeleteAcrossNodes(t *testing.T) {
 	// Deleting refuses while a claude process it cannot place is running, so
 	// the ones on this computer must stay out of the test.
 	fakeProcessList(t, "")
-	s.auths = newAuth(s.sup.db, "master-test-token")
+	s.auths = newAuth(s.currentSuper().db, "master-test-token")
 	s.token = "master-test-token"
 	s.web = os.DirFS(s.home)
 	history.Lock()
@@ -83,7 +83,7 @@ func TestArchiveDeleteAcrossNodes(t *testing.T) {
 		}
 		key := sessionKey(machine, "claude", ids[name])
 		paths[name] = writeDeleteClaudeFixture(t, home, ids[name])
-		if err := writeLocalArchive(t.Context(), s.sup.db, key, &sessionArchive{Name: name, Cwd: home}, now.UnixMilli()); err != nil {
+		if err := writeLocalArchive(t.Context(), s.currentSuper().db, key, &sessionArchive{Name: name, Cwd: home}, now.UnixMilli()); err != nil {
 			t.Fatal(err)
 		}
 		return lifecycleID(key)
@@ -242,19 +242,19 @@ func TestArchiveDeleteRejectsStalePlan(t *testing.T) {
 		Session: "db28a4d8-1010-4767-97b8-8a9c125fb0d6", Kind: "claude",
 	}, ArchivedAt: time.UnixMilli(1), Version: 1}
 	key := sessionKey(entry.Machine, entry.Kind, entry.Session)
-	if err := writeLocalArchive(t.Context(), s.sup.db, key, nil, 1); err != nil {
+	if err := writeLocalArchive(t.Context(), s.currentSuper().db, key, nil, 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.currentDeleteArchive(t.Context(), entry); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeLocalArchive(t.Context(), s.sup.db, key, nil, 0); err != nil {
+	if err := writeLocalArchive(t.Context(), s.currentSuper().db, key, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.currentDeleteArchive(t.Context(), entry); !errors.Is(err, errArchiveVersion) {
 		t.Fatalf("unarchived target accepted: %v", err)
 	}
-	if err := writeLocalArchive(t.Context(), s.sup.db, key, nil, 1); err != nil {
+	if err := writeLocalArchive(t.Context(), s.currentSuper().db, key, nil, 1); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.currentDeleteArchive(t.Context(), entry); !errors.Is(err, errArchiveVersion) {

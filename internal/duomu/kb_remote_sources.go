@@ -27,6 +27,7 @@ const kbEpochHeader = "X-Duomu-KB-Epoch"
 const kbWorkbenchPageSize = 8
 const kbRemoteWorkbenchInterval = time.Minute
 const kbRemoteWorkbenchRetryDelay = 250 * time.Millisecond
+
 var kbRemoteWorkbenchBackoffs = [...]time.Duration{
 	5 * time.Second,
 	15 * time.Second,
@@ -299,7 +300,7 @@ func (p *kbPlacement) serveSource(w http.ResponseWriter, r *http.Request) {
 	_, device := p.host.identity(r)
 	epoch, err := strconv.ParseUint(getDualHeader(r.Header, kbEpochHeader), 10, 64)
 	state := p.view.Load()
-	if err != nil || !p.host.sup.kb.currentSettings().Enabled || device == nil || device.Kind != "machine" ||
+	if err != nil || !p.host.currentSuper().kb.currentSettings().Enabled || device == nil || device.Kind != "machine" ||
 		state == nil || device.ID != state.Machine || epoch != state.Epoch ||
 		!hmac.Equal([]byte(getDualHeader(r.Header, kbSourceGrantHeader)), []byte(p.sourceGrant(state.Machine, epoch))) {
 		http.NotFound(w, r)
@@ -371,7 +372,7 @@ func (p *kbPlacement) serveSource(w http.ResponseWriter, r *http.Request) {
 		if !decode(w, r, &input) {
 			return
 		}
-		out, err = p.host.sup.readKBWorkbenchPage(r.Context(), input.After)
+		out, err = p.host.currentSuper().readKBWorkbenchPage(r.Context(), input.After)
 	default:
 		http.NotFound(w, r)
 		return
@@ -381,7 +382,7 @@ func (p *kbPlacement) serveSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current := p.view.Load()
-	if current == nil || current.Machine != device.ID || current.Epoch != epoch || !p.host.sup.kb.currentSettings().Enabled {
+	if current == nil || current.Machine != device.ID || current.Epoch != epoch || !p.host.currentSuper().kb.currentSettings().Enabled {
 		http.NotFound(w, r)
 		return
 	}

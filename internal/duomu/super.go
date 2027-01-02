@@ -21,6 +21,7 @@ import (
 // delivers triggers whenever the target session is free.
 type Super struct {
 	s   *Server
+	ext atomic.Pointer[extHost] // extHost paired with this Super generation
 	db  *sql.DB
 	bin string
 	dir string // ~/.duomu
@@ -188,9 +189,9 @@ type Super struct {
 	authWallConfirmDelay time.Duration                 // optional test override; zero uses the default
 	hardQuotaTailTimeout time.Duration                 // optional test override; zero uses workerHardQuotaTailTimeout
 	transcripts          map[string]*transcript
-	convAnswering        map[string]bool // requests whose answer is being queued; a replay must not commit meanwhile
+	convAnswering        map[string]bool                                           // requests whose answer is being queued; a replay must not commit meanwhile
 	turnProofFn          func(ctx context.Context, req turnProofRequest) turnProof // nil: ask the node
-	workerReportState    map[string]workerReportTrack // worker → latest report and subsequent activity
+	workerReportState    map[string]workerReportTrack                              // worker → latest report and subsequent activity
 	workerCallerTokens   map[string]workerCallerTokenRecord
 	routerCallerTokens   []routerCallerTokenRecord
 	noAgent              map[string]time.Time // worker → since when its pane has had no agent in it
@@ -298,6 +299,35 @@ const mainThread = "chat:main"
 
 // lifetime is over when the hub shuts down or replaces sp. Stepping down does
 // not end it: sp still answers readers then, and may become active again.
+func (sp *Super) bindExt(ext *extHost) {
+	if sp == nil {
+		return
+	}
+	sp.ext.Store(ext)
+	if sp.wb != nil {
+		sp.wb.ext = ext
+	}
+}
+
+// extHost returns the extHost paired with this Super generation so timers and
+// async callbacks on a retired Super can never cross into a newer database.
+func (sp *Super) extHost() *extHost {
+	if sp == nil {
+		return nil
+	}
+	if ext := sp.ext.Load(); ext != nil {
+		return ext
+	}
+	// Fallback only for minimal unit tests that attach Server.ext separately
+	// while this Super is still the active, non-retired generation.
+	if sp.s != nil && sp.lifetime().Err() == nil {
+		if g := sp.s.currentGen(); g != nil && (g.sup == nil || g.sup == sp) {
+			return g.ext
+		}
+	}
+	return nil
+}
+
 func (sp *Super) lifetime() context.Context {
 	if sp.life == nil {
 		return context.Background()
@@ -312,6 +342,14 @@ func (sp *Super) endLifetime() {
 }
 
 func newSuper(s *Server, dir string) (*Super, error) {
+	return newSuperWithMode(s, dir, false)
+}
+
+func newSuperStrict(s *Server, dir string) (*Super, error) {
+	return newSuperWithMode(s, dir, true)
+}
+
+func newSuperWithMode(s *Server, dir string, strictDecode bool) (*Super, error) {
 	bin := agentCLIPath(dir)
 	life, endLife := context.WithCancel(context.Background())
 	sp := &Super{
@@ -361,7 +399,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	}
 	sp.db = db
 	sp.searchDeleteGen = readSearchDeleteGen(db)
-	if sp.st, err = loadState(db); err != nil {
+	if sp.st, err = loadStateWithMode(db, strictDecode); err != nil {
 		return nil, err
 	}
 	if err := sp.initStateSaveVersions(); err != nil {
@@ -912,8 +950,8 @@ func (sp *Super) now() time.Time {
 func (sp *Super) Run(ctx context.Context) {
 	stopNotifications := context.AfterFunc(ctx, sp.notifications.stop)
 	defer stopNotifications()
-	if sp.s != nil && sp.s.ext != nil {
-		go sp.s.ext.runDocAI(ctx)
+	if sp.s != nil && sp.extHost() != nil {
+		go sp.extHost().runDocAI(ctx)
 	}
 	go sp.runWatchBatchScheduler(ctx)
 	// The knowledge-base only starts its schema and worker when enabled; a

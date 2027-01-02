@@ -137,7 +137,7 @@ func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID strin
 	if t == nil {
 		return
 	}
-	h := sp.s.ext
+	h := sp.extHost()
 	d, err := h.lookupDraft(t.Ref)
 	if err != nil {
 		log.Printf("worker %s: read draft %s: %v", w.Name, t.Ref, err)

@@ -76,7 +76,7 @@ func TestFooterColorIsAdoptedOnce(t *testing.T) {
 
 func TestFooterColorSettingReachesTheExtension(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
-	sp.s.ext = h
+	sp.s.setExt(h)
 	m := loadBuiltinLarkxManifest(t, h)
 	stopped := make(chan struct{})
 	h.mu.Lock()

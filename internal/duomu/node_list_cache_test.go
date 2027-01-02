@@ -298,12 +298,7 @@ func TestLivePaneChangeUpdatesPaneDropsStaleAgentKeepsWorkspace(t *testing.T) {
 	t.Cleanup(func() { hubHerdr.detach("node-a", nil) })
 
 	now := time.Date(2026, 12, 8, 20, 0, 0, 0, time.UTC)
-	hub := &Server{
-		herdr: hubHerdr,
-		home:  dir,
-		sup:   &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-		seen:  seenPanes{now: func() time.Time { return now }},
-	}
+	hub := withTestSuper(&Server{herdr: hubHerdr, home: dir, seen: seenPanes{now: func() time.Time { return now }}}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 
 	wsRaw := suffixIDs(mustMarshalJSON(t, map[string]any{
 		"workspaces": []Workspace{{ID: "w2", Label: "remote", Number: 2}},

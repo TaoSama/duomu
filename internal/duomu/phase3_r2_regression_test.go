@@ -247,7 +247,7 @@ func TestR4RouterTokenRestartAndRetainedPane(t *testing.T) {
 	})
 	restarted := &Super{s: s, db: reopened, dir: sp.dir, st: sp.st, nowFn: sp.nowFn}
 	restarted.loadRouterCallerTokensLocked()
-	s.sup = restarted
+	s.setSuper(restarted)
 	if valid(tok1) {
 		t.Fatal("persisted Router credential was valid before live confirmation")
 	}

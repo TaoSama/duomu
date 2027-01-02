@@ -34,8 +34,9 @@ func (w *Worker) searchableTask() bool {
 }
 
 func (s *Server) lookupWorkerLifecycle(keys []string) map[string]workerLifecycleMatch {
+	curSup := s.currentSuper()
 	out := map[string]workerLifecycleMatch{}
-	if s == nil || s.sup == nil || s.sup.db == nil || len(keys) == 0 {
+	if s == nil || curSup == nil || s.currentSuper().db == nil || len(keys) == 0 {
 		return out
 	}
 	const batchSize = 200
@@ -47,7 +48,7 @@ func (s *Server) lookupWorkerLifecycle(keys []string) map[string]workerLifecycle
 		for i, k := range batch {
 			args[i] = k
 		}
-		rows, err := s.sup.db.Query(
+		rows, err := curSup.db.Query(
 			`SELECT key, id, title, stopped, archived, native FROM session_lifecycle WHERE (stopped > 0 OR archived > 0 OR native > 0) AND key IN (`+marks+`)`,
 			args...,
 		)

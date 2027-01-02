@@ -30,6 +30,7 @@ var errThreadInUse = errors.New("thread is in use")
 var errThreadChanged = errors.New("线程记录已变化，请重新确认")
 
 func (s *Server) superDeleteThreads(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	var body threadDeleteRequest
 	if !decode(w, r, &body) {
 		return
@@ -66,11 +67,11 @@ func (s *Server) superDeleteThreads(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch {
 	case body.Preview:
-		result, err = s.sup.previewThreadDelete(ids[0])
+		result, err = curSup.previewThreadDelete(ids[0])
 	case body.Snapshot == nil && device != nil && device.Kind == "browser":
 		err = errThreadChanged
 	default:
-		result, err = s.sup.deleteThreads(r.Context(), ids, body.Snapshot)
+		result, err = curSup.deleteThreads(r.Context(), ids, body.Snapshot)
 	}
 	switch {
 	case errors.Is(err, errThreadInUse), errors.Is(err, errThreadChanged):
@@ -124,8 +125,8 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 		// Only a committed deletion settles the drafts. On rollback the database
 		// keeps them pending, so dropping their in-memory copies would lose a
 		// staged result waiting for its write retry.
-		if committed && len(canceledDraftIDs) > 0 && sp.s != nil && sp.s.ext != nil {
-			sp.s.ext.invalidateDrafts(canceledDraftIDs)
+		if committed && len(canceledDraftIDs) > 0 && sp.s != nil && sp.extHost() != nil {
+			sp.extHost().invalidateDrafts(canceledDraftIDs)
 		}
 		if committed && syncTaskIndex {
 			sp.triggerRouterSync()
@@ -144,8 +145,8 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 		return result, err
 	}
 	var store *extStore
-	if sp.s != nil && sp.s.ext != nil {
-		store = sp.s.ext.store
+	if sp.s != nil && sp.extHost() != nil {
+		store = sp.extHost().store
 		store.mu.Lock()
 		defer store.mu.Unlock()
 	}
@@ -229,7 +230,7 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *thre
 		if store != nil {
 			if _, conv, isExternal := channelOf(id); isExternal {
 				if c := store.conversationLocked(conv); c != nil {
-					if _, starting := sp.s.ext.starting.Load(c.convKey(topicOf(id))); starting {
+					if _, starting := sp.extHost().starting.Load(c.convKey(topicOf(id))); starting {
 						return result, fmt.Errorf("%w: %s is starting an external worker", errThreadInUse, id)
 					}
 				}

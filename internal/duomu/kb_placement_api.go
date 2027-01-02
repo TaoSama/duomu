@@ -45,7 +45,7 @@ func (p *kbPlacement) statusFor(view *kbPlacementView) kbPlacementStatus {
 	if state == "error" && machine == "" && legacy == "" {
 		// Historical settings may help locate a missing owner after failover.
 		// They are only a hint, never authority to activate or move a catalog.
-		legacy = p.host.sup.kb.currentSettings().Machine
+		legacy = p.host.currentSuper().kb.currentSettings().Machine
 	}
 	return kbPlacementStatus{
 		Machine: machine, Epoch: epoch, Target: view.Target, LegacyTarget: legacy,
@@ -131,7 +131,7 @@ func (p *kbPlacement) retryCurrent(ctx context.Context) error {
 	if view.HAUnverified {
 		return errKBHAUnverified
 	}
-	if view.Stage == kbPlacementInit && p.host.sup.kb.currentSettings().Enabled {
+	if view.Stage == kbPlacementInit && p.host.currentSuper().kb.currentSettings().Enabled {
 		p.syncConfiguration(ctx)
 		return nil
 	}

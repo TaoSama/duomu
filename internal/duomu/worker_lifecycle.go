@@ -156,7 +156,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		sp.mu.Unlock()
 		return
 	}
-	if snapshot.Conv != "" && sp.s.ext != nil {
+	if snapshot.Conv != "" && sp.extHost() != nil {
 		trigger := snapshot.ConvTrigger
 		var request *Trigger
 		var err error
@@ -208,7 +208,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		// internal errors (which stay in Duomu for the human).
 		reply := sp.convLastReplyDetails(ctx, &snapshot, request.replyAnchor())
 		text, _ := reply.finalAnswer()
-		label := sp.s.ext.convLabel(snapshot.Conv)
+		label := sp.extHost().convLabel(snapshot.Conv)
 		msg := ""
 		if !reply.past { // the screen belongs to the turn that followed
 			msg = sp.workerAgentError(ctx, &snapshot, text)
@@ -238,7 +238,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 				switched, stopBlocked := sp.moveConvToBackup(ctx, w, request, msg, canStay)
 				if stopBlocked {
 					keepTrigger = true
-					sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
+					sp.extHost().failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
 					sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, msg, msg)
 				}
 				return switched || stopBlocked
@@ -295,7 +295,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			if fallbackEligible && toBackup(false) {
 				return
 			}
-			sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
+			sp.extHost().failDocTurn(request, "专属助手运行失败，请在 Duomu 查看会话")
 			sp.markWorkerConvError(w, msg, trigger)
 			if (hardQuota || kind == stopQuota) && fallbackEligible {
 				sp.notifyLarkQuota(w, &snapshot)
@@ -333,26 +333,26 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}
 		if text == "" {
 			if reply.noReply {
-				if sp.draftSilences(request) || sp.s.ext.draftAnswers(trigger) {
+				if sp.draftSilences(request) || sp.extHost().draftAnswers(trigger) {
 					sp.settleDraftedTurn(w, request, "")
 					return
 				}
 				sp.notifyLarkNoAnswer(request)
-				sp.s.ext.failDocTurn(request, "本轮助手没有答复，请在 Duomu 查看会话")
+				sp.extHost().failDocTurn(request, "本轮助手没有答复，请在 Duomu 查看会话")
 				sp.markWorkerConvError(w, "本轮助手没有答复", trigger)
 				sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "本轮助手没有答复", "no assistant reply produced")
 				sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("专属助手 %s（%s）本轮没有答复，未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
 				return
 			}
 			if reply.readErr != "" {
-				sp.s.ext.failDocTurn(request, "读取会话记录失败，请在 Duomu 查看会话")
+				sp.extHost().failDocTurn(request, "读取会话记录失败，请在 Duomu 查看会话")
 				log.Printf("worker %s: read conversation transcript: %s", w.Name, reply.readErr)
 				sp.markWorkerConvError(w, "读取会话记录失败："+reply.readErr, trigger)
 				sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "读取会话记录失败", reply.readErr)
 				sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("没取到专属助手 %s（%s）的回答（读取会话记录失败），未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
 				return
 			}
-			sp.s.ext.failDocTurn(request, "未能核对本轮助手答复，请在 Duomu 查看会话")
+			sp.extHost().failDocTurn(request, "未能核对本轮助手答复，请在 Duomu 查看会话")
 			sp.markWorkerConvError(w, "找不到会话记录", trigger)
 			sp.settleTimerRunForWorker(snapshot.Name, trigger, timerRunStatusFailed, "找不到会话记录", "conversation transcript not found")
 			sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Duomu 里查看 %s。", w.Name, label, w.Name))
@@ -469,7 +469,7 @@ func (sp *Super) recordConvSuccess(w *Worker, trigger string) {
 // draftSilences is Trigger.draftSilences for the conversation request came from.
 func (sp *Super) draftSilences(request *Trigger) bool {
 	_, convID, _ := channelOf(request.effectiveExtThread())
-	conv, _ := sp.s.ext.store.conv(convID)
+	conv, _ := sp.extHost().store.conv(convID)
 	return request.draftSilences(conv)
 }
 
@@ -477,7 +477,7 @@ func (sp *Super) draftSilences(request *Trigger) bool {
 // reports whether it was queued.
 func (sp *Super) sendConvAnswer(ctx context.Context, w, seen *Worker, request *Trigger, text string) bool {
 	trigger := seen.ConvTrigger
-	out, err := sp.s.ext.sendOutMessage(seen.Thread, text, extproto.KindAnswer, runInfo{}, trigger, nil, func() runInfo {
+	out, err := sp.extHost().sendOutMessage(seen.Thread, text, extproto.KindAnswer, runInfo{}, trigger, nil, func() runInfo {
 		return sp.workerRunInfo(ctx, seen)
 	})
 	if errors.Is(err, errDraftToMain) {
@@ -491,7 +491,7 @@ func (sp *Super) sendConvAnswer(ctx context.Context, w, seen *Worker, request *T
 			if !errors.Is(err, errDuplicateTriggerReply) && !errors.Is(err, errLarkCredential) {
 				sp.keepUnsentConvAnswer(trigger, text)
 			}
-			sp.s.ext.failDocTurn(request, "答复未加入发送队列，请在 Duomu 查看会话")
+			sp.extHost().failDocTurn(request, "答复未加入发送队列，请在 Duomu 查看会话")
 		}
 		if !errors.Is(err, errLarkCredential) && !errors.Is(err, errDuplicateTriggerReply) {
 			sp.notifyConvErrorForTrigger(w, trigger, fmt.Sprintf("专属助手 %s 的回答未加入发送队列，请在 Duomu 中查看原会话。", seen.Name))
@@ -511,7 +511,7 @@ func (sp *Super) settleExitedConvTurn(ctx context.Context, w *Worker) {
 	sp.mu.Lock()
 	seen := *w
 	if sp.st.Workers[w.Name] != w || w.Stopped || w.stopping || w.Conv == "" || w.ConvTrigger == "" || w.Session == "" ||
-		w.BackgroundLog == backgroundLogUnknown || sp.s.ext == nil {
+		w.BackgroundLog == backgroundLogUnknown || sp.extHost() == nil {
 		sp.mu.Unlock()
 		return
 	}
@@ -567,8 +567,8 @@ func (sp *Super) failWorkerConvTurnLocked(w *Worker, reason string) {
 		request, err := sp.deliveryTriggerLocked(trigID)
 		if err != nil {
 			log.Printf("worker %s: read interrupted document turn: %v", w.Name, err)
-		} else if sp.s.ext != nil {
-			sp.s.ext.failDocTurn(request, reason)
+		} else if sp.extHost() != nil {
+			sp.extHost().failDocTurn(request, reason)
 		}
 	}
 	_, convID, _ := channelOf(w.Thread)
@@ -720,9 +720,9 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 		return
 	}
 	if sp.larkBotDMWorkerLocked(w) {
-		if sp.s.ext != nil && w.ConvTrigger != "" {
+		if sp.extHost() != nil && w.ConvTrigger != "" {
 			go func(thread, trigger string) {
-				if err := sp.s.ext.queueLarkDecision(thread, trigger, decision); err != nil {
+				if err := sp.extHost().queueLarkDecision(thread, trigger, decision); err != nil {
 					log.Printf("lark-bot: queue decision %s: %v", decision, err)
 				}
 			}(w.Thread, w.ConvTrigger)

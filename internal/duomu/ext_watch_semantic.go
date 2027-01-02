@@ -26,9 +26,9 @@ const (
 	// emoji instead of replying.
 	watchExecModeReaction = "reaction"
 
-	watchVerdictSkip    = "skip"
-	watchVerdictHit     = "hit"
-	watchVerdictError   = "error"
+	watchVerdictSkip  = "skip"
+	watchVerdictHit   = "hit"
+	watchVerdictError = "error"
 
 	watchReplyKindAuto     = "auto"
 	watchReplyKindApproved = "approved"
@@ -46,23 +46,23 @@ var errFixedReplyNeedsApproval = errors.New("扩展允许写入已关闭")
 
 // WatchSemanticConfig is the rule semantic payload stored inside ExtWatchRule.Semantic.
 type WatchSemanticConfig struct {
-	ProviderID      string `json:"provider_id"`
-	Model           string `json:"model"`
-	FilterPrompt    string `json:"filter_prompt"`
-	FilterMode         string   `json:"filter_mode,omitempty"`          // "llm" (default) | "exact" | "regex" | "reaction_count": deterministic modes skip the model
-	FilterExact        string   `json:"filter_exact,omitempty"`         // newline-delimited literal messages for exact matching
-	FilterPattern      string   `json:"filter_pattern,omitempty"`       // RE2 pattern for regex
-	ReactionTriggerKey      string   `json:"reaction_trigger_key,omitempty"`      // emoji key to watch when filter_mode == "reaction_count"
-	ReactionMinCount        int      `json:"reaction_min_count,omitempty"`        // minimum total distinct reactors (>= 1)
+	ProviderID              string   `json:"provider_id"`
+	Model                   string   `json:"model"`
+	FilterPrompt            string   `json:"filter_prompt"`
+	FilterMode              string   `json:"filter_mode,omitempty"`                // "llm" (default) | "exact" | "regex" | "reaction_count": deterministic modes skip the model
+	FilterExact             string   `json:"filter_exact,omitempty"`               // newline-delimited literal messages for exact matching
+	FilterPattern           string   `json:"filter_pattern,omitempty"`             // RE2 pattern for regex
+	ReactionTriggerKey      string   `json:"reaction_trigger_key,omitempty"`       // emoji key to watch when filter_mode == "reaction_count"
+	ReactionMinCount        int      `json:"reaction_min_count,omitempty"`         // minimum total distinct reactors (>= 1)
 	ReactionReactorMinCount int      `json:"reaction_reactor_min_count,omitempty"` // optional minimum distinct reactors from ReactionReactors (1..ReactionMinCount; 0 defaults to ReactionMinCount when list is non-empty)
-	ReactionReactors        []string `json:"reaction_reactors,omitempty"`         // optional reactor whitelist (user IDs or display names)
-	ExecMode           string   `json:"exec_mode,omitempty"`            // "llm" (default) | "fixed" | "reaction"
-	LLMPrompt       string `json:"llm_prompt"`
-	FixedReply      string `json:"fixed_reply,omitempty"`
-	ReactionKey     string `json:"reaction_key,omitempty"`      // empty follows the working reaction setting
-	ReplyMode         string `json:"reply_mode"`                  // "approval" | "auto"
-	IncludeAIFooter   *bool  `json:"include_ai_footer,omitempty"` // default true
-	ClassifierContext bool   `json:"classifier_context,omitempty"` // default false: opt-in short context (<=2 msgs, <=15min, <=400 runes) for small-model classifier
+	ReactionReactors        []string `json:"reaction_reactors,omitempty"`          // optional reactor whitelist (user IDs or display names)
+	ExecMode                string   `json:"exec_mode,omitempty"`                  // "llm" (default) | "fixed" | "reaction"
+	LLMPrompt               string   `json:"llm_prompt"`
+	FixedReply              string   `json:"fixed_reply,omitempty"`
+	ReactionKey             string   `json:"reaction_key,omitempty"`       // empty follows the working reaction setting
+	ReplyMode               string   `json:"reply_mode"`                   // "approval" | "auto"
+	IncludeAIFooter         *bool    `json:"include_ai_footer,omitempty"`  // default true
+	ClassifierContext       bool     `json:"classifier_context,omitempty"` // default false: opt-in short context (<=2 msgs, <=15min, <=400 runes) for small-model classifier
 }
 
 func (c WatchSemanticConfig) filterMode() string {
@@ -432,23 +432,23 @@ func (sp *Super) resolveSemanticHookLocked(r *ExtWatchRule) IngressSemanticHook 
 	if sp.semanticHook != nil {
 		return sp.semanticHook
 	}
-	if sp.s == nil || sp.s.ext == nil || sp.s.ext.smallModel == nil {
+	if sp.s == nil || sp.extHost() == nil || sp.extHost().smallModel == nil {
 		return nil
 	}
-	if !sp.s.ext.setting(featureSmallModel).Enabled {
+	if !sp.extHost().setting(featureSmallModel).Enabled {
 		return nil
 	}
 	if r == nil {
-		if len(sp.s.ext.smallModel.listProviders()) == 0 {
+		if len(sp.extHost().smallModel.listProviders()) == 0 {
 			return nil
 		}
-		return sp.s.ext.smallModel.classify
+		return sp.extHost().smallModel.classify
 	}
 	cfg := parseWatchSemanticConfig(r.Semantic)
-	if cfg.ProviderID == "" || !sp.s.ext.smallModel.hasProvider(cfg.ProviderID) {
+	if cfg.ProviderID == "" || !sp.extHost().smallModel.hasProvider(cfg.ProviderID) {
 		return nil
 	}
-	return sp.s.ext.smallModel.classify
+	return sp.extHost().smallModel.classify
 }
 
 func (sp *Super) canRunSemanticRuleLocked(r *ExtWatchRule) bool {
@@ -497,13 +497,13 @@ func (sp *Super) semanticUnavailableReasonLocked(r *ExtWatchRule) string {
 	if strings.TrimSpace(cfg.FilterPrompt) == "" {
 		return watchSemanticReasonNoFilter
 	}
-	if sp.s == nil || sp.s.ext == nil || sp.s.ext.smallModel == nil {
+	if sp.s == nil || sp.extHost() == nil || sp.extHost().smallModel == nil {
 		return watchSemanticReasonNoModel
 	}
-	if !sp.s.ext.setting(featureSmallModel).Enabled {
+	if !sp.extHost().setting(featureSmallModel).Enabled {
 		return watchSemanticReasonDisabled
 	}
-	if cfg.ProviderID == "" || !sp.s.ext.smallModel.hasProvider(cfg.ProviderID) {
+	if cfg.ProviderID == "" || !sp.extHost().smallModel.hasProvider(cfg.ProviderID) {
 		return watchSemanticReasonNoModel
 	}
 	if sp.resolveSemanticHookLocked(r) == nil {

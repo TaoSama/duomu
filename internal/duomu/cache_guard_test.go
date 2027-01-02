@@ -400,7 +400,7 @@ func TestCacheGuardSingleAlertSummaryAppearsOnce(t *testing.T) {
 func TestCacheGuardRouterEndForgetsAlert(t *testing.T) {
 	now := time.Date(2026, 12, 12, 12, 0, 0, 0, time.Local)
 	sp := newActivityTestSuper(t, now)
-	sp.s = &Server{sup: sp}
+	sp.s = withTestSuper(&Server{}, sp)
 	sp.cacheGuard.owner = func(_ context.Context, _, _ string) (cacheOwner, bool) {
 		return cacheOwner{Role: cacheRoleRouter, Name: routerName}, true
 	}

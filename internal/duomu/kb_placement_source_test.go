@@ -268,7 +268,7 @@ func TestKBPlacementIngressRetriesPersistedCursorWithoutDuplicates(t *testing.T)
 
 func stageKBSourceTestEvents(t *testing.T, p *kbPlacement, events ...kbEvent) {
 	t.Helper()
-	tx, err := p.host.sup.db.Begin()
+	tx, err := p.host.currentSuper().db.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}

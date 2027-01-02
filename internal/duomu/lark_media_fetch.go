@@ -545,7 +545,7 @@ func (sp *Super) startTriggerMediaFetchOpts(trigID string, checkBackoff bool, no
 		fetchCtx, cancel := context.WithTimeout(context.Background(), larkMediaFetchTimeout)
 		var ext *extHost
 		if sp.s != nil {
-			ext = sp.s.ext
+			ext = sp.extHost()
 		}
 		fetched, permFailed, _, retryRefs := ext.fetchLarkMediaRefsWithOrigin(fetchCtx, refs)
 		cancel()
@@ -701,7 +701,7 @@ func (sp *Super) resolveIngressEventMediaForSemantic(ctx context.Context, ev *In
 	}
 	var ext *extHost
 	if sp.s != nil {
-		ext = sp.s.ext
+		ext = sp.extHost()
 	}
 	if ext == nil || ext.smallModel == nil || sp.s == nil || sp.s.herdr == nil {
 		sp.resolveIngressEventMedia(ctx, ev)
@@ -869,7 +869,7 @@ func (sp *Super) resolveIngressEventMedia(ctx context.Context, ev *IngressEvent)
 	}
 	var ext *extHost
 	if sp.s != nil {
-		ext = sp.s.ext
+		ext = sp.extHost()
 	}
 	var imgs, fls []string
 	var failed larkMediaFailures

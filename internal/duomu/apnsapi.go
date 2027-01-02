@@ -145,7 +145,7 @@ func applyAPNSActivityUpdateLocked(ap *apnsPush, id string, reg *apnsReg, update
 }
 
 func (s *Server) apnsStatus(w http.ResponseWriter, r *http.Request) {
-	ap := s.sup.apns
+	ap := s.currentSuper().apns
 	if ap == nil {
 		writeJSON(w, 200, map[string]any{"configured": false, "mode": apnsModeDisabled, "registered": false})
 		return
@@ -203,7 +203,7 @@ type apnsRegisterBody struct {
 }
 
 func (s *Server) apnsRegister(w http.ResponseWriter, r *http.Request) {
-	ap := s.sup.apns
+	ap := s.currentSuper().apns
 	if !ap.enabled() {
 		writeJSON(w, http.StatusNotImplemented, map[string]any{"error": "APNs 未启用。请在 Hub 配置直连凭证或中继地址。"})
 		return
@@ -362,7 +362,7 @@ func (s *Server) apnsRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apnsHeartbeat(w http.ResponseWriter, r *http.Request) {
-	ap := s.sup.apns
+	ap := s.currentSuper().apns
 	if ap == nil {
 		writeJSON(w, 503, map[string]any{"error": "apns unavailable"})
 		return
@@ -472,7 +472,7 @@ func (s *Server) apnsHeartbeat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apnsUnregister(w http.ResponseWriter, r *http.Request) {
-	ap := s.sup.apns
+	ap := s.currentSuper().apns
 	if ap == nil {
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
@@ -502,7 +502,7 @@ func (s *Server) apnsUnregister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) apnsTest(w http.ResponseWriter, r *http.Request) {
-	ap := s.sup.apns
+	ap := s.currentSuper().apns
 	if ap == nil || !ap.enabled() {
 		writeJSON(w, 503, map[string]any{"error": "APNs 未启用。请在 Hub 配置直连凭证或中继地址。"})
 		return

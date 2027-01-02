@@ -91,7 +91,7 @@ type kbGroupSettingsView struct {
 }
 
 func (s *Server) kbGroupSettingsView() (v kbGroupSettingsView, err error) {
-	v.kbGroupSettings, err = s.sup.kbGroupSettings()
+	v.kbGroupSettings, err = s.currentSuper().kbGroupSettings()
 	takeover := s.ha.lastSwitch()
 	switch {
 	case errors.Is(err, errKBGroupList):
@@ -228,7 +228,7 @@ func (s *Server) inspectKBGroup(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "请在 Duomu 页面操作"})
 		return
 	}
-	cfg, err := s.sup.kbGroupSettings()
+	cfg, err := s.currentSuper().kbGroupSettings()
 	if err != nil {
 		if errors.Is(err, errKBGroupList) {
 			writeJSON(w, http.StatusOK, kbGroupInspectReply{Items: []kbGroupInspectItem{}})
@@ -243,7 +243,7 @@ func (s *Server) inspectKBGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	query := strings.TrimSpace(r.URL.Query().Get("q"))
 	reply, err := kbForGroup(r.Context(), s, "group-inspect", kbGroupQuery{
-		Query: query, Block: cfg.Block, Groups: s.ext.kbGroupNames(),
+		Query: query, Block: cfg.Block, Groups: s.currentExt().kbGroupNames(),
 	}, (*kbEngine).kbGroupInspect)
 	if err != nil {
 		fail(w, err)
@@ -289,7 +289,7 @@ func (sp *Super) kbGroupGrantLocked(bc boundCaller, takeover uint64) (g kbGroupG
 			g.asker = &copied
 		}
 	}
-	g.takeover, g.groups = takeover, sp.s.ext.kbGroupNames()
+	g.takeover, g.groups = takeover, sp.extHost().kbGroupNames()
 	if g.settings, err = kbKVString(sp.db, kbGroupSettingsKey); err == nil {
 		g.departments, err = kbKVString(sp.db, askerDepartmentsKey)
 	}
@@ -354,7 +354,7 @@ func (s *Server) kbGroupAnswer(w http.ResponseWriter, r *http.Request, ask kbGro
 	var reply kbGroupReply
 	if refused == "" {
 		answer := make(chan bool, 1)
-		go func() { answer <- s.ext.askerInDepartment(grant.asker, grant.departments, grant.takeover) }()
+		go func() { answer <- s.currentExt().askerInDepartment(grant.asker, grant.departments, grant.takeover) }()
 		allowed := sync.OnceValue(func() bool { return <-answer })
 		reply, err = find(grant, cfg, allowed)
 		switch {
@@ -436,6 +436,7 @@ func (h *extHost) kbGroupNames() map[string]string {
 // kbGroupCounts returns how many entries are allowed, blocked and pending a mark
 // for the given settings revision.
 func (s *Server) kbGroupCounts(revision string) (allowed, blocked, pending *int64) {
+	curSup := s.currentSuper()
 	if revision == "" {
 		return nil, nil, nil
 	}
@@ -446,10 +447,10 @@ func (s *Server) kbGroupCounts(revision string) (allowed, blocked, pending *int6
 		}
 		return view.Owner.GroupAllowed, view.Owner.GroupBlocked, view.Owner.GroupPending
 	}
-	if s.sup.kb == nil {
+	if curSup.kb == nil {
 		return nil, nil, nil
 	}
-	list := s.sup.kb.group.block.Load()
+	list := curSup.kb.group.block.Load()
 	if list.revision != revision {
 		return nil, nil, nil
 	}
@@ -471,10 +472,10 @@ func (s *Server) kbGroupLookup(ctx context.Context, in kbGroupQuery) (kbGroupRep
 func kbForGroup[Q, R any](ctx context.Context, s *Server, action string, in Q, run func(*kbEngine, context.Context, Q) (R, error)) (out R, err error) {
 	p := s.kbPlacement
 	if p == nil {
-		if !s.sup.kbOn() {
+		if !s.currentSuper().kbOn() {
 			return out, errors.New(kbOffText)
 		}
-		return run(s.sup.kb, ctx, in)
+		return run(s.currentSuper().kb, ctx, in)
 	}
 	view, err := p.groupView()
 	switch {
@@ -491,7 +492,7 @@ func kbForGroup[Q, R any](ctx context.Context, s *Server, action string, in Q, r
 func (p *kbPlacement) groupView() (*kbPlacementView, error) {
 	view := p.view.Load()
 	switch {
-	case !p.host.sup.kb.currentSettings().Enabled:
+	case !p.host.currentSuper().kb.currentSettings().Enabled:
 		return nil, errors.New(kbOffText)
 	case view.HAUnverified:
 		return nil, errKBHAUnverified

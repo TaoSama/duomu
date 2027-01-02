@@ -21,7 +21,7 @@ type daySummaryChoice struct {
 }
 
 func (sp *Super) daySummaryChoice() (c daySummaryChoice) {
-	raw := sp.s.ext.store.kv(daySummaryModelKV)
+	raw := sp.extHost().store.kv(daySummaryModelKV)
 	if raw == "" {
 		return c
 	}
@@ -42,10 +42,11 @@ type daySummaryModel struct {
 // daySummaryModel never falls back to another provider or model: without a
 // valid choice the human is asked to make one.
 func (s *Server) daySummaryModel() daySummaryModel {
-	if !s.ext.featureOn(featureSmallModel) {
+	extHost := s.currentExt()
+	if !extHost.featureOn(featureSmallModel) {
 		return daySummaryModel{missing: "off", configuration: "off"}
 	}
-	providers, choice := s.ext.smallModel.listProviders(), s.sup.daySummaryChoice()
+	providers, choice := extHost.smallModel.listProviders(), s.currentSuper().daySummaryChoice()
 	raw, err := json.Marshal([]any{providers, choice})
 	if err != nil {
 		log.Printf("day summary: read small-model settings: %v", err)
@@ -53,7 +54,7 @@ func (s *Server) daySummaryModel() daySummaryModel {
 	sum := sha256.Sum256(raw)
 	m := daySummaryModel{model: choice.Model, configuration: hex.EncodeToString(sum[:8])}
 	var found bool
-	m.provider, m.key, found = s.ext.smallModel.providerWithSecret(choice.ProviderID)
+	m.provider, m.key, found = extHost.smallModel.providerWithSecret(choice.ProviderID)
 	switch {
 	case len(providers) == 0:
 		m.missing = "no_provider"
@@ -66,7 +67,7 @@ func (s *Server) daySummaryModel() daySummaryModel {
 }
 
 func (sp *Super) daySummaryLang() string {
-	if sp.s.ext.store.kv(daySummaryLangKV) == "en" {
+	if sp.extHost().store.kv(daySummaryLangKV) == "en" {
 		return "en"
 	}
 	return "zh"
@@ -82,7 +83,7 @@ type daySummaryNotice struct {
 }
 
 func (sp *Super) loadDaySummaryNotice() (n daySummaryNotice) {
-	raw := sp.s.ext.store.kv(daySummaryNoticeKV)
+	raw := sp.extHost().store.kv(daySummaryNoticeKV)
 	if raw == "" {
 		return n
 	}
@@ -97,7 +98,7 @@ func (sp *Super) saveDaySummaryNotice(n daySummaryNotice) error {
 	if err != nil {
 		return err
 	}
-	return sp.s.ext.store.writeKV(daySummaryNoticeKV, string(raw))
+	return sp.extHost().store.writeKV(daySummaryNoticeKV, string(raw))
 }
 
 func (n daySummaryNotice) hides(state, code, config string, now time.Time) bool {

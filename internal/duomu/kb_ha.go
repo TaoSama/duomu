@@ -118,7 +118,7 @@ func (p *kbPlacement) prepareHASnapshot(ctx context.Context, path string) error 
 	if err != nil {
 		return err
 	}
-	stored, err := readKBPlacement(p.host.sup.db)
+	stored, err := readKBPlacement(p.host.currentSuper().db)
 	if err != nil {
 		return err
 	}
@@ -231,7 +231,7 @@ func (m *haManager) checkKBSnapshotOwner(path, previous string) (*kbHAOwner, err
 		return nil, err
 	}
 	local := m.srv.kbPlacement.view.Load().kbPlacementRecord
-	stored, err := readKBPlacement(m.srv.sup.db)
+	stored, err := readKBPlacement(m.srv.currentSuper().db)
 	if err != nil {
 		return nil, err
 	}

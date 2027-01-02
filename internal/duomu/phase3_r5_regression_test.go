@@ -110,7 +110,7 @@ func TestR5RouterCallerWithoutUI(t *testing.T) {
 			restarted := &Super{s: s, db: db, dir: sp.dir, st: sp.st}
 			restarted.rsync.machine, restarted.rsync.dir = sp.rsync.machine, sp.rsync.dir
 			restarted.loadRouterCallerTokensLocked()
-			s.sup = restarted
+			s.setSuper(restarted)
 			before = f.count("agent.list")
 			var requests sync.WaitGroup
 			for range 12 {

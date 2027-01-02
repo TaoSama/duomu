@@ -225,6 +225,7 @@ func kbSearchDocsHasProjectColumn(db *sql.DB) (bool, error) {
 }
 
 func (s *Server) reingestKBFailed(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	w.Header().Set("Cache-Control", "no-store")
 	if master, _ := s.identity(r); !master {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "仅主管理令牌可重新入库失败记录"})
@@ -239,8 +240,8 @@ func (s *Server) reingestKBFailed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	if s.sup != nil && s.sup.kb != nil && s.sup.kb.clock != nil {
-		now = s.sup.kb.clock()
+	if curSup != nil && curSup.kb != nil && curSup.kb.clock != nil {
+		now = curSup.kb.clock()
 	}
 	if err := validateKBReingestFailedRequest(&in, now); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -254,13 +255,13 @@ func (s *Server) reingestKBFailed(w http.ResponseWriter, r *http.Request) {
 	if s.kbPlacement != nil {
 		resp, err = s.kbPlacement.reingestFailed(ctx, in)
 	} else {
-		if s.sup == nil || s.sup.kb == nil || !s.sup.kb.isOn() {
+		if curSup == nil || curSup.kb == nil || !curSup.kb.isOn() {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
 			return
 		}
 		workCtx, workCancel := context.WithTimeout(ctx, kbReingestWorkTimeout)
 		defer workCancel()
-		resp, err = s.sup.kb.reingestFailed(workCtx, in)
+		resp, err = curSup.kb.reingestFailed(workCtx, in)
 	}
 	if err != nil {
 		switch {
@@ -285,13 +286,17 @@ func (s *Server) reingestKBFailed(w http.ResponseWriter, r *http.Request) {
 
 func (p *kbPlacement) reingestFailed(ctx context.Context, in kbReingestFailedRequest) (*kbReingestFailedResponse, error) {
 	now := time.Now()
-	if p.host != nil && p.host.sup != nil && p.host.sup.kb != nil && p.host.sup.kb.clock != nil {
-		now = p.host.sup.kb.clock()
+	var hostSup *Super
+	if p.host != nil {
+		hostSup = p.host.currentSuper()
+	}
+	if hostSup != nil && hostSup.kb != nil && hostSup.kb.clock != nil {
+		now = hostSup.kb.clock()
 	}
 	if err := validateKBReingestFailedRequest(&in, now); err != nil {
 		return nil, err
 	}
-	if !p.host.sup.kb.currentSettings().Enabled {
+	if hostSup == nil || !hostSup.kb.currentSettings().Enabled {
 		return nil, errKBOff
 	}
 	view := p.view.Load()

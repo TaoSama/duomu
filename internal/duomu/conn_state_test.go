@@ -84,7 +84,7 @@ func newConnStateTestServer(t *testing.T) (*Server, *fixedConnClock, *fakeExpiry
 		nowFn: clock.Now,
 		st:    &State{},
 	}
-	srv.sup = sp
+	srv.setSuper(sp)
 	t.Cleanup(func() { srv.connExpiry.stopAll() })
 
 	// Attach node-a as online on epoch 1.
@@ -175,21 +175,21 @@ func TestConnState_PlannedRestartReconnectAndTimeout(t *testing.T) {
 	srv.herdr.mu.RLock()
 	mA := srv.herdr.remote["node-a"]
 	srv.herdr.mu.RUnlock()
-	srv.sup.st.Workers = map[string]*Worker{"w1": {Name: "w1", PaneID: "node-a/p1", Machine: "node-a"}}
+	srv.currentSuper().st.Workers = map[string]*Worker{"w1": {Name: "w1", PaneID: "node-a/p1", Machine: "node-a"}}
 	srv.nodeTunnelClosed(mA, clock.Now())
 
 	clock.Advance(89 * time.Second)
 	if got := srv.machineConnStatus("node-a", false, clock.Now()).State; got != connStateRestarting {
 		t.Fatalf("at +89s conn_state = %q, want restarting", got)
 	}
-	if alerts := srv.sup.nodeAlertViews(clock.Now()); len(alerts) != 0 {
+	if alerts := srv.currentSuper().nodeAlertViews(clock.Now()); len(alerts) != 0 {
 		t.Fatalf("top-bar nodeAlertViews during planned restart grace = %+v, want empty", alerts)
 	}
 
 	// Reconnect within grace (at +89s) -> immediately online!
 	mA2 := &Machine{ID: "node-a", Name: "node-a", Version: "v0.2.42", Online: true, snap: &listSnap{}}
 	srv.herdr.attach(mA2)
-	srv.sup.nodeConnected(mA2.ID, mA2.Name, mA2.epoch, clock.Now())
+	srv.currentSuper().nodeConnected(mA2.ID, mA2.Name, mA2.epoch, clock.Now())
 	if got := srv.machineConnStatus("node-a", true, clock.Now()).State; got != connStateOnline {
 		t.Fatalf("after reconnect within grace conn_state = %q, want online", got)
 	}

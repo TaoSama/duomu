@@ -48,7 +48,7 @@ func newLarkxProgressFixtureWithHerdr(t *testing.T) (*Super, *extHost, *extproto
 	fh := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, fh)
 	h := newExtHost(sp.s, sp, sp.dir)
-	sp.s.ext = h
+	sp.s.setExt(h)
 	mock := &larkxProgressMock{}
 
 	a, b := net.Pipe()
@@ -1268,7 +1268,7 @@ func openLarkxProgressFixtureOnDir(t *testing.T, dir string, mock *larkxProgress
 		unanswered: map[string]time.Time{},
 	}
 	h := newExtHost(srv, sp, dir)
-	srv.ext = h
+	srv.setExt(h)
 
 	a, b := net.Pipe()
 	m := fakeManifest(larkxID, "receive")

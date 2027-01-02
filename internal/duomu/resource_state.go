@@ -227,8 +227,9 @@ func (rg *resourceGuardState) getenv(k string) string {
 }
 
 func (s *Server) resGuardPtr() *resourceGuardState {
-	if s != nil && s.sup != nil {
-		return &s.sup.resGuard
+	curSup := s.currentSuper()
+	if s != nil && curSup != nil {
+		return &curSup.resGuard
 	}
 	return nil
 }

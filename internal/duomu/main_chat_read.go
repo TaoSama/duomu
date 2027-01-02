@@ -113,7 +113,7 @@ func (s *Server) superRead(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost && !decode(w, r, &body) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	var err error
 	if r.Method == http.MethodPost {

@@ -30,7 +30,7 @@ func TestWorkerLostAcrossRestartLeavesRecord(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := lifecycleFixture(t)
 			resetGlobalHistory(t)
-			sp := s.sup
+			sp := s.currentSuper()
 			w := &Worker{Name: "task", Kind: "antigravity", Machine: tc.machine, Thread: mainThread, Cwd: "/w", PaneID: "w1:p1", Session: "sess-lost",
 				Status: "working", CompletionSeq: 1, CreatedAt: time.Now().Add(-time.Hour)}
 			sp.mu.Lock()
@@ -87,7 +87,7 @@ func TestDeadWorkerKeepsRecordOnFile(t *testing.T) {
 	s := lifecycleFixture(t)
 	resetGlobalHistory(t)
 	w := &Worker{Name: "task", Kind: "agy", Cwd: "/w", Session: "sess-kept", Ended: true, DiedMidTurn: true, CreatedAt: time.Now().Add(-time.Hour), EndedAt: time.Now()}
-	s.sup.st = &State{Workers: map[string]*Worker{w.Name: w}}
+	s.currentSuper().st = &State{Workers: map[string]*Worker{w.Name: w}}
 	s.remember(&Ended{Kind: "agy", Cwd: w.Cwd, Name: w.Name, Title: "its own title", Session: w.Session, Ended: w.EndedAt})
 	before := *endedRecords(w.Session)[0]
 	s.processEndingsTick(newEndingsWatch(), endingPaneState(""), time.Now()) // the hub has restarted since
@@ -98,7 +98,7 @@ func TestDeadWorkerKeepsRecordOnFile(t *testing.T) {
 
 func TestRecordReadBeforeExitIsConfirmed(t *testing.T) {
 	sp, _, srv := newConvRetryTestEnv(t)
-	srv.sup = sp
+	srv.setSuper(sp)
 	w := &Worker{Name: "task", Kind: "agy", Thread: mainThread, PaneID: "w1:p1", Status: "working", CompletionSeq: 1, CreatedAt: time.Now().Add(-time.Hour)}
 	tick := func(n int, live map[string]liveAgent) {
 		for range n {

@@ -20,7 +20,7 @@ type snoozeHub struct {
 func newSnoozeHub(t *testing.T) *snoozeHub {
 	t.Helper()
 	sp, _, _ := newExtTestHub(t)
-	sp.s.ext = &extHost{sets: map[string]ExtSetting{featureWorkbench: {ID: featureWorkbench, Enabled: true}}}
+	sp.s.setExt(&extHost{sets: map[string]ExtSetting{featureWorkbench: {ID: featureWorkbench, Enabled: true}}})
 	d := &snoozeHub{Super: sp, t: t, at: time.Now().Truncate(time.Millisecond), mux: http.NewServeMux()}
 	sp.nowFn = func() time.Time { return d.at }
 	if err := sp.loadWbSnoozes(); err != nil {
@@ -186,10 +186,10 @@ func TestWbSnoozeEndsWithItsDecision(t *testing.T) {
 	d.st.Dismissed = map[string]bool{id: true, idle: true}
 	d.mu.Unlock()
 	d.unanswered = map[string]time.Time{}
-	ext := d.s.ext
-	d.s.ext = nil // no extension takes part in this tick
+	ext := d.s.currentExt()
+	d.s.setExt(nil) // no extension takes part in this tick
 	d.tick(t.Context())
-	d.s.ext = ext
+	d.s.setExt(ext)
 	if _, ok := d.seen(id); ok || d.stored() != 0 {
 		t.Fatalf("a settled decision kept its record (%d stored)", d.stored())
 	}
@@ -285,7 +285,7 @@ func TestWbSnoozeReachesTheStandby(t *testing.T) {
 	if err := h.srv.reloadFromHASnapshotWithSHA(path, sha); err != nil {
 		t.Fatal(err)
 	}
-	next := h.srv.sup
+	next := h.srv.currentSuper()
 	defer next.releaseHubLiveLock()
 	next.stopSearchBackfill()
 	<-next.searchBackfillDone

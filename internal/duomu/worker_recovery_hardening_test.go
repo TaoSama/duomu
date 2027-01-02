@@ -127,7 +127,7 @@ func TestRecoverStartingDefersOnRemotePartialListFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sup = sp
+	s.setSuper(sp)
 
 	w := &Worker{
 		Name:        "rem-partial",
@@ -402,7 +402,7 @@ func TestPendingRemoteRecoveryNotBypassedByRegularTick(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sup = sp
+	s.setSuper(sp)
 	local.ws["r"] = routerName
 	local.panes["r:p1"] = &fakePane{ws: "r", name: routerName, kind: "claude", status: "working", cwd: sp.routerDir(), sim: true}
 

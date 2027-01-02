@@ -116,7 +116,7 @@ func TestWorkbenchWorkerProgress(t *testing.T) {
 }
 
 func TestWorkbenchWorkerProgressEmptyState(t *testing.T) {
-	srv := &Server{sup: &Super{}}
+	srv := withTestSuper(&Server{}, &Super{})
 	w := httptest.NewRecorder()
 	srv.wbWorkerProgress(w, httptest.NewRequest(http.MethodGet, "/api/wb/worker-progress", nil))
 	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"workers":{}}` {

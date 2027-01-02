@@ -51,7 +51,7 @@ func topicsPromptOutputs(t *testing.T, sp *Super) map[string]string {
 		return string(b)
 	}
 	for _, wb := range []bool{false, true} {
-		sp.s.ext = &extHost{sets: map[string]ExtSetting{featureWorkbench: {Enabled: wb}}}
+		sp.s.setExt(&extHost{sets: map[string]ExtSetting{featureWorkbench: {Enabled: wb}}})
 		if err := sp.writeRouterFiles(); err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +60,7 @@ func topicsPromptOutputs(t *testing.T, sp *Super) map[string]string {
 		out["messages"+suffix+".md"] = read(filepath.Join("memory", "messages.md"))
 		out["dream"+suffix+".txt"] = sp.renderDreamPrompt(time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC), "/opt/bin/collie")
 	}
-	sp.s.ext = nil
+	sp.s.setExt(nil)
 	legacy := filepath.Join(sp.routerDir(), "memory.md")
 	if err := os.WriteFile(legacy, []byte("old memory\n"), 0o600); err != nil {
 		t.Fatal(err)

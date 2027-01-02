@@ -212,6 +212,7 @@ type versionMachine struct {
 // getVersion: the latest release and which computers run an older one.
 // ?refresh=1 asks GitHub first, so a release out minutes ago counts.
 func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	// Not through refreshLatest: it skips a check while one is under way, and
 	// this answer must have the newest tag. A check moments ago will do.
 	latestRel.Lock()
@@ -232,8 +233,8 @@ func (s *Server) getVersion(w http.ResponseWriter, r *http.Request) {
 	now := s.restartNow()
 	upgradeSnap := s.upgradeSnapshot()
 	routerMachine := ""
-	if s.sup != nil {
-		routerMachine = s.sup.routerOn()
+	if curSup != nil {
+		routerMachine = curSup.routerOn()
 	}
 	old := []string{}
 	machines := []versionMachine{}

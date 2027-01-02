@@ -117,7 +117,7 @@ func TestExtDefaultMarketAPI(t *testing.T) {
 	call("GET", "", "", 200)
 	call("POST", "/state", reqBody(""), 400)
 	call("POST", "/state", reqBody(`,"disabled":true`), 200)
-	h.s.ext = newExtHost(h.s, sp, dir)
+	h.s.setExt(newExtHost(h.s, sp, dir))
 	list = call("GET", "?fresh", "", 200)
 	if len(list) != 1 || !list[0].Disabled || len(list[0].Index) != 1 {
 		t.Fatalf("disabled after restart: %+v", list)
@@ -135,7 +135,7 @@ func TestExtDefaultMarketAPI(t *testing.T) {
 		t.Fatalf("adding .git alias created another source: %+v", list)
 	}
 	call("POST", "/remove", reqBody(""), 200)
-	h.s.ext = newExtHost(h.s, sp, dir)
+	h.s.setExt(newExtHost(h.s, sp, dir))
 	if list := call("GET", "?fresh", "", 200); len(list) != 0 {
 		t.Fatalf("removed market was restored: %+v", list)
 	}
@@ -274,7 +274,7 @@ func TestExtDefaultMarketSeededMigration(t *testing.T) {
 		}
 
 		h := newExtHost(srv, sp, dir)
-		srv.ext = h
+		srv.setExt(h)
 		got := h.markets()
 		if len(got) != 2 {
 			t.Fatalf("markets after migration: %+v", got)

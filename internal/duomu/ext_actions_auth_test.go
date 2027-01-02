@@ -58,10 +58,10 @@ func TestMachineTokenFetchesMarketplacePackageFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.ext.mu.Lock()
-	s.ext.cat["tool"] = &ExtManifest{ID: "tool", Version: "1.0.0", Market: &ExtMarketRef{Files: map[string]string{"bin/run": "sum"}}}
-	s.ext.mu.Unlock()
-	dir := filepath.Join(marketPackagesDir(s.ext.home), "tool", "1.0.0", "bin")
+	s.currentExt().mu.Lock()
+	s.currentExt().cat["tool"] = &ExtManifest{ID: "tool", Version: "1.0.0", Market: &ExtMarketRef{Files: map[string]string{"bin/run": "sum"}}}
+	s.currentExt().mu.Unlock()
+	dir := filepath.Join(marketPackagesDir(s.currentExt().home), "tool", "1.0.0", "bin")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}

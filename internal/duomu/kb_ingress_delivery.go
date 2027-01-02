@@ -157,13 +157,13 @@ func kbIngressContentDigest(text string, view any) (string, error) {
 
 func (p *kbPlacement) sourcePermitted(source, ref, locator string) (bool, error) {
 	var allowed bool
-	err := p.host.sup.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM kb_source_permit WHERE source=? AND ref=? AND locator=? AND expires_at>?)`,
+	err := p.host.currentSuper().db.QueryRow(`SELECT EXISTS(SELECT 1 FROM kb_source_permit WHERE source=? AND ref=? AND locator=? AND expires_at>?)`,
 		source, ref, locator, time.Now().Unix()).Scan(&allowed)
 	return allowed, err
 }
 
 func (p *kbPlacement) ingressPage(ctx context.Context) ([]kbIngressDelivery, error) {
-	tx, err := p.host.sup.db.BeginTx(ctx, nil)
+	tx, err := p.host.currentSuper().db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -287,7 +287,7 @@ func (p *kbPlacement) deliverIngressBatch(ctx context.Context, batch []kbIngress
 	for i, item := range batch {
 		seqs[i] = item.Seq
 	}
-	_, err = p.host.sup.db.ExecContext(ctx, "DELETE FROM kb_source_delivery WHERE seq IN ("+placeholders(len(seqs))+")", seqs...)
+	_, err = p.host.currentSuper().db.ExecContext(ctx, "DELETE FROM kb_source_delivery WHERE seq IN ("+placeholders(len(seqs))+")", seqs...)
 	return err
 }
 
@@ -339,7 +339,7 @@ func addKBIngressGaps(tx *sql.Tx, count int64) error {
 }
 
 func (p *kbPlacement) pruneIngress(ctx context.Context) error {
-	tx, err := p.host.sup.db.BeginTx(ctx, nil)
+	tx, err := p.host.currentSuper().db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -373,7 +373,7 @@ func (p *kbPlacement) pruneIngress(ctx context.Context) error {
 
 func (p *kbPlacement) sourceGaps() int64 {
 	var count int64
-	err := p.host.sup.db.QueryRow("SELECT CAST(v AS INTEGER) FROM kv WHERE k=?", kbIngressGapKey).Scan(&count)
+	err := p.host.currentSuper().db.QueryRow("SELECT CAST(v AS INTEGER) FROM kv WHERE k=?", kbIngressGapKey).Scan(&count)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		p.log("source gap counter", err)
 	}

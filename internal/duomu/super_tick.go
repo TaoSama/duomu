@@ -123,8 +123,8 @@ func (sp *Super) tick(parent context.Context) {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	sp.tickRouterFallback(parent)
-	if sp.s.ext != nil {
-		sp.s.ext.advanceActionDrafts(sp.now())
+	if sp.extHost() != nil {
+		sp.extHost().advanceActionDrafts(sp.now())
 	}
 	sp.sweepWbSnoozes()
 	if sp.s.workbenchOn() {
@@ -209,8 +209,8 @@ func (sp *Super) tick(parent context.Context) {
 	// Extension settings can take the scheduler lock to resolve their machine.
 	// Read the signed-in account before taking that lock.
 	var docAccount string
-	if sp.s.ext != nil {
-		docAccount = sp.s.ext.docAIAccount()
+	if sp.extHost() != nil {
+		docAccount = sp.extHost().docAIAccount()
 	}
 
 	takeover := sp.s.ha.lastSwitch() // HA must be read outside the scheduler lock.
@@ -309,7 +309,7 @@ func (sp *Super) tick(parent context.Context) {
 			sp.changed()
 			continue
 		}
-		if t.Source == larkBotSource && sp.s.ext != nil && sp.s.ext.larkBindingForThread(t.Thread) != nil {
+		if t.Source == larkBotSource && sp.extHost() != nil && sp.extHost().larkBindingForThread(t.Thread) != nil {
 			sp.syncLarkBotRouteLocked(t)
 		}
 		policy, policyErr := sp.draftPolicyTriggerLocked(t)
@@ -342,9 +342,9 @@ func (sp *Super) tick(parent context.Context) {
 			}
 			continue
 		}
-		if policy.effectiveExtSource() == larkBotSource && sp.s.ext != nil {
+		if policy.effectiveExtSource() == larkBotSource && sp.extHost() != nil {
 			botThread := policy.effectiveExtThread()
-			if sp.s.ext.larkBindingForThread(botThread) == nil {
+			if sp.extHost().larkBindingForThread(botThread) == nil {
 				continue // reconnect first so queued requests can be rechecked against the owner
 			}
 		}
@@ -418,9 +418,9 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	sp.mu.Unlock()
 
-	if sp.s != nil && sp.s.ext != nil {
+	if sp.s != nil && sp.extHost() != nil {
 		for _, draftID := range canceledDraftIDs {
-			sp.s.ext.completeDraft(draftID, "", draftAuthCanceled)
+			sp.extHost().completeDraft(draftID, "", draftAuthCanceled)
 		}
 	}
 	for _, trigID := range expiredMediaIDs {

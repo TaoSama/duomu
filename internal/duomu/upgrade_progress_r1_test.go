@@ -467,7 +467,7 @@ func TestUpgradeProgress_R3_FollowupP2(t *testing.T) {
 	srv2.herdr.mu.Lock()
 	ms2["node-d"].Online = false
 	srv2.herdr.mu.Unlock()
-	srv2.sup.nodeDisconnected("node-d", 1, clock2.Now())
+	srv2.currentSuper().nodeDisconnected("node-d", 1, clock2.Now())
 	if snap := srv2.upgradeSnapshot(); findSnapItem(snap, "node-d").Status != upgradeStatusWaiting {
 		t.Fatalf("node-d during reconnect grace = %+v, want waiting", findSnapItem(snap, "node-d"))
 	}

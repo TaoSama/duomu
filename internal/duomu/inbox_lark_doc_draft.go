@@ -333,7 +333,7 @@ func (s *Server) runDocDraft(ctx context.Context, hint, excerpts string) (draft,
 }
 
 func (s *Server) activeDocDraftFor(key docDraftKey) *activeDocDraft {
-	h := s.ext
+	h := s.currentExt()
 	h.docDraftMu.Lock()
 	active := h.docDraftsByKey[key]
 	h.docDraftMu.Unlock()
@@ -375,7 +375,7 @@ func (h *extHost) isDocClientCanceledLocked(conv, clientRef string) bool {
 }
 
 func (s *Server) releaseDocDraft(id string) {
-	h := s.ext
+	h := s.currentExt()
 	h.docDraftMu.Lock()
 	defer h.docDraftMu.Unlock()
 	if active := h.docDraftsByID[id]; active != nil {
@@ -432,7 +432,7 @@ func (s *Server) inboxLarkDocDraft(w http.ResponseWriter, r *http.Request, c Inb
 		docError(w, http.StatusBadRequest, "请选择一条文档评论", "")
 		return
 	}
-	h := s.ext
+	h := s.currentExt()
 	clientRef := strings.TrimSpace(req.Ref)
 	if clientRef != "" {
 		h.docDraftMu.Lock()
@@ -523,14 +523,15 @@ func (s *Server) inboxLarkDocDraft(w http.ResponseWriter, r *http.Request, c Inb
 }
 
 func (s *Server) executeWebDocDraft(ref string, ctx context.Context, cancel context.CancelFunc, hint, excerpts string) {
+	extHost := s.currentExt()
 	defer cancel()
 	defer s.releaseDocDraft(ref)
 	draft, code, msg := s.runDocDraft(ctx, hint, excerpts)
 	if code != "" {
-		s.ext.completeDraftWithCode(ref, "", msg, code)
+		extHost.completeDraftWithCode(ref, "", msg, code)
 		return
 	}
-	s.ext.completeDraftWithCode(ref, draft, "", "")
+	extHost.completeDraftWithCode(ref, draft, "", "")
 }
 
 func (s *Server) cancelLarkDocDraft(w http.ResponseWriter, c InboxConv, req extproto.LarkDocRequest) {
@@ -539,7 +540,7 @@ func (s *Server) cancelLarkDocDraft(w http.ResponseWriter, c InboxConv, req extp
 		docError(w, http.StatusNotFound, "找不到这个草稿", "")
 		return
 	}
-	h := s.ext
+	h := s.currentExt()
 	d, ok := h.getDraft(ref)
 	if ok && (d.Conv != c.ID || d.Via != docDraftVia) {
 		ok = false

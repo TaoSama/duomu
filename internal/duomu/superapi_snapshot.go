@@ -19,12 +19,12 @@ type routerView struct {
 	PaneID   string              `json:"pane_id,omitempty"`
 	Kind     string              `json:"kind"`
 	// How full its context is (percent), and when it rotates to a fresh session.
-	Context  int    `json:"context,omitempty"`
-	Used     int    `json:"used,omitempty"`   // tokens in its window now
-	Window   int    `json:"window,omitempty"` // of how many
-	RotateAt int    `json:"rotate_at"`
-	Handover bool   `json:"handover,omitempty"`
-	Problem  string `json:"problem,omitempty"`
+	Context          int    `json:"context,omitempty"`
+	Used             int    `json:"used,omitempty"`   // tokens in its window now
+	Window           int    `json:"window,omitempty"` // of how many
+	RotateAt         int    `json:"rotate_at"`
+	Handover         bool   `json:"handover,omitempty"`
+	Problem          string `json:"problem,omitempty"`
 	SwitchTo         string `json:"switch_to,omitempty"`
 	Dreaming         bool   `json:"dreaming,omitempty"`
 	StartupCancelled bool   `json:"startup_cancelled,omitempty"`
@@ -68,10 +68,10 @@ type superView struct {
 	LateSummaries   map[string]*Entry           `json:"late_summaries,omitempty"`
 	Queued          int                         `json:"queued"`
 	// QueuedRouter: those waiting for Duomu itself, not for a worker.
-	QueuedRouter int           `json:"queued_router"`
-	QuietChat    bool          `json:"quiet_chat,omitempty"`
-	Stashed      []StashedItem `json:"stashed"`
-	Paused        bool                                `json:"paused"`
+	QueuedRouter     int                                 `json:"queued_router"`
+	QuietChat        bool                                `json:"quiet_chat,omitempty"`
+	Stashed          []StashedItem                       `json:"stashed"`
+	Paused           bool                                `json:"paused"`
 	WorkerTitle      string                              `json:"worker_title,omitempty"`
 	WorkerDefault    *routerFallbackTargetView           `json:"worker_default,omitempty"`
 	ConvDispatch     map[string]routerFallbackTargetView `json:"conv_dispatch,omitempty"`
@@ -192,11 +192,11 @@ func splitSnapshotWorkers(workers []*Worker, all bool) (kept []*Worker, index []
 // task and history links, and the session's model and alias.
 // Keep these fields in sync with the browser's sup.workers reads.
 type workerSummary struct {
-	Name         string    `json:"name"`
-	Kind         string    `json:"kind"`
-	Status       string    `json:"status"`
-	QuietAsk     bool      `json:"quiet_ask,omitempty"`
-	AskMuted     bool      `json:"ask_muted,omitempty"`
+	Name            string    `json:"name"`
+	Kind            string    `json:"kind"`
+	Status          string    `json:"status"`
+	QuietAsk        bool      `json:"quiet_ask,omitempty"`
+	AskMuted        bool      `json:"ask_muted,omitempty"`
 	Recovery        string    `json:"recovery,omitempty"`
 	LastTurnOutcome string    `json:"last_turn_outcome,omitempty"`
 	ErrorRetries    int       `json:"error_retries,omitempty"`
@@ -204,13 +204,13 @@ type workerSummary struct {
 	FailedTrigger   string    `json:"failed_trigger,omitempty"`
 	DiedMidTurn     bool      `json:"died_mid_turn,omitempty"`
 	Searchable      bool      `json:"searchable,omitempty"`
-	PaneID       string    `json:"pane_id,omitempty"`
-	Machine      string    `json:"machine,omitempty"`
-	CreatedAt    time.Time `json:"created_at"`
-	BusySince    time.Time `json:"busy_since,omitzero"`
-	ReportAt     time.Time `json:"report_at,omitzero"`
-	Ended        bool      `json:"ended,omitempty"`
-	EndedAt      time.Time `json:"ended_at,omitzero"`
+	PaneID          string    `json:"pane_id,omitempty"`
+	Machine         string    `json:"machine,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	BusySince       time.Time `json:"busy_since,omitzero"`
+	ReportAt        time.Time `json:"report_at,omitzero"`
+	Ended           bool      `json:"ended,omitempty"`
+	EndedAt         time.Time `json:"ended_at,omitzero"`
 	// Conv anchors a worker that answers an extension conversation; the
 	// sidebar groups Feishu message tasks by its ext prefix.
 	Conv string `json:"conv,omitempty"`
@@ -288,7 +288,7 @@ func (s *Server) workerSummaries(list []*Worker) []workerSummary {
 		seen[w.Conv] = struct{}{}
 		ids = append(ids, w.Conv)
 	}
-	return summarizeWorkers(list, s.ext.convNames(ids))
+	return summarizeWorkers(list, s.currentExt().convNames(ids))
 }
 
 // enrichEndedWorkerIndex resolves display names outside the super lock, just
@@ -306,7 +306,7 @@ func (s *Server) enrichEndedWorkerIndex(index []endedWorkerIndexEntry) {
 		seen[entry.Conv] = struct{}{}
 		ids = append(ids, entry.Conv)
 	}
-	names := s.ext.convNames(ids)
+	names := s.currentExt().convNames(ids)
 	for i := range index {
 		index[i].ConvName = names[index[i].Conv]
 	}
@@ -372,7 +372,7 @@ type followView struct {
 // superState is for callers that need a fresh Router observation, such as
 // choosing the model for an aside. Only the Router's machine is queried.
 func (s *Server) superState(ctx context.Context) superView {
-	sp := s.sup
+	sp := s.currentSuper()
 	id := sp.routerCacheIdentity()
 	sp.mu.Lock()
 	timeout := sp.routerViewTimeoutLocked()
@@ -385,7 +385,7 @@ func (s *Server) superState(ctx context.Context) superView {
 
 func (s *Server) superStateWindow(ctx context.Context, startup, allWorkers bool) superView {
 	if ctx.Err() == nil {
-		s.sup.refreshRouterView()
+		s.currentSuper().refreshRouterView()
 	}
 	return s.superStateSnapshotCtx(ctx, startup, allWorkers, nil)
 }
@@ -395,12 +395,13 @@ func (s *Server) superStateSnapshot(startup, allWorkers bool, res *routerListRes
 }
 
 func (s *Server) superStateSnapshotCtx(ctx context.Context, startup, allWorkers bool, res *routerListResult) superView {
-	sp := s.sup
+	extHost := s.currentExt()
+	sp := s.currentSuper()
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Duomu runs
-	promptButtons := s.ext.featureOn(featurePromptButtons)
+	promptButtons := extHost.featureOn(featurePromptButtons)
 	promptButtonsRev := s.promptButtonsRevision()
 	inboxPend := s.inboxPending()
-	extLinks := s.ext.larkLinkStates(time.Now())
+	extLinks := extHost.larkLinkStates(time.Now())
 	resourceAlerts := sp.resourceAlertViewsCtx(ctx, time.Now())
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -671,12 +672,13 @@ func (s *Server) superCompactState(allWorkers bool) superCompactView {
 }
 
 func (s *Server) superCompactStateCtx(ctx context.Context, allWorkers bool) superCompactView {
-	sp := s.sup
+	extHost := s.currentExt()
+	sp := s.currentSuper()
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Duomu runs
-	promptButtons := s.ext.featureOn(featurePromptButtons)
+	promptButtons := extHost.featureOn(featurePromptButtons)
 	promptButtonsRev := s.promptButtonsRevision()
 	inboxPend := s.inboxPending()
-	extLinks := s.ext.larkLinkStates(time.Now())
+	extLinks := extHost.larkLinkStates(time.Now())
 	resourceAlerts := sp.resourceAlertViewsCtx(ctx, time.Now())
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

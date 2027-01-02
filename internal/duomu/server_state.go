@@ -23,38 +23,38 @@ const (
 )
 
 type AgentView struct {
-	PaneID          string     `json:"pane_id"`
-	WorkspaceID     string     `json:"workspace_id"`
-	WorkspaceLabel  string     `json:"workspace_label"`
-	WorkspaceNumber *int       `json:"workspace_number,omitempty"`
-	Name            string     `json:"name"`
-	Kind            string     `json:"kind"`
-	Status          string     `json:"status"`
-	QuietAsk        bool       `json:"quiet_ask,omitempty"`
-	AskMuted        bool       `json:"ask_muted,omitempty"`
-	AskSig          string     `json:"ask_sig,omitempty"`
-	Cwd             string     `json:"cwd"`
-	ProjectPath     string     `json:"project_path,omitempty"`
-	WorkDir         string     `json:"work_dir,omitempty"` // the checkout its transcript last worked in
-	Title           string     `json:"title"`
-	Topic           string     `json:"topic,omitempty"`   // the session's own title
-	Session         string     `json:"session,omitempty"` // id to resume it by
-	Gen             string     `json:"gen,omitempty"`     // foreground process group (pane_guard.go)
-	IsAgent         bool       `json:"is_agent"`
-	IsRouter        bool       `json:"is_router"`
-	WorkerShell     bool       `json:"worker_shell,omitempty"` // a running worker's shell pane while its agent starts (ended leftovers stay visible)
+	PaneID          string              `json:"pane_id"`
+	WorkspaceID     string              `json:"workspace_id"`
+	WorkspaceLabel  string              `json:"workspace_label"`
+	WorkspaceNumber *int                `json:"workspace_number,omitempty"`
+	Name            string              `json:"name"`
+	Kind            string              `json:"kind"`
+	Status          string              `json:"status"`
+	QuietAsk        bool                `json:"quiet_ask,omitempty"`
+	AskMuted        bool                `json:"ask_muted,omitempty"`
+	AskSig          string              `json:"ask_sig,omitempty"`
+	Cwd             string              `json:"cwd"`
+	ProjectPath     string              `json:"project_path,omitempty"`
+	WorkDir         string              `json:"work_dir,omitempty"` // the checkout its transcript last worked in
+	Title           string              `json:"title"`
+	Topic           string              `json:"topic,omitempty"`   // the session's own title
+	Session         string              `json:"session,omitempty"` // id to resume it by
+	Gen             string              `json:"gen,omitempty"`     // foreground process group (pane_guard.go)
+	IsAgent         bool                `json:"is_agent"`
+	IsRouter        bool                `json:"is_router"`
+	WorkerShell     bool                `json:"worker_shell,omitempty"` // a running worker's shell pane while its agent starts (ended leftovers stay visible)
 	Machine         string              `json:"machine"`
 	Run             *[2]string          `json:"run,omitempty"` // model, effort: its latest reply's, else what Duomu started it with
 	PendingSwitch   *pendingModelSwitch `json:"pending_switch,omitempty"`
 	SwitchFailure   *modelSwitchFailure `json:"switch_failure,omitempty"`
 	Context         *ctxUsage           `json:"context,omitempty"`
-	DoneSince       time.Time  `json:"done_since,omitzero"` // when the current unread "done" round finished
-	HumanAt         time.Time  `json:"human_at,omitzero"`   // the human's last message in it, else its start
-	StartedAt       time.Time  `json:"started_at,omitzero"` // stable start time (e.g. worker creation)
-	Archived        bool       `json:"archived,omitempty"`  // its agent's own archive has it (archived.go)
-	Scheduled       bool       `json:"scheduled,omitempty"` // has an active scheduled task / automation
-	Pinned          bool       `json:"pinned,omitempty"`    // pinned in its agent's own sidebar
-	Fresh           bool       `json:"fresh,omitempty"`     // user-created new session with nothing sent in it yet (seen.go)
+	DoneSince       time.Time           `json:"done_since,omitzero"` // when the current unread "done" round finished
+	HumanAt         time.Time           `json:"human_at,omitzero"`   // the human's last message in it, else its start
+	StartedAt       time.Time           `json:"started_at,omitzero"` // stable start time (e.g. worker creation)
+	Archived        bool                `json:"archived,omitempty"`  // its agent's own archive has it (archived.go)
+	Scheduled       bool                `json:"scheduled,omitempty"` // has an active scheduled task / automation
+	Pinned          bool                `json:"pinned,omitempty"`    // pinned in its agent's own sidebar
+	Fresh           bool                `json:"fresh,omitempty"`     // user-created new session with nothing sent in it yet (seen.go)
 
 	Git *sessionGit `json:"git,omitempty"`
 }
@@ -73,6 +73,7 @@ type PaneState struct {
 }
 
 func (s *Server) state(ctx context.Context) PaneState {
+	curSup := s.currentSuper()
 	ctx, cancel := context.WithTimeout(withCachedLists(ctx), 5*time.Second)
 	defer cancel()
 	now := s.restartNow()
@@ -98,15 +99,15 @@ func (s *Server) state(ctx context.Context) PaneState {
 	agentsByPane := map[string]Agent{}
 	var routerPane string
 	var router, machine, routerDir string
-	if s.sup != nil {
-		router = s.sup.routerAgent()
-		machine = s.sup.routerOn()
-		routerDir = s.sup.routerCwd(machine)
+	if curSup != nil {
+		router = curSup.routerAgent()
+		machine = curSup.routerOn()
+		routerDir = curSup.routerCwd(machine)
 	}
 	for _, a := range agents {
 		agentsByPane[a.PaneID] = a
 		names[a.PaneID] = deref(a.Name)
-		if s.sup != nil {
+		if curSup != nil {
 			if s.herdr.isRouterAgent(a, router, machine, routerDir) {
 				routerPane = a.PaneID
 			}
@@ -294,7 +295,7 @@ func (s *Server) state(ctx context.Context) PaneState {
 		online[m.ID] = m.Local || m.Online
 	}
 	fresh := s.seen.finishSyncSampled(alive, answered, sampledAt, sampleVer, passEpoch, online)
-	if sp := s.sup; sp != nil {
+	if sp := curSup; sp != nil {
 		// Inspect live terminal approval fingerprints for currently muted
 		// blocked panes outside sp.mu so ordinary external sessions (which have
 		// no Entry.Ask) and workers whose screen changed before workerSettled
@@ -404,6 +405,7 @@ func (s *Server) getState(w http.ResponseWriter, r *http.Request) {
 // SSE connection. Browsers allow ~6 HTTP/1.1 connections per origin, so every
 // stream a tab opens counts.
 func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	setDualHeader(w.Header(), sseHeartbeatHeader, strconv.Itoa(int(sseHeartbeatInterval/time.Second)))
 	sse, ok := newSSE(w)
 	if !ok {
@@ -415,8 +417,8 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var ch chan struct{}
-	if s.sup != nil {
-		c, done := s.sup.subscribe()
+	if curSup != nil {
+		c, done := curSup.subscribe()
 		defer done()
 		ch = c
 	}
@@ -471,7 +473,7 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		allWorkers:  allWorkers,
 	}
 	sendSuper := func() error {
-		if s.sup == nil {
+		if curSup == nil {
 			return nil
 		}
 		data, err := s.sharedSuperJSON(ctx, superKey)
@@ -577,6 +579,7 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 // mutations (<500ms) and direct disk edits (~1s) without re-reading file bodies
 // on every tick.
 func (s *Server) tasksDigest() string {
+	curSup := s.currentSuper()
 	s.tasksDigestMu.Lock()
 	defer s.tasksDigestMu.Unlock()
 	ver := s.tasksVersion.Load()
@@ -585,7 +588,7 @@ func (s *Server) tasksDigest() string {
 		return s.tasksDigestVal
 	}
 	h := fnv.New64a()
-	base := filepath.Join(s.sup.memDir(), "tasks")
+	base := filepath.Join(curSup.memDir(), "tasks")
 	var buf [8]byte
 	openNames := map[string]struct{}{}
 	doneNames := map[string]struct{}{}
@@ -623,7 +626,7 @@ func (s *Server) tasksDigest() string {
 			_, _ = h.Write(buf[:])
 		}
 	}
-	s.sup.markArchivedFromDir(openNames, doneNames, now)
+	curSup.markArchivedFromDir(openNames, doneNames, now)
 	val := fmt.Sprintf("%d:%016x", ver, h.Sum64())
 	s.tasksDigestVer = ver
 	s.tasksDigestAt = now
@@ -663,14 +666,15 @@ type superFrameEntry struct {
 }
 
 func (s *Server) sharedSuperJSON(ctx context.Context, key superFrameKey) ([]byte, error) {
+	curSup := s.currentSuper()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if !key.omitEntries {
-		s.sup.refreshRouterView()
+		curSup.refreshRouterView()
 	}
 	gen := superFrameGen{
-		snapshotSeq: s.sup.snapshotSeq.Load(),
+		snapshotSeq: curSup.snapshotSeq.Load(),
 		listsVer:    s.herdr.listsVersion(),
 		wbOn:        s.workbenchOn(),
 	}
@@ -790,10 +794,11 @@ func (s *Server) sharedSuperJSON(ctx context.Context, key superFrameKey) ([]byte
 // refresh open timer views when CLI, another tab, or a tick mutates any timer
 // even when the main super snapshot payload did not change.
 func (s *Server) timersDigest() string {
-	if s.sup == nil {
+	curSup := s.currentSuper()
+	if curSup == nil {
 		return "0"
 	}
-	seq := s.sup.snapshotSeq.Load()
+	seq := curSup.snapshotSeq.Load()
 	now := time.Now()
 	s.timersDigestMu.Lock()
 	if s.timersDigestVal != "" && s.timersDigestSeq == seq && now.Sub(s.timersDigestAt) < sharedSuperFrameTTL {
@@ -803,7 +808,7 @@ func (s *Server) timersDigest() string {
 	}
 	s.timersDigestMu.Unlock()
 
-	sp := s.sup
+	sp := curSup
 	sp.mu.Lock()
 	ts := sortedTimers(sp.st.Timers)
 	h := fnv.New64a()

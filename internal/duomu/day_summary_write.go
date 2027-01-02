@@ -28,7 +28,6 @@ const (
 var daySummaryCallBudget = daySummaryTimeout
 
 const (
-
 	daySummaryInputRunes = 60000 // all the material of one call
 	daySummaryItemRunes  = 140
 
@@ -314,7 +313,7 @@ func (sp *Super) composeDaySummary(ctx context.Context, job *daySummaryJob) (*da
 	if totalTO <= 0 {
 		totalTO = daySummaryTimeout
 	}
-	sm := sp.s.ext.smallModel
+	sm := sp.extHost().smallModel
 	var summary *daySummaryText
 	var perAttempt time.Duration
 	hasConfigured := sm.hasConfiguredBackup(job.model.provider.ID, job.model.model)

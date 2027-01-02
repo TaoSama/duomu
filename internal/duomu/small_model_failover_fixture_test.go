@@ -67,11 +67,11 @@ func TestSmallModelFailoverFixtureHub(t *testing.T) {
 	const token = "small-model-fixture-token"
 	sp.s.token, sp.s.web = token, web.FS
 	sp.s.auths = newAuth(sp.db, token)
-	sp.s.ext = newExtHost(sp.s, sp, sp.dir)
-	if _, err := sp.s.ext.configure(featureSmallModel, func(x *ExtSetting) { x.Enabled = true }); err != nil {
+	sp.s.setExt(newExtHost(sp.s, sp, sp.dir))
+	if _, err := sp.s.currentExt().configure(featureSmallModel, func(x *ExtSetting) { x.Enabled = true }); err != nil {
 		t.Fatal(err)
 	}
-	sm := sp.s.ext.smallModel
+	sm := sp.s.currentExt().smallModel
 	var clockMu sync.Mutex
 	var ahead time.Duration
 	sm.failoverNow = func() time.Time {

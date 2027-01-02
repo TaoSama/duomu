@@ -335,7 +335,7 @@ func TestNodeAttachDuringInFlightRecoveryClearsBackoffAndWakesRetry(t *testing.T
 			if wiredOnChange {
 				s.setSuper(sp)
 			} else {
-				s.sup = sp
+				s.setSuper(sp)
 			}
 			sp.st.Settings.Paused = true
 

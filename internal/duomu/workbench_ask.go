@@ -135,7 +135,7 @@ func (s *Server) wbAskModuleTitle(module, summary string) (string, error) {
 	if len(summary) > wbMaxRead || strings.TrimSpace(summary) == "" {
 		return "", errors.New("请先读取有效的当前模块摘要")
 	}
-	m, ok := s.sup.wb.module(module)
+	m, ok := s.currentSuper().wb.module(module)
 	if !ok {
 		return "", errors.New("当前模块已不存在")
 	}
@@ -145,7 +145,7 @@ func (s *Server) wbAskModuleTitle(module, summary string) (string, error) {
 			return "", errors.New("当前模块没有可读摘要")
 		}
 	case wbKindExtension:
-		target := s.ext.wbTarget(m.Extension)
+		target := s.currentExt().wbTarget(m.Extension)
 		if target.State != "ready" || !target.supports(wbCapRead) {
 			return "", errors.New("当前模块没有可读摘要")
 		}
@@ -160,7 +160,7 @@ func (s *Server) wbAskModuleTitle(module, summary string) (string, error) {
 
 func (s *Server) createWBAsk(owner [32]byte, req wbAskRequest, title string, contextError error) (wbAskAck, error) {
 	machines := s.receiptMachines()
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	var ack wbAskAck
@@ -250,7 +250,7 @@ func (s *Server) wbAskGet(w http.ResponseWriter, r *http.Request) {
 func (s *Server) readWBAsk(owner [32]byte, id string, after int64) (wbAskView, error) {
 	view := wbAskView{ID: id, Replies: []wbAskReply{}, Next: after}
 	machines := s.receiptMachines()
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	var trigger string

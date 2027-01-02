@@ -49,7 +49,7 @@ func TestDelegatedClaudeScopeAndNode(t *testing.T) {
 	h, _ := remoteNode(t, f, api, true)
 	old, _ := remoteNode(t, f, http.NewServeMux(), true)
 	hubMux := func(h *Herdr, private string) http.Handler {
-		hub := &Server{herdr: h, token: "test-token", sup: &Super{privateAskPane: private}}
+		hub := withTestSuper(&Server{herdr: h, token: "test-token"}, &Super{privateAskPane: private})
 		mux := http.NewServeMux()
 		hub.machineRoutes(mux, func(fn http.HandlerFunc) http.Handler { return hub.auth(hub.routed(fn)) })
 		return mux

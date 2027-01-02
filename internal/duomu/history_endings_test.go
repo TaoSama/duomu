@@ -24,7 +24,7 @@ func resetGlobalHistory(t *testing.T) {
 
 func lifecycleRow(t *testing.T, s *Server, machine, kind, session string) (stopped int64, reason string) {
 	t.Helper()
-	err := s.sup.db.QueryRow(
+	err := s.currentSuper().db.QueryRow(
 		`SELECT stopped, stop_reason FROM session_lifecycle WHERE key=?`,
 		sessionKey(machine, kind, session),
 	).Scan(&stopped, &reason)
@@ -73,7 +73,7 @@ func TestWriteStoppedProtectsAuthoritativeReasonAndClosureTime(t *testing.T) {
 
 func TestRememberPreservesAuthoritativeClosure(t *testing.T) {
 	s := lifecycleFixture(t)
-	s.sup.st = &State{Workers: map[string]*Worker{}}
+	s.currentSuper().st = &State{Workers: map[string]*Worker{}}
 	resetGlobalHistory(t)
 	const machine, kind, session = "node-a", "codex", "sess-2"
 
@@ -117,7 +117,7 @@ func endingAgentView(pane, machine, session string) AgentView {
 
 func TestProcessEndingsTickSecondMissRecordsClosure(t *testing.T) {
 	s := lifecycleFixture(t)
-	s.sup.st = &State{Workers: map[string]*Worker{}}
+	s.currentSuper().st = &State{Workers: map[string]*Worker{}}
 	resetGlobalHistory(t)
 	const machine, session = "node-a", "sess-3"
 	watch := newEndingsWatch()
@@ -135,7 +135,7 @@ func TestProcessEndingsTickSecondMissRecordsClosure(t *testing.T) {
 
 func TestProcessEndingsTickStalePaneCannotRecloseResumedSession(t *testing.T) {
 	s := lifecycleFixture(t)
-	s.sup.st = &State{Workers: map[string]*Worker{}}
+	s.currentSuper().st = &State{Workers: map[string]*Worker{}}
 	resetGlobalHistory(t)
 	const machine, session = "node-a", "sess-4"
 	watch := newEndingsWatch()
@@ -150,7 +150,7 @@ func TestProcessEndingsTickStalePaneCannotRecloseResumedSession(t *testing.T) {
 	s.processEndingsTick(watch, endingPaneState(machine, endingAgentView("p2", machine, session)), base.Add(6*time.Second))
 
 	var stopped int64
-	err := s.sup.db.QueryRow(
+	err := s.currentSuper().db.QueryRow(
 		`SELECT stopped FROM session_lifecycle WHERE key=?`,
 		sessionKey(machine, "codex", session),
 	).Scan(&stopped)
@@ -177,7 +177,7 @@ func TestProcessEndingsTickStalePaneCannotRecloseResumedSession(t *testing.T) {
 
 func TestProcessEndingsTickKeepsHibernatedClosure(t *testing.T) {
 	s := lifecycleFixture(t)
-	s.sup.st = &State{Workers: map[string]*Worker{}}
+	s.currentSuper().st = &State{Workers: map[string]*Worker{}}
 	resetGlobalHistory(t)
 	const machine, session = "node-a", "sess-5"
 	watch := newEndingsWatch()
@@ -214,7 +214,7 @@ func TestProcessEndingsTickKeepsHibernatedClosure(t *testing.T) {
 // stoppedMillis reads the stopped stamp without failing when the row is absent.
 func stoppedMillis(t *testing.T, s *Server, machine, kind, session string) (stopped int64, exists bool) {
 	t.Helper()
-	err := s.sup.db.QueryRow(
+	err := s.currentSuper().db.QueryRow(
 		`SELECT stopped FROM session_lifecycle WHERE key=?`,
 		sessionKey(machine, kind, session),
 	).Scan(&stopped)
@@ -234,7 +234,7 @@ func stoppedMillis(t *testing.T, s *Server, machine, kind, session string) (stop
 // 0s:p1 -> 3s:p1+p2 -> 6s:p1+p2 -> 9s:p2 -> 12s:p2 -> 15s:empty -> 18s:empty
 func TestProcessEndingsTickOverlappingPanesKeepLiveSessionAndRealCloseTime(t *testing.T) {
 	s := lifecycleFixture(t)
-	s.sup.st = &State{Workers: map[string]*Worker{}}
+	s.currentSuper().st = &State{Workers: map[string]*Worker{}}
 	resetGlobalHistory(t)
 	const machine, session = "node-a", "sess-6"
 	watch := newEndingsWatch()
@@ -282,7 +282,7 @@ func TestProcessEndingsTickOverlappingPanesKeepLiveSessionAndRealCloseTime(t *te
 // 0s:p1 -> 3s:p1+p2 -> 6s:p1+p2 -> 9s:p2 -> 12s:empty -> 15s:p2 -> 18s:empty -> 21s:empty
 func TestProcessEndingsTickToleratesSingleMissingSampleOfResumedPane(t *testing.T) {
 	s := lifecycleFixture(t)
-	s.sup.st = &State{Workers: map[string]*Worker{}}
+	s.currentSuper().st = &State{Workers: map[string]*Worker{}}
 	resetGlobalHistory(t)
 	const machine, session = "node-a", "sess-8"
 	watch := newEndingsWatch()
@@ -331,7 +331,7 @@ func TestProcessEndingsTickToleratesSingleMissingSampleOfResumedPane(t *testing.
 // its liveGen entry is reclaimed instead of living for the whole hub process.
 func TestEndingsWatchReclaimsUnreferencedGenerationKeys(t *testing.T) {
 	s := lifecycleFixture(t)
-	s.sup.st = &State{Workers: map[string]*Worker{}}
+	s.currentSuper().st = &State{Workers: map[string]*Worker{}}
 	resetGlobalHistory(t)
 	const machine, session = "node-a", "sess-7"
 	watch := newEndingsWatch()
@@ -365,7 +365,7 @@ func TestProcessEndingsTickLastSiblingIdentityLossStopsOriginalSession(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := lifecycleFixture(t)
-			s.sup.st = &State{Workers: map[string]*Worker{}}
+			s.currentSuper().st = &State{Workers: map[string]*Worker{}}
 			resetGlobalHistory(t)
 			const machine, session = "node-a", "sess-9"
 			watch := newEndingsWatch()

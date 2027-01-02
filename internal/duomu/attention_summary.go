@@ -40,7 +40,7 @@ func (s *Server) superAttentionSummary(w http.ResponseWriter, r *http.Request) {
 		}
 		days = n
 	}
-	summary, err := s.sup.attentionSummary(r.Context(), days)
+	summary, err := s.currentSuper().attentionSummary(r.Context(), days)
 	if err != nil {
 		log.Printf("duomu: attention summary: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "无法读取注意力汇总"})

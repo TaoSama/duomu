@@ -53,7 +53,7 @@ func (m *ExtManifest) loadIcon(fsys fs.FS) error {
 // extIcon serves an icon; its URL changes with its content, so it may be
 // kept for good.
 func (s *Server) extIcon(w http.ResponseWriter, r *http.Request) {
-	m := s.ext.manifest(r.PathValue("id"))
+	m := s.currentExt().manifest(r.PathValue("id"))
 	if m == nil || m.icon == nil {
 		http.NotFound(w, r)
 		return

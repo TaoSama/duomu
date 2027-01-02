@@ -194,6 +194,7 @@ func validInboxLanguage(lang string) bool {
 }
 
 func (s *Server) inboxSetConv(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var body struct {
 		ID             string  `json:"id"`
 		On             *bool   `json:"on"`
@@ -205,7 +206,7 @@ func (s *Server) inboxSetConv(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	if current, ok := s.ext.store.conv(body.ID); ok && current.Kind == "doc" {
+	if current, ok := extHost.store.conv(body.ID); ok && current.Kind == "doc" {
 		docError(w, http.StatusBadRequest, "文档评论请在文档详情中操作", "")
 		return
 	}
@@ -214,7 +215,7 @@ func (s *Server) inboxSetConv(w http.ResponseWriter, r *http.Request) {
 	sup := s.currentSuper()
 	sup.mu.Lock()
 	var previous InboxConv
-	c, ok, err := s.ext.store.changeConv(body.ID, func(c *InboxConv) error {
+	c, ok, err := extHost.store.changeConv(body.ID, func(c *InboxConv) error {
 		previous = *c
 		if body.On != nil {
 			c.On = *body.On
@@ -254,11 +255,11 @@ func (s *Server) inboxSetConv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Seen || body.On != nil {
-		s.ext.readConvs([]string{c.ID}) // best-effort mark on settings changes
-		c, _ = s.ext.store.conv(c.ID)
+		extHost.readConvs([]string{c.ID}) // best-effort mark on settings changes
+		c, _ = extHost.store.conv(c.ID)
 	}
 	if body.On != nil && !*body.On {
-		s.ext.store.dropMsgs(c.ID) // a closed chat keeps only its preview (§7)
+		extHost.store.dropMsgs(c.ID) // a closed chat keeps only its preview (§7)
 	}
 	writeJSON(w, 200, map[string]any{"conv": s.convView(c)})
 }

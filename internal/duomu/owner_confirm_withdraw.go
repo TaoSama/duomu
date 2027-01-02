@@ -61,7 +61,7 @@ func (st *extStore) withdrawConfirms(conv, message string) error {
 	if c == nil {
 		return nil
 	}
-	if err := putInboxConv(st.db, c); err != nil {
+	if err := st.putConvTxLocked(st.db, c); err != nil {
 		return err
 	}
 	st.convs[c.ID] = c
@@ -87,7 +87,7 @@ func (st *extStore) updateIncomingLocked(conv string, in incomingMsg) error {
 // commitWithConvLocked commits tx with c, if any, and then publishes c.
 func (st *extStore) commitWithConvLocked(tx *sql.Tx, c *InboxConv) error {
 	if c != nil {
-		if err := putInboxConv(tx, c); err != nil {
+		if err := st.putConvTxLocked(tx, c); err != nil {
 			return err
 		}
 	}

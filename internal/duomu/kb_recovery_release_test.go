@@ -10,7 +10,7 @@ import (
 func TestKBRecoveryReleaseWithPendingAcrossRestart(t *testing.T) {
 	p, node, _, req := kbAdoptFixture(t, false)
 	ctx := t.Context()
-	hub := p.host.sup
+	hub := p.host.currentSuper()
 	const end = 18165
 	req.End = end
 	db := openTestKBRuntimeDB(t, node.livePath())

@@ -45,12 +45,12 @@ type actionView struct {
 
 func (s *Server) extActions(w http.ResponseWriter, r *http.Request) {
 	var out []actionView
-	for _, v := range s.ext.views() {
+	for _, v := range s.currentExt().views() {
 		m := v.Manifest
 		if !v.Setting.Enabled || len(m.Contributes.Connector.Actions) == 0 {
 			continue
 		}
-		machine := s.sup.machineLabel(v.Setting.Machine)
+		machine := s.currentSuper().machineLabel(v.Setting.Machine)
 		running := v.Proc != nil && v.Proc.State == extRunning
 		if m.Runtime.Feature != "" {
 			running = v.Setting.Enabled
@@ -91,13 +91,13 @@ func (s *Server) extDoForMachine(w http.ResponseWriter, r *http.Request, draftMa
 	var continuation *draftContinuation
 	if r.PathValue("id") == larkxID && body.Action == larkActionDraftMessage {
 		var err error
-		continuation, err = s.sup.draftContinuationForCaller(scope.Who, body.Re)
+		continuation, err = s.currentSuper().draftContinuationForCaller(scope.Who, body.Re)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
 	}
-	res, err := s.ext.doAction(r.Context(), r.PathValue("id"), body.Action, body.Args, scope.External, &scope, continuation)
+	res, err := s.currentExt().doAction(r.Context(), r.PathValue("id"), body.Action, body.Args, scope.External, &scope, continuation)
 	if err != nil {
 		code := 502
 		if e, ok := err.(*extproto.Error); ok {

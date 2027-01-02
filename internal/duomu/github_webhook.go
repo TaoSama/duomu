@@ -46,14 +46,16 @@ type githubHookPayload struct {
 }
 
 func (s *Server) managedGitHubWebhook(w http.ResponseWriter, r *http.Request) {
-	if s.ext == nil || s.token == "" || r.PathValue("instance") != s.managedWebhookInstance() {
+	gen := s.currentGen()
+	if gen == nil || gen.ext == nil || gen.sup == nil || s.token == "" || r.PathValue("instance") != s.managedWebhookInstance() {
 		http.NotFound(w, r)
 		return
 	}
-	s.ext.mu.Lock()
-	epoch := s.ext.githubWebhook.Epoch
-	revoked := s.ext.githubWebhook.Revoked || !s.ext.sets[managedGitHubID].Enabled
-	s.ext.mu.Unlock()
+	extHost, sp := gen.ext, gen.sup
+	extHost.mu.Lock()
+	epoch := extHost.githubWebhook.Epoch
+	revoked := extHost.githubWebhook.Revoked || !extHost.sets[managedGitHubID].Enabled
+	extHost.mu.Unlock()
 	if revoked {
 		writeJSON(w, 401, map[string]string{"error": "invalid webhook signature"})
 		return
@@ -77,7 +79,7 @@ func (s *Server) managedGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
-	item, label, err := s.ext.selectGitHubWebhook(epoch, kind, payload)
+	item, label, err := extHost.selectGitHubWebhook(epoch, kind, payload)
 	if err != nil {
 		writeJSON(w, 503, map[string]string{"error": "GitHub review identity is unavailable"})
 		return
@@ -103,25 +105,24 @@ func (s *Server) managedGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	if body := strings.TrimSpace(item.Body); body != "" {
 		text += "\n\n" + clip(body, 2500)
 	}
-	sp := s.sup
 	sp.mu.Lock()
-	s.ext.mu.Lock()
-	if s.ext.githubWebhook.Revoked || s.ext.githubWebhook.Epoch != epoch || !s.ext.sets[managedGitHubID].Enabled {
-		s.ext.mu.Unlock()
+	extHost.mu.Lock()
+	if extHost.githubWebhook.Revoked || extHost.githubWebhook.Epoch != epoch || !extHost.sets[managedGitHubID].Enabled {
+		extHost.mu.Unlock()
 		sp.mu.Unlock()
 		writeJSON(w, 401, map[string]string{"error": "invalid webhook signature"})
 		return
 	}
-	manifest := s.ext.cat[managedGitHubID]
+	manifest := extHost.cat[managedGitHubID]
 	importIssue := kind == "issues" && manifest != nil && manifest.has(extproto.CapGitHubIssueImport)
 	t, err := sp.ingestDurableLocked("webhook:"+managedGitHubID, "github:"+ref, payload.Sender.Login, text, id, "", "")
-	s.ext.mu.Unlock()
+	extHost.mu.Unlock()
 	sp.mu.Unlock()
 	// Router deduplicates by delivery ID. Always retry the inbox write on redelivery.
 	if err == nil && importIssue {
 		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 		defer cancel()
-		if _, err := s.ext.Call(ctx, managedGitHubID, extproto.MGitHubIssueImport, extproto.GitHubIssueImport{
+		if _, err := extHost.Call(ctx, managedGitHubID, extproto.MGitHubIssueImport, extproto.GitHubIssueImport{
 			Repo: payload.Repository.FullName, Number: item.Number,
 		}); err != nil {
 			log.Printf("GitHub webhook inbox %s: %v", ref, err)

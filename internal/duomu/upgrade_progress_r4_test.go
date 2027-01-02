@@ -28,7 +28,7 @@ func TestUpgradeProgress_R4_HubFirstSlowNodeReconnectKeepsTotal(t *testing.T) {
 	}
 	srv.herdr.mu.Unlock()
 	for _, id := range []string{"node-b", "node-e", "node-f", "node-g"} {
-		srv.sup.nodeConnected(id, id, 1, clock.Now().Add(-time.Minute))
+		srv.currentSuper().nodeConnected(id, id, 1, clock.Now().Add(-time.Minute))
 	}
 
 	// Primary Hub upgrades first -> 0/8 running.
@@ -45,16 +45,11 @@ func TestUpgradeProgress_R4_HubFirstSlowNodeReconnectKeepsTotal(t *testing.T) {
 	sched := &fakeExpirySched{}
 	freshHerdr := newHerdr("", "hub-primary", t.TempDir())
 	freshHerdr.local.Version = newVer
-	freshSup := &Super{db: srv.sup.db, st: &State{}, nowFn: clock.Now}
-	freshSrv := &Server{
-		herdr:  freshHerdr,
-		sup:    freshSup,
-		auths:  srv.auths,
-		bootAt: bootTime,
-	}
+	freshSup := &Super{db: srv.currentSuper().db, st: &State{}, nowFn: clock.Now}
+	freshSrv := withTestSuper(&Server{herdr: freshHerdr, auths: srv.auths, bootAt: bootTime}, freshSup)
 	freshSup.s = freshSrv
 	freshSrv.connExpiry.afterFunc = sched.AfterFunc
-	freshSrv.ha = newHAManager(freshSrv, srv.sup.db, t.TempDir(), HAOptions{})
+	freshSrv.ha = newHAManager(freshSrv, srv.currentSuper().db, t.TempDir(), HAOptions{})
 
 	// Check at +10s (inside 15s grace), +20s and +39s (past 15s grace, inside 90s boot hold):
 	// Total MUST stay 8 and must NEVER falsely report "1/1 done".

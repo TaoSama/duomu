@@ -26,7 +26,7 @@ func lifecycleFixture(t *testing.T) *Server {
 			t.Error(err)
 		}
 	})
-	s := &Server{home: t.TempDir(), sup: &Super{db: db}}
+	s := withTestSuper(&Server{home: t.TempDir()}, &Super{db: db})
 	t.Setenv("CODEX_HOME", filepath.Join(s.home, ".codex"))
 	return s
 }
@@ -133,14 +133,14 @@ func TestLifecycleMigratesExistingMarksAndHistory(t *testing.T) {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	marks := fmt.Sprintf(`{"|claude|old":{"collie_archived":true,"unread":true,"at":%q,"archive":{"name":"Old archive"}}}`, now)
 	history := fmt.Sprintf(`[{"id":"old-random","kind":"claude","session":"stopped","ended":%q}]`, now)
-	if _, err := s.sup.db.Exec(`DELETE FROM kv WHERE k='session_lifecycle_migrated';
+	if _, err := s.currentSuper().db.Exec(`DELETE FROM kv WHERE k='session_lifecycle_migrated';
 		INSERT INTO kv (k,v) VALUES('session_marks',?),('ended_sessions',?)`, marks, history); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrateSessionLifecycle(s.sup.db); err != nil {
+	if err := migrateSessionLifecycle(s.currentSuper().db); err != nil {
 		t.Fatal(err)
 	}
-	if err := migrateSessionLifecycle(s.sup.db); err != nil {
+	if err := migrateSessionLifecycle(s.currentSuper().db); err != nil {
 		t.Fatal(err)
 	}
 	archived, _ := lifecyclePage(t, s, "archived", "", "")
@@ -235,7 +235,7 @@ func TestNativeArchiveNodePaginationRetriesChangedIndex(t *testing.T) {
 func TestLifecycleCountsAndRecordedStopReason(t *testing.T) {
 	s := lifecycleFixture(t)
 	s.recordStopped(&Ended{Kind: "claude", Session: "failed", Ended: time.Now(), StopReason: "runtime_error"})
-	if err := writeLocalArchive(t.Context(), s.sup.db, "|codex|manual", nil, 1); err != nil {
+	if err := writeLocalArchive(t.Context(), s.currentSuper().db, "|codex|manual", nil, 1); err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
@@ -294,7 +294,7 @@ func TestLifecycleTracksSuccessfulArchiveWritesThroughOlderNode(t *testing.T) {
 	s.herdr = newHerdr("", "hub", s.home)
 	const machine, id = "node", "session"
 	const key = machine + "|codex|" + id
-	if err := writeLocalArchive(t.Context(), s.sup.db, key, nil, 1); err != nil {
+	if err := writeLocalArchive(t.Context(), s.currentSuper().db, key, nil, 1); err != nil {
 		t.Fatal(err)
 	}
 	s.herdr.attach(&Machine{ID: machine, Online: true, client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -316,7 +316,7 @@ func TestLifecycleTracksSuccessfulArchiveWritesThroughOlderNode(t *testing.T) {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/sessions/"+id+"@"+machine+"/"+action, strings.NewReader(`{"kind":"codex"}`)))
 		var at int64
-		err := s.sup.db.QueryRow(`SELECT native FROM session_lifecycle WHERE key=?`, key).Scan(&at)
+		err := s.currentSuper().db.QueryRow(`SELECT native FROM session_lifecycle WHERE key=?`, key).Scan(&at)
 		if w.Code != 200 || err != nil || (at > 0) != (action == "archive") {
 			t.Fatalf("%s through older node: %d %s, native=%d, %v", action, w.Code, w.Body, at, err)
 		}

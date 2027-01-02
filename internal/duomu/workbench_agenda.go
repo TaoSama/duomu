@@ -35,6 +35,7 @@ func (d wbAgendaDay) includes(at time.Time) bool {
 }
 
 func (s *Server) wbAgenda(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	query := r.URL.Query()
 	from, fromErr := time.Parse(time.RFC3339, query.Get("from"))
 	to, toErr := time.Parse(time.RFC3339, query.Get("to"))
@@ -47,10 +48,10 @@ func (s *Server) wbAgenda(w http.ResponseWriter, r *http.Request) {
 	day := wbAgendaDay{from, to}
 	var rows []wbAgendaRow
 	if mode == "plan" {
-		rows = s.sup.wbAgendaPlan(day, time.Now())
+		rows = curSup.wbAgendaPlan(day, time.Now())
 	} else {
 		var err error
-		rows, err = s.sup.wbAgendaHistory(r.Context(), day)
+		rows, err = curSup.wbAgendaHistory(r.Context(), day)
 		if err != nil {
 			log.Printf("read workbench history: %v", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "无法读取日期记录"})

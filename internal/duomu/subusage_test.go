@@ -645,11 +645,11 @@ func TestSubUsageDefaultEnabledAndPersistedFalse(t *testing.T) {
 	}
 	srv := &Server{herdr: newHerdr("", "test", dir), home: dir}
 	sp := &Super{s: srv, db: db, dir: dir, bin: "collie", st: st, subs: map[chan struct{}]bool{}}
-	srv.sup = sp
+	srv.setSuper(sp)
 
 	// 1. Fresh install (no ext_settings saved): usage is enabled by default, others stay off.
 	h := newExtHost(srv, sp, dir)
-	srv.ext = h
+	srv.setExt(h)
 	srv.localSubUsageCollector().home = t.TempDir()
 	if !h.setting(featureUsage).Enabled || !h.featureOn(featureUsage) {
 		t.Fatalf("fresh install: expected usage enabled by default, got %+v", h.setting(featureUsage))
@@ -679,7 +679,7 @@ func TestSubUsageDefaultEnabledAndPersistedFalse(t *testing.T) {
 
 	// 3. Reload a fresh extHost from the same DB: persisted false MUST NOT be overwritten by default-on.
 	h2 := newExtHost(srv, sp, dir)
-	srv.ext = h2
+	srv.setExt(h2)
 	got := h2.setting(featureUsage)
 	if got.Enabled || h2.featureOn(featureUsage) {
 		t.Fatalf("reloaded host: persisted enabled=false was overwritten: %+v", got)

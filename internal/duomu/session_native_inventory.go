@@ -139,13 +139,14 @@ type nativeArchiveSnapshot struct {
 
 // A Duomu-initiated native write supersedes inventory read before it finished.
 func (s *Server) recordNativeArchiveChange(ctx context.Context, machine, kind, id string, archived bool) {
+	curSup := s.currentSuper()
 	s.nativeIndex.invalidate()
 	cache := &s.nativeInventory
 	cache.Lock()
 	defer cache.Unlock()
 	cache.revision++
 	cache.at, cache.retryAt = time.Time{}, time.Time{}
-	if s.sup == nil {
+	if curSup == nil {
 		return
 	}
 	at := int64(0)
@@ -153,7 +154,7 @@ func (s *Server) recordNativeArchiveChange(ctx context.Context, machine, kind, i
 		at = time.Now().UnixMilli()
 	}
 	key := sessionKey(machine, kind, id)
-	tx, err := s.sup.db.BeginTx(ctx, nil)
+	tx, err := curSup.db.BeginTx(ctx, nil)
 	if err != nil {
 		log.Printf("record native archive change: %v", err)
 		return
@@ -262,7 +263,7 @@ func (s *Server) refreshNativeArchives(revision uint64) {
 }
 
 func (s *Server) saveNativeArchiveSnapshot(ctx context.Context, snap nativeArchiveSnapshot) error {
-	tx, err := s.sup.db.BeginTx(ctx, nil)
+	tx, err := s.currentSuper().db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

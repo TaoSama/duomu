@@ -74,10 +74,11 @@ var inboxMediaCacheHex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var inboxMediaMu [inboxMediaShards]sync.Mutex
 
 func (s *Server) inboxMediaCacheDir() string {
-	if s.ext == nil || s.ext.home == "" {
+	extHost := s.currentExt()
+	if extHost == nil || s.currentExt().home == "" {
 		return ""
 	}
-	return filepath.Join(s.ext.home, "cache", "inbox-media")
+	return filepath.Join(extHost.home, "cache", "inbox-media")
 }
 
 func inboxMediaCacheKey(conv, mid, key string) string {
@@ -293,7 +294,7 @@ func openFreshCacheFile(p string, limit int64) *os.File {
 }
 
 func (s *Server) stageLocalExtMedia(extID, extPath, cachePath string) (bool, error) {
-	allowedRoot := filepath.Join(extDir(s.ext.home, extID), "data", "media-cache")
+	allowedRoot := filepath.Join(extDir(s.currentExt().home, extID), "data", "media-cache")
 	realRoot, err := filepath.EvalSymlinks(allowedRoot)
 	if err != nil {
 		return false, fmt.Errorf("附件缓存目录不可用")

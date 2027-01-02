@@ -55,7 +55,7 @@ func (s *Server) inboxLarkProfile(w http.ResponseWriter, r *http.Request, c Inbo
 	}
 	dmID := convID(c.Ext, p.DMID)
 	p.DMID = ""
-	if dm, ok := s.ext.store.conv(dmID); ok && dm.ID != c.ID && dm.Kind == "dm" && !dm.Owner &&
+	if dm, ok := s.currentExt().store.conv(dmID); ok && dm.ID != c.ID && dm.Kind == "dm" && !dm.Owner &&
 		!dm.Folded && !slices.Contains(dm.Tags, "bot") {
 		p.DMID = dm.ID
 	}

@@ -203,7 +203,7 @@ func TestWorkbenchAskStructuredChatSkipsTerminalDetails(t *testing.T) {
 	f.panes[pane].status = "working"
 	f.panes[pane].screen = "unique terminal details"
 	f.panes[pane].detection = "unique terminal progress"
-	s.sup = &Super{privateAskPane: pane}
+	s.setSuper(&Super{privateAskPane: pane})
 	read := func() string {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
@@ -220,7 +220,7 @@ func TestWorkbenchAskStructuredChatSkipsTerminalDetails(t *testing.T) {
 	if body := read(); strings.Contains(body, "unique terminal") {
 		t.Fatalf("structured chat leaked private terminal details: %s", body)
 	}
-	s.sup.privateAskPane = ""
+	s.currentSuper().privateAskPane = ""
 	if body := read(); !strings.Contains(body, "unique terminal details") || !strings.Contains(body, "unique terminal progress") {
 		t.Fatalf("structured chat lost ordinary terminal details: %s", body)
 	}
@@ -287,7 +287,7 @@ func TestWorkbenchAskNodeRouterKeepsTerminalFallback(t *testing.T) {
 
 func TestWorkbenchAskPaneAskDoesNotReadPrivateTerminal(t *testing.T) {
 	const id = "router:p1"
-	s := &Server{sup: &Super{privateAskPane: id}}
+	s := withTestSuper(&Server{}, &Super{privateAskPane: id})
 	w := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/panes/"+id+"/ask", nil)
 	req.SetPathValue("id", id)
@@ -305,7 +305,7 @@ func TestWorkbenchAskHubHidesOnlyPrivateNodeDialog(t *testing.T) {
 	})
 	h, machine := remoteNode(t, nil, node, false)
 	id := pane + "@" + machine.ID
-	s := &Server{herdr: h, sup: &Super{privateAskPane: id}}
+	s := withTestSuper(&Server{herdr: h}, &Super{privateAskPane: id})
 	hub := http.NewServeMux()
 	hub.Handle(paneAskRoute, s.routed(s.paneAsk))
 	get := func() string {
@@ -320,7 +320,7 @@ func TestWorkbenchAskHubHidesOnlyPrivateNodeDialog(t *testing.T) {
 	if got := get(); got != `{"asking":false}` {
 		t.Fatalf("private Router dialog = %s", got)
 	}
-	s.sup.privateAskPane = ""
+	s.currentSuper().privateAskPane = ""
 	if got := get(); got != `{"asking":true,"pane":"router:p1"}` {
 		t.Fatalf("ordinary Router dialog = %s", got)
 	}

@@ -247,7 +247,7 @@ func TestPendingRemoteRecoveryDoesNotBlockHealthyThreadSubscriber(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sup = sp
+	s.setSuper(sp)
 
 	local.ws["r"] = routerName
 	local.panes["r:p1"] = &fakePane{ws: "r", name: routerName, kind: "claude", status: "working", cwd: sp.routerDir(), sim: true}
@@ -375,7 +375,7 @@ func TestPendingRecoveryFilterDoesNotRaceWithReceiptReconcile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sup = sp
+	s.setSuper(sp)
 
 	local.ws["r"] = routerName
 	local.panes["r:p1"] = &fakePane{ws: "r", name: routerName, kind: "claude", status: "working", cwd: sp.routerDir(), sim: true}

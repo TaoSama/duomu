@@ -248,9 +248,9 @@ func TestSeenPanesRecordStartAndStateStartedAtPriority(t *testing.T) {
 		}
 	})
 
-	s := &Server{herdr: h, sup: &Super{db: db, st: &State{Workers: map[string]*Worker{
+	s := withTestSuper(&Server{herdr: h}, &Super{db: db, st: &State{Workers: map[string]*Worker{
 		"w-active": {Name: "w-active", PaneID: "w2:p1", CreatedAt: tWorker, Status: "working"},
-	}}}}
+	}}})
 	s.seen.now = func() time.Time { return tLaunch }
 	s.seen.attachDB(db)
 	// Scenario 5: UI launch records immutable start for w1:p1 (and even if recorded for w2:p1, worker CreatedAt wins).
@@ -273,7 +273,7 @@ func TestSeenPanesRecordStartAndStateStartedAtPriority(t *testing.T) {
 	}
 
 	// Simulate hub restart: fresh seenPanes restores RecordStart from DB.
-	s2 := &Server{herdr: h, sup: &Super{db: db, st: &State{Workers: map[string]*Worker{}}}}
+	s2 := withTestSuper(&Server{herdr: h}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 	st2 := s2.state(context.Background())
 	for _, a := range st2.Agents {
 		if a.PaneID == "w1:p1" && !a.StartedAt.Equal(tLaunch) {
@@ -308,7 +308,7 @@ func TestLaunchAgentRecordsStart(t *testing.T) {
 		}
 	})
 	h.local.Agents = []string{"codex"}
-	s := &Server{herdr: h, home: dir, sup: &Super{db: db, st: &State{}}}
+	s := withTestSuper(&Server{herdr: h, home: dir}, &Super{db: db, st: &State{}})
 	s.seen.now = func() time.Time { return tLaunch }
 
 	req := httptest.NewRequest(http.MethodPost, "/api/agents", bytes.NewBufferString(`{"kind":"codex","name":"ui-test","cwd":"~"}`))
@@ -531,7 +531,7 @@ func TestServerStateSampledBeforeLaunchDoesNotPruneRecordStart(t *testing.T) {
 		}
 	})
 	h.local.Agents = []string{"codex"}
-	s := &Server{herdr: h, home: dir, sup: &Super{db: db, st: &State{}}}
+	s := withTestSuper(&Server{herdr: h, home: dir}, &Super{db: db, st: &State{}})
 	s.seen.now = func() time.Time {
 		mu.Lock()
 		defer mu.Unlock()

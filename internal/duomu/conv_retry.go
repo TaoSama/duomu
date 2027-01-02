@@ -205,8 +205,8 @@ func (sp *Super) reconcileLegacyUnboundConvRetryLocked(c InboxConv, topic string
 		if forOwner {
 			expectedName = ask.OwnerWorker
 		}
-		if cand != nil && c.Ext == larkBotID && sp.s != nil && sp.s.ext != nil {
-			botRoute := sp.s.ext.larkBotRoute(c, sp.s.ext.settingWithSuperLocked(larkBotID))
+		if cand != nil && c.Ext == larkBotID && sp.s != nil && sp.extHost() != nil {
+			botRoute := sp.extHost().larkBotRoute(c, sp.extHost().settingWithSuperLocked(larkBotID))
 			if !sp.s.botRouteAccepts(botRoute, cand) {
 				cand = nil
 			}
@@ -407,8 +407,8 @@ func (sp *Super) stopConvWorkersForRetry(ctx context.Context, targets []convRetr
 }
 
 func (sp *Super) formatConvOldSessionRunningTextLocked(convID string) string {
-	if sp != nil && sp.s != nil && sp.s.ext != nil && convID != "" {
-		if label := strings.TrimSpace(sp.s.ext.convLabel(convID)); label != "" && label != convID {
+	if sp != nil && sp.s != nil && sp.extHost() != nil && convID != "" {
+		if label := strings.TrimSpace(sp.extHost().convLabel(convID)); label != "" && label != convID {
 			return fmt.Sprintf("「%s」的%s", label, convRetryOldSessionRunningMsg)
 		}
 	}
@@ -491,12 +491,12 @@ func dispatchConvTarget(st Settings, extMachine string) routerTargetRef {
 // machine/kind/alias/model/effort win over ExtSetting.Machine and Settings.Worker*.
 func (sp *Super) convDispatchTargetLocked(conv InboxConv) (routerTargetRef, larkBotRoute) {
 	st := sp.st.Settings
-	if sp.s == nil || sp.s.ext == nil {
+	if sp.s == nil || sp.extHost() == nil {
 		return dispatchConvTarget(st, ""), larkBotRoute{}
 	}
 	if conv.Ext == larkBotID {
-		set := sp.s.ext.settingWithSuperLocked(larkBotID)
-		route := sp.s.ext.larkBotRoute(conv, set)
+		set := sp.extHost().settingWithSuperLocked(larkBotID)
+		route := sp.extHost().larkBotRoute(conv, set)
 		if route.profile.Enabled {
 			p := route.profile
 			kind := p.WorkerKind
@@ -513,7 +513,7 @@ func (sp *Super) convDispatchTargetLocked(conv InboxConv) (routerTargetRef, lark
 		}
 		return dispatchConvTarget(st, route.machine), route
 	}
-	return dispatchConvTarget(st, sp.s.ext.convMachineWithSuperLocked(conv.Ext)), larkBotRoute{}
+	return dispatchConvTarget(st, sp.extHost().convMachineWithSuperLocked(conv.Ext)), larkBotRoute{}
 }
 
 func workerTargetRef(w *Worker) routerTargetRef {
@@ -704,10 +704,10 @@ func (sp *Super) convTargetAvailableLocked(target routerTargetRef, now time.Time
 }
 
 func (sp *Super) convRestrictMachineLocked(c InboxConv) *string {
-	if c.Ext != larkBotID || sp.s == nil || sp.s.ext == nil {
+	if c.Ext != larkBotID || sp.s == nil || sp.extHost() == nil {
 		return nil
 	}
-	route := sp.s.ext.larkBotRoute(c, sp.s.ext.settingWithSuperLocked(larkBotID))
+	route := sp.extHost().larkBotRoute(c, sp.extHost().settingWithSuperLocked(larkBotID))
 	if route.profile.Enabled && route.profile.LimitToCwd {
 		m := route.machine
 		return &m
@@ -783,7 +783,7 @@ func (sp *Super) shouldReturnConvWorkerToDispatchLocked(w *Worker, c InboxConv) 
 	if w.ConvTrigger != "" || (w.Status != "idle" && w.Status != "done") {
 		return false
 	}
-	if sp.s == nil || sp.s.ext == nil {
+	if sp.s == nil || sp.extHost() == nil {
 		return false
 	}
 	dispatch, _ := sp.convDispatchTargetLocked(c)
@@ -912,7 +912,7 @@ func (sp *Super) convAllowsAutoFallbackLocked(c InboxConv, t *Trigger) bool {
 	if t.ConvManualChannel || (t.ConvChannel != nil && t.ConvChannel.Manual) {
 		return false
 	}
-	if sp.s == nil || sp.s.ext == nil {
+	if sp.s == nil || sp.extHost() == nil {
 		return false
 	}
 	if sp.draftedLocked(t) {
@@ -931,7 +931,7 @@ func (sp *Super) convAllowsAutoFallbackLocked(c InboxConv, t *Trigger) bool {
 			return false
 		}
 		if c.Ext == larkBotID {
-			route := sp.s.ext.larkBotRoute(c, sp.s.ext.settingWithSuperLocked(larkBotID))
+			route := sp.extHost().larkBotRoute(c, sp.extHost().settingWithSuperLocked(larkBotID))
 			if route.profile.Enabled {
 				return false
 			}
@@ -946,13 +946,13 @@ func (sp *Super) convAllowsAutoFallbackLocked(c InboxConv, t *Trigger) bool {
 }
 
 func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Trigger, failed routerTargetRef, msg string) (*ActivityLogInput, bool) {
-	if sp.s == nil || sp.s.ext == nil || request == nil || isConvAuthError(msg) {
+	if sp.s == nil || sp.extHost() == nil || request == nil || isConvAuthError(msg) {
 		return nil, false
 	}
 	if w != nil && !sp.convAutoSwitchOnLocked() { // w is nil while a session starts
 		return nil, false
 	}
-	c, ok := sp.s.ext.store.conv(convID)
+	c, ok := sp.extHost().store.conv(convID)
 	if !ok || !sp.convAllowsAutoFallbackLocked(c, request) {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
 		return nil, false
@@ -1026,7 +1026,7 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 					sp.cleanupConvProgressAsync(convID, trigID, progressRef, progressMsgID)
 				}
 				sp.clearConvTriggerFailureLocked(c.convKey(topicOf(request.Thread)), request.ID)
-				label := sp.s.ext.convLabel(convID)
+				label := sp.extHost().convLabel(convID)
 				toLabel := routerFallbackLabel(failedNorm)
 				session := convID
 				if w != nil && w.Name != "" {
@@ -1083,7 +1083,7 @@ func (sp *Super) tryAutoFallbackConvLocked(w *Worker, convID string, request *Tr
 		sp.cleanupConvProgressAsync(convID, trigID, progressRef, progressMsgID)
 	}
 	sp.clearConvTriggerFailureLocked(c.convKey(topicOf(request.Thread)), request.ID)
-	label := sp.s.ext.convLabel(convID)
+	label := sp.extHost().convLabel(convID)
 	toLabel := routerFallbackLabel(target.targetRef())
 	session := convID
 	if w != nil && w.Name != "" {
@@ -1125,7 +1125,7 @@ func (sp *Super) tryAutoFallbackConvWithStop(ctx context.Context, w *Worker, req
 // moveConvToBackup is tryAutoFallbackConvWithStop, which with canStay says
 // nothing about a session that will not stop: it can still carry on itself.
 func (sp *Super) moveConvToBackup(ctx context.Context, w *Worker, request *Trigger, msg string, canStay bool) (switched bool, stopBlocked bool) {
-	if sp == nil || w == nil || w.Conv == "" || request == nil || sp.s == nil || sp.s.ext == nil || isConvAuthError(msg) {
+	if sp == nil || w == nil || w.Conv == "" || request == nil || sp.s == nil || sp.extHost() == nil || isConvAuthError(msg) {
 		return false, false
 	}
 	_, convID, ok := channelOf(w.Thread)
@@ -1154,7 +1154,7 @@ func (sp *Super) moveConvToBackup(ctx context.Context, w *Worker, request *Trigg
 		sp.mu.Unlock()
 		return false, false
 	}
-	c, ok := sp.s.ext.store.conv(convID)
+	c, ok := sp.extHost().store.conv(convID)
 	if !ok || !sp.convAllowsAutoFallbackLocked(c, request) {
 		sp.recordDispatchQuotaCooldownLocked(failed, msg)
 		sp.mu.Unlock()
@@ -1287,7 +1287,7 @@ func (sp *Super) moveConvToBackup(ctx context.Context, w *Worker, request *Trigg
 }
 
 func (sp *Super) tryAutoFallbackConvHardQuotaLocked(w *Worker, convTrigger, msg string) (*ActivityLogInput, bool) {
-	if sp == nil || w == nil || w.Conv == "" || convTrigger == "" || sp.s == nil || sp.s.ext == nil || isConvAuthError(msg) {
+	if sp == nil || w == nil || w.Conv == "" || convTrigger == "" || sp.s == nil || sp.extHost() == nil || isConvAuthError(msg) {
 		return nil, false
 	}
 	_, convID, ok := channelOf(w.Thread)
@@ -1302,7 +1302,7 @@ func (sp *Super) tryAutoFallbackConvHardQuotaLocked(w *Worker, convTrigger, msg 
 }
 
 func (sp *Super) tryAutoFallbackConvLaunch(conv InboxConv, t *Trigger, failed routerTargetRef, reason string) bool {
-	if sp == nil || t == nil || sp.s == nil || sp.s.ext == nil || isConvAuthError(reason) {
+	if sp == nil || t == nil || sp.s == nil || sp.extHost() == nil || isConvAuthError(reason) {
 		return false
 	}
 	topic := topicOf(t.Thread)

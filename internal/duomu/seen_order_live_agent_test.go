@@ -184,12 +184,7 @@ func TestConcurrentStateAfterAgentEvictionNeverRewindsSeenRound(t *testing.T) {
 	})
 
 	now := time.Date(2026, 12, 8, 23, 0, 0, 0, time.UTC)
-	hub := &Server{
-		herdr: hubHerdr,
-		home:  dir,
-		sup:   &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-		seen:  seenPanes{now: func() time.Time { return now }},
-	}
+	hub := withTestSuper(&Server{herdr: hubHerdr, home: dir, seen: seenPanes{now: func() time.Time { return now }}}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 
 	assertRow := func(label string, wantSeq uint64, wantDone, wantSeen int) {
 		t.Helper()

@@ -303,7 +303,7 @@ func (h *extHost) verifyPersonalProof(ctx context.Context, r *extRun, botID stri
 }
 
 func (s *Server) larkBotPersonal(w http.ResponseWriter, r *http.Request) {
-	h := s.ext
+	h := s.currentExt()
 	var body struct {
 		BotID        string `json:"bot_id"`
 		Action       string `json:"action"`

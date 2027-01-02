@@ -16,7 +16,7 @@ func TestServerBeginRestartNotifiesSSEAndClosesCleanly(t *testing.T) {
 	fh := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, fh)
 	s := sp.s
-	s.sup = sp
+	s.setSuper(sp)
 
 	ts := httptest.NewServer(http.HandlerFunc(s.streamState))
 	defer ts.Close()
@@ -103,7 +103,7 @@ func TestServerBeginRestartRemainingGraceDecays(t *testing.T) {
 		return cur
 	}
 	s := sp.s
-	s.sup = sp
+	s.setSuper(sp)
 
 	s.beginRestart("upgrade")
 	ts := httptest.NewServer(http.HandlerFunc(s.streamState))
@@ -160,7 +160,7 @@ func TestHubShutdownSuppressesNodeDisconnectAlerts(t *testing.T) {
 	sp.nodeConnected(m.ID, m.Name, m.epoch, base)
 
 	s := sp.s
-	s.sup = sp
+	s.setSuper(sp)
 	s.beginRestart("shutdown")
 	s.nodeTunnelClosed(m, base.Add(time.Second))
 

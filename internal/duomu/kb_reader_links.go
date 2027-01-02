@@ -30,15 +30,16 @@ func (s *Server) kbReaderLinkSig(conv, message, canonical string, expiry int64) 
 }
 
 func (s *Server) validKBReaderLink(ctx context.Context, req larkArtifactReadRequest, ref larkArtifactRef) bool {
+	curSup := s.currentSuper()
 	exp, sig, ok := strings.Cut(req.ArchiveProof, ".")
 	expiry, err := strconv.ParseInt(exp, 10, 64)
 	if !ok || err != nil || expiry <= time.Now().Unix() || !strings.HasPrefix(req.Conv, larkxID+":") {
 		return false
 	}
-	if s.sup == nil || !hmac.Equal([]byte(sig), []byte(s.kbReaderLinkSig(req.Conv, req.MessageID, ref.canonical, expiry))) {
+	if curSup == nil || !hmac.Equal([]byte(sig), []byte(s.kbReaderLinkSig(req.Conv, req.MessageID, ref.canonical, expiry))) {
 		return false
 	}
-	enabled, status, _, _ := s.sup.kbStateView()
+	enabled, status, _, _ := curSup.kbStateView()
 	if !enabled || status != kbStatusOn {
 		return false
 	}
@@ -66,7 +67,7 @@ const kbReaderCheckTimeout = 5 * time.Second
 func (s *Server) kbReaderSourceVisible(ctx context.Context, source kbReaderSource) (bool, error) {
 	p := s.kbPlacement
 	if p == nil {
-		return s.sup.kb.readerSourceVisible(source)
+		return s.currentSuper().kb.readerSourceVisible(source)
 	}
 	view := p.view.Load()
 	if view.Machine == "" {

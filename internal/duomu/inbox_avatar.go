@@ -147,10 +147,11 @@ func fetchAvatar(m *ExtManifest, raw, path string) error {
 // an extension-scoped emoji asset (GET /api/inbox/avatar?ext=…&u=…&sig=…),
 // or with u and its sig the picture of someone who wrote in a conversation.
 func (s *Server) inboxAvatar(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	q := r.URL.Query()
 	if ext := q.Get("ext"); ext != "" {
 		u := q.Get("u")
-		m := s.ext.manifest(ext)
+		m := extHost.manifest(ext)
 		if u == "" || m == nil || !hmac.Equal([]byte(q.Get("sig")), []byte(s.emojiAssetSig(ext, u))) {
 			http.NotFound(w, r)
 			return
@@ -158,8 +159,8 @@ func (s *Server) inboxAvatar(w http.ResponseWriter, r *http.Request) {
 		serveEmojiAsset(w, r, m, u, q.Get("v"))
 		return
 	}
-	c, ok := s.ext.store.conv(q.Get("id"))
-	m := s.ext.manifest(c.Ext)
+	c, ok := extHost.store.conv(q.Get("id"))
+	m := extHost.manifest(c.Ext)
 	if sealed := q.Get("icon"); sealed != "" {
 		spec, valid := s.openProfileIcon(c.ID, sealed)
 		if !ok || !valid || m == nil || c.Ext != larkxID {
@@ -169,9 +170,9 @@ func (s *Server) inboxAvatar(w http.ResponseWriter, r *http.Request) {
 		serveProfileIcon(w, r, m, spec)
 		return
 	}
-	pic := s.ext.conversationPicture(c)
+	pic := extHost.conversationPicture(c)
 	if sealed := q.Get("doc"); sealed != "" {
-		ok = ok && c.Ext == larkxID && c.Kind == "doc" && s.ext.showLarkDoc(c)
+		ok = ok && c.Ext == larkxID && c.Kind == "doc" && extHost.showLarkDoc(c)
 		pic = s.openDocAvatar(c.ID, sealed)
 	} else if u := q.Get("u"); u != "" {
 		pic = u
@@ -497,7 +498,7 @@ func (s *Server) docAvatarCipher() (cipher.AEAD, error) {
 }
 
 func (s *Server) docAvatarPath(conv, raw string) string {
-	m := s.ext.manifest(larkxID)
+	m := s.currentExt().manifest(larkxID)
 	if raw == "" || m == nil {
 		return ""
 	}
@@ -674,7 +675,7 @@ func (h *extHost) conversationPicture(c InboxConv) string {
 }
 
 func (s *Server) isWechatExt(id string) bool {
-	m := s.ext.manifest(id)
+	m := s.currentExt().manifest(id)
 	return m != nil && m.Runtime.Builtin == wechatBuiltin
 }
 
@@ -683,7 +684,7 @@ func (s *Server) extAvatar(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	b, typ, avatarURL := s.ext.wechatAvatar()
+	b, typ, avatarURL := s.currentExt().wechatAvatar()
 	if len(b) == 0 {
 		http.NotFound(w, r)
 		return
@@ -696,6 +697,7 @@ func (s *Server) extAvatar(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) extSetAvatar(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	id := r.PathValue("id")
 	if !s.isWechatExt(id) {
 		writeJSON(w, 404, map[string]any{"error": "no avatar setting for " + id})
@@ -710,23 +712,24 @@ func (s *Server) extSetAvatar(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "头像图片不能超过 2 MB"})
 		return
 	}
-	u, err := s.ext.setWechatAvatar(b)
+	u, err := extHost.setWechatAvatar(b)
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"avatar_url": u, "view": s.ext.view(id)})
+	writeJSON(w, 200, map[string]any{"avatar_url": u, "view": extHost.view(id)})
 }
 
 func (s *Server) extClearAvatar(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	id := r.PathValue("id")
 	if !s.isWechatExt(id) {
 		writeJSON(w, 404, map[string]any{"error": "no avatar setting for " + id})
 		return
 	}
-	if err := s.ext.clearWechatAvatar(); err != nil {
+	if err := extHost.clearWechatAvatar(); err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"avatar_url": "", "view": s.ext.view(id)})
+	writeJSON(w, 200, map[string]any{"avatar_url": "", "view": extHost.view(id)})
 }

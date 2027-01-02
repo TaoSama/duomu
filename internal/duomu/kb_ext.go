@@ -18,13 +18,14 @@ func (s *Server) configureKBExtension(w http.ResponseWriter, r *http.Request, en
 	if enabled != nil && !s.updateKBSettings(w, r, *enabled, nil) {
 		return
 	}
-	view := s.ext.view(featureKB)
+	view := s.currentExt().view(featureKB)
 	writeJSON(w, http.StatusOK, map[string]any{"setting": view.Setting, "view": view})
 }
 
 // updateKBSettings is shared by the extension switch and legacy settings API.
 func (s *Server) updateKBSettings(w http.ResponseWriter, r *http.Request, enabled bool, in *kbSettingsUpdate) bool {
-	sp := s.sup
+	extHost := s.currentExt()
+	sp := s.currentSuper()
 	if sp.kb == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "知识库尚未就绪"})
 		return false
@@ -48,8 +49,8 @@ func (s *Server) updateKBSettings(w http.ResponseWriter, r *http.Request, enable
 	}
 
 	var persist func(kbSettings) error
-	if s.ext != nil && s.ext.manifest(featureKB) != nil {
-		persist = s.ext.commitKBSettings
+	if extHost != nil && s.currentExt().manifest(featureKB) != nil {
+		persist = extHost.commitKBSettings
 	}
 	next, turningOn, turningOff, err := sp.kb.saveSettingsUpdate(enabled, in, toggleBlocked, persist)
 	if p != nil && toggleBlocked == nil {

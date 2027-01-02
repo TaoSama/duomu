@@ -63,7 +63,7 @@ func reopenRouterHub(t *testing.T, sp *Super) *Super {
 	restarted.bin = sp.bin // or the messages differ by where the test binary is
 	// Reopened fixtures must not start wall-clock scheduled dreams either.
 	restarted.st.Settings.DreamAt = "off"
-	sp.s.sup = restarted
+	sp.s.setSuper(restarted)
 	// These tests use the state without its lock, so let the search backfill of
 	// the new hub finish reading it first.
 	if !searchBackfillEnded(restarted) {

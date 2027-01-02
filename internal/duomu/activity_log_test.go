@@ -331,7 +331,7 @@ func TestActivityLogRetention30DaysAndMaxRows(t *testing.T) {
 func TestActivityLogsHTTPHandlerValidation(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	sp := newActivityTestSuper(t, now)
-	s := &Server{sup: sp}
+	s := withTestSuper(&Server{}, sp)
 
 	for _, tc := range []struct {
 		query string

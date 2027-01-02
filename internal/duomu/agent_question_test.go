@@ -229,7 +229,7 @@ func TestAgentQuestionRestrictedWatch(t *testing.T) {
 func setupQuestionInbox(t *testing.T, sp *Super) {
 	t.Helper()
 	h := newExtHost(sp.s, sp, sp.dir)
-	sp.s.ext = h
+	sp.s.setExt(h)
 	t.Cleanup(func() {
 		if err := h.store.closeRecallWriter(context.Background()); err != nil {
 			t.Error(err)

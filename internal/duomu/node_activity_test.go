@@ -287,7 +287,7 @@ func TestNodeMuteAlert(t *testing.T) {
 		t.Fatal("mute on unknown incident must be false")
 	}
 
-	srv := &Server{sup: sp}
+	srv := withTestSuper(&Server{}, sp)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/super/alert/mute",
 		strings.NewReader(`{"machine_id":"node-m","kind":"node_offline"}`))

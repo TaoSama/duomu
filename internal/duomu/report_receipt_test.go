@@ -89,7 +89,7 @@ func TestReportReceiptReplaysAcrossReplacementAndRestart(t *testing.T) {
 	}
 	defer restarted.db.Close()
 	restarted.s.token = sp.s.token
-	sp.s.sup = restarted
+	sp.s.setSuper(restarted)
 	status, replay = postKeyedReport(restarted, body)
 	if status != http.StatusOK || replay["trigger_id"] != first["trigger_id"] || replay["entry_id"] != first["entry_id"] {
 		t.Fatalf("replay after restart: %d %+v", status, replay)

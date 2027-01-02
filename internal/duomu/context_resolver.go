@@ -47,41 +47,41 @@ const (
 // ContextQuery describes one unified context read across supplied, live, and
 // local history sources.
 type ContextQuery struct {
-	ConvID           string                    // e.g. "larkx:chat_example_123"
-	Conv             *InboxConv                // optional preloaded snapshot (avoids store.mu when caller already holds it)
-	Scope            ContextScope              // ScopeChat | ScopeTopic | ScopeDoc
-	TopicID          string                    // topic root message ID
-	ThreadID         string                    // optional native Feishu thread ID for live topic reads
-	TopicGroup       bool                      // group chat uses topic/thread mode
-	AnchorMsgID      string                    // triggering message ID, excluded from results
-	ExcludeIDs       []string                  // already-shown quote IDs or batch message IDs
-	AnchorAt         time.Time                 // upper timestamp bound for live/local messages (zero = unbounded)
-	BeforeCursor     string                    // pagination cursor for live reads (e.g. "m:120")
-	MaxPages         int                       // live page fetch budget (default 1, hard-capped at contextMaxPages)
-	MessageID        string                    // single referenced message ID for ResolveMessage
-	MaxMsgs          int                       // primary message count limit
-	TotalMaxMsgs     int                       // optional combined primary+timeline cap (primary prioritized)
-	MaxChars         int                       // primary Unicode rune budget (strict, including newlines)
-	RowRunes         int                       // per-line body rune clip for primary items
-	UnboundedPrimary bool                      // preserve complete primary topic items without truncation
-	IncludeTimeline  bool                      // include same-group nearby timeline for topic groups
-	TimelineMaxMsgs  int                       // defaults to extGroupTimelineMsgs
-	TimelineMaxChars int                       // defaults to extGroupTimelineChars
-	TimelineRowRunes int                       // defaults to extGroupTimelineRow
-	TimelineMaxAge   time.Duration             // defaults to MaxAge or 24h
-	MaxAge           time.Duration             // max age relative to AnchorAt/now for primary/timeline items (0 = unbounded)
-	Timeout          time.Duration             // live RPC & local read deadline (defaults to contextLiveTimeout when AllowLive)
-	AllowLive        bool                      // must be false whenever holding sp.mu, store.mu, or an open DB tx
-	MergeLocal       bool                      // merge local ext_msgs with live results by ID (e.g. inbox_draft when c.On)
-	SkipLocal        bool                      // skip local ext_msgs fallback (e.g. inbox_draft when conversation is off)
+	ConvID              string                    // e.g. "larkx:chat_example_123"
+	Conv                *InboxConv                // optional preloaded snapshot (avoids store.mu when caller already holds it)
+	Scope               ContextScope              // ScopeChat | ScopeTopic | ScopeDoc
+	TopicID             string                    // topic root message ID
+	ThreadID            string                    // optional native Feishu thread ID for live topic reads
+	TopicGroup          bool                      // group chat uses topic/thread mode
+	AnchorMsgID         string                    // triggering message ID, excluded from results
+	ExcludeIDs          []string                  // already-shown quote IDs or batch message IDs
+	AnchorAt            time.Time                 // upper timestamp bound for live/local messages (zero = unbounded)
+	BeforeCursor        string                    // pagination cursor for live reads (e.g. "m:120")
+	MaxPages            int                       // live page fetch budget (default 1, hard-capped at contextMaxPages)
+	MessageID           string                    // single referenced message ID for ResolveMessage
+	MaxMsgs             int                       // primary message count limit
+	TotalMaxMsgs        int                       // optional combined primary+timeline cap (primary prioritized)
+	MaxChars            int                       // primary Unicode rune budget (strict, including newlines)
+	RowRunes            int                       // per-line body rune clip for primary items
+	UnboundedPrimary    bool                      // preserve complete primary topic items without truncation
+	IncludeTimeline     bool                      // include same-group nearby timeline for topic groups
+	TimelineMaxMsgs     int                       // defaults to extGroupTimelineMsgs
+	TimelineMaxChars    int                       // defaults to extGroupTimelineChars
+	TimelineRowRunes    int                       // defaults to extGroupTimelineRow
+	TimelineMaxAge      time.Duration             // defaults to MaxAge or 24h
+	MaxAge              time.Duration             // max age relative to AnchorAt/now for primary/timeline items (0 = unbounded)
+	Timeout             time.Duration             // live RPC & local read deadline (defaults to contextLiveTimeout when AllowLive)
+	AllowLive           bool                      // must be false whenever holding sp.mu, store.mu, or an open DB tx
+	MergeLocal          bool                      // merge local ext_msgs with live results by ID (e.g. inbox_draft when c.On)
+	SkipLocal           bool                      // skip local ext_msgs fallback (e.g. inbox_draft when conversation is off)
 	SkipOutbox          bool                      // skip local outbox rows (Ref != "")
 	Supplied            []extproto.ContextMessage // source context attached on channel.receive
 	SuppliedHasMore     bool                      // adapter reported omitted older history / upstream pages
 	SuppliedUnavailable bool                      // adapter failed or timed out fetching source context
 	MinTime             time.Time                 // optional hard lower timestamp bound
-	Now              time.Time                 // optional clock override for tests
-	AILabel          string                    // optional sender label for AI replies (e.g. aiSender)
-	UnknownLabel     string                    // optional fallback sender label (defaults to "未知发送者")
+	Now                 time.Time                 // optional clock override for tests
+	AILabel             string                    // optional sender label for AI replies (e.g. aiSender)
+	UnknownLabel        string                    // optional fallback sender label (defaults to "未知发送者")
 }
 
 // ContextItem is one sanitized, normalized message inside a ContextWindow.
@@ -126,10 +126,10 @@ func (h *extHost) contextResolver() *ContextResolver {
 }
 
 func (sp *Super) contextResolver() *ContextResolver {
-	if sp == nil || sp.s == nil || sp.s.ext == nil {
+	if sp == nil || sp.s == nil || sp.extHost() == nil {
 		return &ContextResolver{now: sp.now}
 	}
-	return &ContextResolver{ext: sp.s.ext, now: sp.now}
+	return &ContextResolver{ext: sp.extHost(), now: sp.now}
 }
 
 func (r *ContextResolver) nowTime(override time.Time) time.Time {

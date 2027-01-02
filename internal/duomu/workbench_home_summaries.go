@@ -22,24 +22,26 @@ type wbHomeSummary struct {
 }
 
 func (s *Server) wbHomeSummaries(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	w.Header().Set("Cache-Control", "no-store")
-	modules := s.sup.wb.config().Modules
+	modules := curSup.wb.config().Modules
 	var summaries map[string]wbHomeSummary
 	if r.URL.Query().Get("source") == "extension" {
 		summaries = s.wbHomeExtensionSummaries(r.Context(), modules)
 	} else {
-		summaries = s.sup.wb.homeFeedSummaries(r.Context(), modules)
+		summaries = curSup.wb.homeFeedSummaries(r.Context(), modules)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"summaries": summaries})
 }
 
 func (s *Server) wbHomeExtensionSummaries(ctx context.Context, modules []WBModule) map[string]wbHomeSummary {
-	if s.ext == nil {
+	extHost := s.currentExt()
+	if extHost == nil {
 		return map[string]wbHomeSummary{}
 	}
 	// The authenticated home route serves live summaries with Cache-Control: no-store,
 	// including those for sensitive views.
-	targets, webKeys := wbWebViews(s.ext.wbAvailable(), modules)
+	targets, webKeys := wbWebViews(extHost.wbAvailable(), modules)
 	for _, m := range modules {
 		if m.Kind == wbKindExtension && !webKeys[m.Extension] {
 			targets[m.ID] = m.Extension
@@ -50,7 +52,7 @@ func (s *Server) wbHomeExtensionSummaries(ctx context.Context, modules []WBModul
 		if key == "" {
 			return wbHomeSummary{}
 		}
-		target := s.ext.wbTarget(key)
+		target := extHost.wbTarget(key)
 		if target.State != "ready" || !target.supports(wbCapRender) {
 			return wbHomeSummary{}
 		}

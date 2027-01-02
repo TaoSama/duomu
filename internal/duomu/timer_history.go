@@ -98,8 +98,8 @@ func (sp *Super) timerRunRefLabel(ref string) string {
 		return displayRouterActor(name)
 	}
 	if conv, ok := strings.CutPrefix(ref, extThreadPrefix); ok {
-		if sp != nil && sp.s != nil && sp.s.ext != nil {
-			if label := strings.TrimSpace(sp.s.ext.convLabel(conv)); label != "" {
+		if sp != nil && sp.s != nil && sp.extHost() != nil {
+			if label := strings.TrimSpace(sp.extHost().convLabel(conv)); label != "" {
 				return label
 			}
 		}
@@ -603,7 +603,7 @@ func (s *Server) superTimerHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, watchStatus := s.watchCaller(r)
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	var found *Timer
 	for _, t := range sp.st.Timers {

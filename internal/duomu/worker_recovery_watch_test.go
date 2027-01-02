@@ -53,7 +53,7 @@ func TestCachedWatchSnapshotCannotRestoreRevokedRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sup = sp
+	s.setSuper(sp)
 
 	remote.mu.Lock()
 	remote.panes["manual:p1"].name = ""
@@ -193,7 +193,7 @@ func TestSpawnAfterSuperStateSkipsTakenNamesWithoutTick(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.sup = sp
+		s.setSuper(sp)
 
 		_ = s.superState(t.Context())
 		if h.hasName("fix-bug") || h.hasName("fix-bug-2") {

@@ -27,6 +27,7 @@ var (
 )
 
 func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var body struct {
 		IDs           []string                     `json:"ids"`
 		IfCurrent     *inboxReadPosition           `json:"if_current"`
@@ -43,12 +44,12 @@ func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "请指定一个会话"})
 		return
 	}
-	if c, ok := s.ext.store.conv(body.IDs[0]); ok && c.Kind == "doc" {
+	if c, ok := extHost.store.conv(body.IDs[0]); ok && c.Kind == "doc" {
 		s.writeLarkDocRead(w, r, c, body.IfCurrent)
 		return
 	}
 	position := body.IfCurrent
-	c, ok, err := s.ext.store.changeConv(body.IDs[0], func(c *InboxConv) error {
+	c, ok, err := extHost.store.changeConv(body.IDs[0], func(c *InboxConv) error {
 		sameTime := c.LastAt.Equal(position.LastAt)
 		if sameTime && c.Unread == 0 && c.AppUnread <= position.AppUnread {
 			return errInboxAlreadyRead
@@ -70,8 +71,8 @@ func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
 	case !ok:
 		writeJSON(w, 404, map[string]any{"error": "没有这个会话"})
 	default:
-		s.ext.readBack(c.Ext, []string{c.Chat}, map[string]int{c.Chat: position.AppUnread})
-		s.ext.store.notifyPending()
+		extHost.readBack(c.Ext, []string{c.Chat}, map[string]int{c.Chat: position.AppUnread})
+		extHost.store.notifyPending()
 		writeJSON(w, 200, map[string]any{"read": 1})
 	}
 }
@@ -360,7 +361,7 @@ func (st *extStore) appRead(ext string, counts map[string]extproto.ChatRead) {
 			next.TopicGroup, changed = *cr.TopicGroup, true
 		}
 		if changed {
-			if err := putInboxConv(st.db, &next); err != nil {
+			if err := st.putConvTxLocked(st.db, &next); err != nil {
 				log.Printf("ext: save conversation: %v", err)
 				continue
 			}
@@ -384,6 +385,7 @@ type pendingDocReadTask struct {
 }
 
 func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []string, ifCurrentByID map[string]inboxReadPosition) {
+	extHost := s.currentExt()
 	seen := make(map[string]struct{}, len(ids))
 	var docTasks []pendingDocReadTask
 	exts := map[string]struct{}{}
@@ -405,8 +407,8 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 			p := pos
 			ifCurrent = &p
 		}
-		if c, ok := s.ext.store.conv(id); ok && c.Kind == "doc" {
-			if !s.ext.showLarkDoc(c) {
+		if c, ok := extHost.store.conv(id); ok && c.Kind == "doc" {
+			if !extHost.showLarkDoc(c) {
 				continue
 			}
 			pending, err := s.prepareLarkDocRead(c, ifCurrent)
@@ -425,7 +427,7 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 			}
 			continue
 		}
-		plan, ok, err := s.ext.store.markConvReadIfCurrent(id, ifCurrent)
+		plan, ok, err := extHost.store.markConvReadIfCurrent(id, ifCurrent)
 		if !ok {
 			if errors.Is(err, errInboxReadChanged) || errors.Is(err, errInboxAlreadyRead) {
 				skipped++
@@ -467,7 +469,7 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 		}
 	}
 	if n > 0 {
-		s.ext.store.notifyPending()
+		extHost.store.notifyPending()
 	}
 
 	// Each document call and each chat batch owns its own per-batch timeout;
@@ -500,7 +502,7 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 			defer wg.Done()
 			for ext := range exts {
 				pending := byExtPending[ext]
-				if run := s.ext.readBackRun(ext); run != nil {
+				if run := extHost.readBackRun(ext); run != nil {
 					if chats := byExtChats[ext]; len(chats) > 0 {
 						res := run.markReadSync(syncCtx, chats, byExtMaxUnread[ext], byExtTargets[ext], pending)
 						mu.Lock()
@@ -520,12 +522,12 @@ func (s *Server) inboxReadAll(w http.ResponseWriter, r *http.Request, ids []stri
 					continue
 				}
 				if ext == larkxID && len(byExtReconcile[ext]) > 0 {
-					if run := s.ext.run(ext); run != nil {
+					if run := extHost.run(ext); run != nil {
 						run.snapshotMarkReadBoundaries(syncCtx, byExtReconcile[ext], pending)
 					} else {
 						for _, chat := range byExtReconcile[ext] {
 							if p, ok := pending[chat]; ok && !p.hasMaxBadge {
-								s.ext.store.finishPendingReconcile(convID(ext, chat), p.at)
+								extHost.store.finishPendingReconcile(convID(ext, chat), p.at)
 							}
 						}
 					}

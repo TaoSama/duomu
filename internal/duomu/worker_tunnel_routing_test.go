@@ -57,7 +57,7 @@ func TestColdIndexSuperStateDoesNotRouteSameNamedPromptToLocal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sup = sp
+	s.setSuper(sp)
 
 	_ = s.superState(t.Context())
 
@@ -209,7 +209,7 @@ func TestRemoteSpawnStalledYamuxTunnelRespectsBudgetAndCapsProbes(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sup = sp
+	s.setSuper(sp)
 
 	type spawnOut struct {
 		started <-chan error

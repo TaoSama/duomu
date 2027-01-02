@@ -62,7 +62,7 @@ func TestSuperSnapshotWorkerSummary(t *testing.T) {
 	st.Workers[ended.Name] = ended
 	st.Workers["old"] = &Worker{Name: "old", CreatedAt: now.Add(-24 * time.Hour), Ended: true}
 	s := &Server{}
-	s.sup = &Super{s: s, st: st}
+	s.setSuper(&Super{s: s, st: st})
 
 	read := func(query string) []map[string]json.RawMessage {
 		t.Helper()

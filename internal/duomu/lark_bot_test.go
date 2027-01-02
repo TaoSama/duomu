@@ -36,7 +36,7 @@ func newBotTestFixture(t *testing.T) *botTestFixture {
 	f := &botTestFixture{terminal: newFakeHerdr(t), sends: make(chan extproto.Send, 8)}
 	f.sp = newRouterTestSuper(t, f.terminal)
 	f.h = newExtHost(f.sp.s, f.sp, f.sp.dir)
-	f.sp.s.ext = f.h
+	f.sp.s.setExt(f.h)
 	f.binding.Store(&extproto.ChannelBinding{ID: "app-1", Owner: botOwner})
 	connect := func(id string, handler extproto.Handler) (*extproto.Peer, *extRun) {
 		a, b := net.Pipe()

@@ -412,7 +412,7 @@ func (sp *Super) readyNotices(notices []notice, base string, toPush bool) []noti
 	now := sp.now()
 	return slices.DeleteFunc(ready, func(n notice) bool {
 		if n.channel != "" {
-			return sp.s == nil || sp.s.ext == nil || !sp.s.ext.inboxChannelStillDown(n.channel, n.channelDetected)
+			return sp.s == nil || sp.extHost() == nil || !sp.extHost().inboxChannelStillDown(n.channel, n.channelDetected)
 		}
 		return n.alertTag != "" && !sp.alertTagStillLive(n.alertTag, now)
 	})

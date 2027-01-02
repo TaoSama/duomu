@@ -71,7 +71,7 @@ func (sp *Super) appendPromptHistory(text string) ([]string, error) {
 }
 
 func (s *Server) superPromptHistoryGet(w http.ResponseWriter, r *http.Request) {
-	items, err := s.sup.loadPromptHistory()
+	items, err := s.currentSuper().loadPromptHistory()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -97,7 +97,7 @@ func (s *Server) superPromptHistorySave(w http.ResponseWriter, r *http.Request) 
 	if runes := []rune(text); len(runes) > maxPromptHistoryRunes {
 		text = string(runes[:maxPromptHistoryRunes])
 	}
-	items, err := s.sup.appendPromptHistory(text)
+	items, err := s.currentSuper().appendPromptHistory(text)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

@@ -153,13 +153,14 @@ func (s *Server) localLarkCLI(ctx context.Context, args []string) ([]byte, error
 
 // larkReadMachine is the computer the Feishu extension runs on ("" is the hub).
 func (s *Server) larkReadMachine() string {
-	if s.ext == nil {
+	extHost := s.currentExt()
+	if extHost == nil {
 		return ""
 	}
-	if run := s.ext.run(larkxID); run != nil {
+	if run := extHost.run(larkxID); run != nil {
 		return run.set.Machine
 	}
-	return s.ext.setting(larkxID).Machine
+	return extHost.setting(larkxID).Machine
 }
 
 func (s *Server) runNodeLarkCLI(ctx context.Context, machine string, args []string) ([]byte, error) {

@@ -71,9 +71,9 @@ func TestKBGroupNeedsTheGroupsOwnName(t *testing.T) {
 	r.chat("number", "group", "larkx:number")
 	r.conv("number", "group", "", false)
 	r.chat("gone", "group", "后来删掉的群")
-	r.sp.s.ext.store.mu.Lock()
-	delete(r.sp.s.ext.store.convs, "larkx:gone")
-	r.sp.s.ext.store.mu.Unlock()
+	r.sp.s.currentExt().store.mu.Lock()
+	delete(r.sp.s.currentExt().store.convs, "larkx:gone")
+	r.sp.s.currentExt().store.mu.Unlock()
 	r.chat("blank", "group", " \u3000")
 	r.conv("blank", "group", " \u3000", true)
 	r.chat("unseen", "group", "\u200b\u2060")
@@ -109,7 +109,7 @@ func TestInboxKnowsAChatsOwnName(t *testing.T) {
 	}
 	r := newKBGroupRig(t)
 	r.conv("c", chatGroup, "同事丙", false)
-	if got, changed, err := r.sp.s.ext.store.backfillConvProfile("larkx:c", "同事丙", ""); err != nil || !changed || !got.Named {
+	if got, changed, err := r.sp.s.currentExt().store.backfillConvProfile("larkx:c", "同事丙", ""); err != nil || !changed || !got.Named {
 		t.Errorf("backfill = %+v, %t, %v", got, changed, err)
 	}
 }

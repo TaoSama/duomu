@@ -28,11 +28,11 @@ import (
 
 func TestPromptButtonsEnablementAndAsideIsolation(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
-	s.ext = newExtHost(s, s.sup, s.home)
+	s.setExt(newExtHost(s, s.currentSuper(), s.home))
 
 	assertEnabled := func(want bool) {
 		t.Helper()
-		if v := s.ext.view(featurePromptButtons); v.Manifest == nil || v.Setting.Enabled != want {
+		if v := s.currentExt().view(featurePromptButtons); v.Manifest == nil || v.Setting.Enabled != want {
 			t.Fatalf("extension enabled = %v, want %v", v.Setting.Enabled, want)
 		}
 		if s.superStateSnapshot(false, false, nil).PromptButtons != want ||
@@ -62,7 +62,7 @@ func TestPromptButtonsEnablementAndAsideIsolation(t *testing.T) {
 
 	assertEnabled(true)
 	toggle(`{"enabled":false}`)
-	s.ext = newExtHost(s, s.sup, s.home)
+	s.setExt(newExtHost(s, s.currentSuper(), s.home))
 	assertEnabled(false)
 	preview(`{"preview":true,"quote":"方案甲和乙","question":"对比方案"}`, http.StatusForbidden)
 	preview(`{"quote":"","question":"侧边聊天"}`, http.StatusBadRequest)
@@ -70,16 +70,16 @@ func TestPromptButtonsEnablementAndAsideIsolation(t *testing.T) {
 	assertEnabled(true)
 
 	fakeAsideBin(t, `cat >/dev/null; echo '{"result":"| 维度 | 方案甲 |"}'`)
-	before := len(s.sup.st.Entries)
+	before := len(s.currentSuper().st.Entries)
 	preview(`{"preview":true,"quote":"方案甲和乙","question":"对比方案"}`, http.StatusOK)
-	if len(s.sup.st.Entries) != before {
+	if len(s.currentSuper().st.Entries) != before {
 		t.Fatal("preview added to the main transcript")
 	}
 }
 
 func TestPromptButtonsConfigCRUDPersistenceAndRevSync(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
-	s.ext = newExtHost(s, s.sup, s.home)
+	s.setExt(newExtHost(s, s.currentSuper(), s.home))
 
 	getView := func() PromptButtonsView {
 		t.Helper()
@@ -254,7 +254,7 @@ func TestPromptButtonsConfigCRUDPersistenceAndRevSync(t *testing.T) {
 
 func TestPromptButtonsPreviewSmallModelAndSafeFallback(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
-	s.ext = newExtHost(s, s.sup, s.home)
+	s.setExt(newExtHost(s, s.currentSuper(), s.home))
 	fakeAsideBin(t, `cat >/dev/null; echo '{"result":"router-fallback-reply"}'`)
 
 	// Switch preview engine to small-model while small-model is disabled -> safe fallback to Router.
@@ -285,10 +285,10 @@ func TestPromptButtonsPreviewSmallModelAndSafeFallback(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := s.ext.configure(featureSmallModel, func(st *ExtSetting) { st.Enabled = true }); err != nil {
+	if _, err := s.currentExt().configure(featureSmallModel, func(st *ExtSetting) { st.Enabled = true }); err != nil {
 		t.Fatalf("enable small-model: %v", err)
 	}
-	p, err := s.ext.smallModel.upsertProvider(SmallModelUpsert{
+	p, err := s.currentExt().smallModel.upsertProvider(SmallModelUpsert{
 		Name:         "MockFast",
 		Protocol:     smallModelProtoOpenAIChat,
 		BaseURL:      srv.URL + "/v1",
@@ -336,10 +336,10 @@ func TestPromptButtonsPreviewSmallModelAndSafeFallback(t *testing.T) {
 
 func TestWorkerReportSetsAndClearsLastTurnOutcome(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
-	s.sup.mu.Lock()
-	s.sup.st.Threads["chat:main"] = &Thread{ID: "chat:main"}
-	s.sup.st.Workers["w-outcome"] = &Worker{Name: "w-outcome", Kind: "codex", Thread: "chat:main", Status: "done"}
-	s.sup.mu.Unlock()
+	s.currentSuper().mu.Lock()
+	s.currentSuper().st.Threads["chat:main"] = &Thread{ID: "chat:main"}
+	s.currentSuper().st.Workers["w-outcome"] = &Worker{Name: "w-outcome", Kind: "codex", Thread: "chat:main", Status: "done"}
+	s.currentSuper().mu.Unlock()
 
 	sendReport := func(body string) {
 		t.Helper()
@@ -351,33 +351,33 @@ func TestWorkerReportSetsAndClearsLastTurnOutcome(t *testing.T) {
 	}
 
 	sendReport(`{"worker":"w-outcome","text":"ERROR: unit test exit 1"}`)
-	if got := s.sup.st.Workers["w-outcome"].LastTurnOutcome; got != "error" {
+	if got := s.currentSuper().st.Workers["w-outcome"].LastTurnOutcome; got != "error" {
 		t.Fatalf("last_turn_outcome = %q, want error", got)
 	}
-	sum := summarizeWorkers([]*Worker{s.sup.st.Workers["w-outcome"]}, nil)
+	sum := summarizeWorkers([]*Worker{s.currentSuper().st.Workers["w-outcome"]}, nil)
 	if sum[0].LastTurnOutcome != "error" {
 		t.Fatalf("workerSummary.LastTurnOutcome = %q, want error", sum[0].LastTurnOutcome)
 	}
 
 	sendReport(`{"worker":"w-outcome","text":"BLOCKED: waiting for credentials"}`)
-	if got := s.sup.st.Workers["w-outcome"].LastTurnOutcome; got != "blocked" {
+	if got := s.currentSuper().st.Workers["w-outcome"].LastTurnOutcome; got != "blocked" {
 		t.Fatalf("last_turn_outcome = %q, want blocked", got)
 	}
 
 	sendReport(`{"worker":"w-outcome","text":"all checks passed"}`)
-	if got := s.sup.st.Workers["w-outcome"].LastTurnOutcome; got != "" {
+	if got := s.currentSuper().st.Workers["w-outcome"].LastTurnOutcome; got != "" {
 		t.Fatalf("last_turn_outcome = %q, want empty on ok", got)
 	}
 
 	sendReport(`{"worker":"w-outcome","text":"done with warning","outcome":"error"}`)
-	if got := s.sup.st.Workers["w-outcome"].LastTurnOutcome; got != "error" {
+	if got := s.currentSuper().st.Workers["w-outcome"].LastTurnOutcome; got != "error" {
 		t.Fatalf("explicit outcome = %q, want error", got)
 	}
 }
 
 func TestPromptButtonsImportValidationAndFreshEmptyExport(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
-	s.ext = newExtHost(s, s.sup, s.home)
+	s.setExt(newExtHost(s, s.currentSuper(), s.home))
 
 	post := func(payload string, wantCode int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -492,7 +492,7 @@ func (r *blockingStreamRecorder) Flush() {}
 
 func TestPromptButtonsStreamingPreviewIncrementalAndWriteAbort(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
-	s.ext = newExtHost(s, s.sup, s.home)
+	s.setExt(newExtHost(s, s.currentSuper(), s.home))
 
 	releaseSecond := make(chan struct{})
 	firstObserved := make(chan struct{})
@@ -517,10 +517,10 @@ func TestPromptButtonsStreamingPreviewIncrementalAndWriteAbort(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := s.ext.configure(featureSmallModel, func(st *ExtSetting) { st.Enabled = true }); err != nil {
+	if _, err := s.currentExt().configure(featureSmallModel, func(st *ExtSetting) { st.Enabled = true }); err != nil {
 		t.Fatalf("enable small-model: %v", err)
 	}
-	p, err := s.ext.smallModel.upsertProvider(SmallModelUpsert{
+	p, err := s.currentExt().smallModel.upsertProvider(SmallModelUpsert{
 		Name:         "StreamFast",
 		Protocol:     smallModelProtoOpenAIChat,
 		BaseURL:      srv.URL + "/v1",
@@ -594,7 +594,7 @@ func TestPromptButtonsStreamingPreviewIncrementalAndWriteAbort(t *testing.T) {
 
 func TestPromptButtonsMountModeFieldValidationAndStarters(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
-	s.ext = newExtHost(s, s.sup, s.home)
+	s.setExt(newExtHost(s, s.currentSuper(), s.home))
 
 	post := func(payload string, wantCode int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -727,17 +727,17 @@ func TestPromptButtonsRouterStreamIncrementalLocalAndNode(t *testing.T) {
 
 	t.Run("local_claude", func(t *testing.T) {
 		s, _ := newHandoverTestEnv(t)
-		s.ext = newExtHost(s, s.sup, s.home)
+		s.setExt(newExtHost(s, s.currentSuper(), s.home))
 		release := filepath.Join(t.TempDir(), "release-claude")
 		installFakeStreamingCLI(t, "claude", release,
 			`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"第一段路由流"}}}`,
 			`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"第二段完成"}}}`,
 			`{"type":"result","result":"第一段路由流第二段完成","is_error":false}`,
 		)
-		s.sup.mu.Lock()
-		s.sup.st.Settings.RouterKind = "claude"
-		s.sup.st.Settings.RouterMachine = ""
-		s.sup.mu.Unlock()
+		s.currentSuper().mu.Lock()
+		s.currentSuper().st.Settings.RouterKind = "claude"
+		s.currentSuper().st.Settings.RouterMachine = ""
+		s.currentSuper().mu.Unlock()
 
 		firstArrived := make(chan struct{}, 1)
 		rec := &blockingStreamRecorder{
@@ -815,14 +815,14 @@ func TestPromptButtonsRouterStreamIncrementalLocalAndNode(t *testing.T) {
 		t.Setenv("CODEX_HOME", codexHome)
 
 		s, _ := newHandoverTestEnv(t)
-		s.ext = newExtHost(s, s.sup, s.home)
+		s.setExt(newExtHost(s, s.currentSuper(), s.home))
 		fakeAgentBin(t, "codex", "exit 99")
 
-		s.sup.mu.Lock()
-		s.sup.st.Settings.RouterKind = "codex"
-		s.sup.st.Settings.RouterModel = "gpt-5.4"
-		s.sup.st.Settings.RouterMachine = ""
-		s.sup.mu.Unlock()
+		s.currentSuper().mu.Lock()
+		s.currentSuper().st.Settings.RouterKind = "codex"
+		s.currentSuper().st.Settings.RouterModel = "gpt-5.4"
+		s.currentSuper().st.Settings.RouterMachine = ""
+		s.currentSuper().mu.Unlock()
 
 		firstArrived := make(chan struct{}, 1)
 		rec := &blockingStreamRecorder{
@@ -929,7 +929,7 @@ func TestPromptButtonsRouterStreamIncrementalLocalAndNode(t *testing.T) {
 		hub, machine := remoteNode(t, newFakeHerdr(t), nodeSrv.NodeRoutes(), true)
 		s, _ := newHandoverTestEnv(t)
 		s.herdr = hub
-		s.ext = newExtHost(s, s.sup, s.home)
+		s.setExt(newExtHost(s, s.currentSuper(), s.home))
 
 		prev, had := binCache.Load("codex")
 		binCache.Store("codex", realCodex)
@@ -941,11 +941,11 @@ func TestPromptButtonsRouterStreamIncrementalLocalAndNode(t *testing.T) {
 			}
 		})
 
-		s.sup.mu.Lock()
-		s.sup.st.Settings.RouterKind = "codex"
-		s.sup.st.Settings.RouterModel = "gpt-5.4"
-		s.sup.st.Settings.RouterMachine = machine.ID
-		s.sup.mu.Unlock()
+		s.currentSuper().mu.Lock()
+		s.currentSuper().st.Settings.RouterKind = "codex"
+		s.currentSuper().st.Settings.RouterModel = "gpt-5.4"
+		s.currentSuper().st.Settings.RouterMachine = machine.ID
+		s.currentSuper().mu.Unlock()
 
 		firstArrived := make(chan struct{}, 1)
 		rec := &blockingStreamRecorder{
@@ -1010,17 +1010,17 @@ func TestPromptButtonsRouterStreamIncrementalLocalAndNode(t *testing.T) {
 		hub, machine := remoteNode(t, newFakeHerdr(t), nodeSrv.NodeRoutes(), true)
 		s, _ := newHandoverTestEnv(t)
 		s.herdr = hub
-		s.ext = newExtHost(s, s.sup, s.home)
+		s.setExt(newExtHost(s, s.currentSuper(), s.home))
 		release := filepath.Join(t.TempDir(), "release-node")
 		installFakeStreamingCLI(t, "claude", release,
 			`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"远端节点首段"}}}`,
 			`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"远端节点尾段"}}}`,
 			`{"type":"result","result":"远端节点首段远端节点尾段","is_error":false}`,
 		)
-		s.sup.mu.Lock()
-		s.sup.st.Settings.RouterKind = "claude"
-		s.sup.st.Settings.RouterMachine = machine.ID
-		s.sup.mu.Unlock()
+		s.currentSuper().mu.Lock()
+		s.currentSuper().st.Settings.RouterKind = "claude"
+		s.currentSuper().st.Settings.RouterMachine = machine.ID
+		s.currentSuper().mu.Unlock()
 
 		firstArrived := make(chan struct{}, 1)
 		rec := &blockingStreamRecorder{
@@ -1160,11 +1160,11 @@ func TestPromptButtonsStreamTruncationAndUpstreamErrors(t *testing.T) {
 			defer srv.Close()
 
 			s, _ := newHandoverTestEnv(t)
-			s.ext = newExtHost(s, s.sup, s.home)
-			if _, err := s.ext.configure(featureSmallModel, func(st *ExtSetting) { st.Enabled = true }); err != nil {
+			s.setExt(newExtHost(s, s.currentSuper(), s.home))
+			if _, err := s.currentExt().configure(featureSmallModel, func(st *ExtSetting) { st.Enabled = true }); err != nil {
 				t.Fatal(err)
 			}
-			p, err := s.ext.smallModel.upsertProvider(SmallModelUpsert{
+			p, err := s.currentExt().smallModel.upsertProvider(SmallModelUpsert{
 				Name: "mock", Protocol: tc.proto, BaseURL: srv.URL, Models: []string{"m1"}, DefaultModel: "m1", APIKey: "sk-test",
 			})
 			if err != nil {
@@ -1317,14 +1317,14 @@ func TestWorkerOutcomeInspectorStandardConfigDirRemoteNodeAndTurnRace(t *testing
 			Name: "w-local-claude", Kind: "claude", Cwd: projDir,
 			Session: sessID, Status: "done", CompletionSeq: 2, CreatedAt: time.Now(),
 		}
-		s.sup.mu.Lock()
-		s.sup.st.Workers[w.Name] = w
-		s.sup.mu.Unlock()
+		s.currentSuper().mu.Lock()
+		s.currentSuper().st.Workers[w.Name] = w
+		s.currentSuper().mu.Unlock()
 
-		s.sup.inspectWorkerTurnOutcome(t.Context(), w)
-		s.sup.mu.Lock()
+		s.currentSuper().inspectWorkerTurnOutcome(t.Context(), w)
+		s.currentSuper().mu.Lock()
 		got := w.LastTurnOutcome
-		s.sup.mu.Unlock()
+		s.currentSuper().mu.Unlock()
 		if got != "error" {
 			t.Fatalf("LastTurnOutcome = %q, want %q when log is in standard claudeRoot", got, "error")
 		}
@@ -1365,38 +1365,38 @@ func TestWorkerOutcomeInspectorStandardConfigDirRemoteNodeAndTurnRace(t *testing
 			Name: "w-remote", Kind: "claude", PaneID: join("p1", machine.ID),
 			Session: "s-remote-1", Status: "done", CompletionSeq: 3, CreatedAt: time.Now(),
 		}
-		s.sup.mu.Lock()
-		s.sup.st.Workers[w.Name] = w
-		s.sup.mu.Unlock()
-		s.sup.inspectWorkerTurnOutcome(t.Context(), w)
-		s.sup.mu.Lock()
+		s.currentSuper().mu.Lock()
+		s.currentSuper().st.Workers[w.Name] = w
+		s.currentSuper().mu.Unlock()
+		s.currentSuper().inspectWorkerTurnOutcome(t.Context(), w)
+		s.currentSuper().mu.Lock()
 		gotA := w.LastTurnOutcome
-		s.sup.mu.Unlock()
+		s.currentSuper().mu.Unlock()
 		if gotA != "error" {
 			t.Fatalf("remote LastTurnOutcome = %q, want %q", gotA, "error")
 		}
 
 		// Case B: While remote outcome IO is in flight, a new turn completes (CompletionSeq advances) -> stale error discarded!
-		s.sup.mu.Lock()
+		s.currentSuper().mu.Lock()
 		w.LastTurnOutcome = ""
 		w.CompletionSeq = 4
-		s.sup.mu.Unlock()
+		s.currentSuper().mu.Unlock()
 
 		doneCh := make(chan struct{})
 		go func() {
 			defer close(doneCh)
-			s.sup.inspectWorkerTurnOutcome(t.Context(), w)
+			s.currentSuper().inspectWorkerTurnOutcome(t.Context(), w)
 		}()
 		<-blockReq
-		s.sup.mu.Lock()
+		s.currentSuper().mu.Lock()
 		w.CompletionSeq = 5 // Next turn finished while old turn's outcome IO was still running
-		s.sup.mu.Unlock()
+		s.currentSuper().mu.Unlock()
 		close(releaseReq)
 		<-doneCh
 
-		s.sup.mu.Lock()
+		s.currentSuper().mu.Lock()
 		gotB := w.LastTurnOutcome
-		s.sup.mu.Unlock()
+		s.currentSuper().mu.Unlock()
 		if gotB != "" {
 			t.Fatalf("stale turn error leaked onto newer turn: LastTurnOutcome = %q", gotB)
 		}
@@ -1454,13 +1454,13 @@ func TestWorkerOutcomeInspectorStandardConfigDirRemoteNodeAndTurnRace(t *testing
 			Name: "w-sess-a", Kind: "claude", PaneID: join("p1", machine.ID),
 			Session: "sess-A", Status: "done", CompletionSeq: 2, CreatedAt: time.Now(),
 		}
-		s.sup.mu.Lock()
-		s.sup.st.Workers[w.Name] = w
-		s.sup.mu.Unlock()
-		s.sup.inspectWorkerTurnOutcome(t.Context(), w)
-		s.sup.mu.Lock()
+		s.currentSuper().mu.Lock()
+		s.currentSuper().st.Workers[w.Name] = w
+		s.currentSuper().mu.Unlock()
+		s.currentSuper().inspectWorkerTurnOutcome(t.Context(), w)
+		s.currentSuper().mu.Lock()
 		got := w.LastTurnOutcome
-		s.sup.mu.Unlock()
+		s.currentSuper().mu.Unlock()
 		if got != "" {
 			t.Fatalf("cross-session failure leaked from sess-B into sess-A: LastTurnOutcome = %q", got)
 		}
@@ -1470,13 +1470,13 @@ func TestWorkerOutcomeInspectorStandardConfigDirRemoteNodeAndTurnRace(t *testing
 			Name: "w-local-a", Kind: "claude", PaneID: "p1", Cwd: projDir,
 			Session: "sess-A", Status: "done", CompletionSeq: 2, CreatedAt: time.Now(),
 		}
-		nodeSrv.sup.mu.Lock()
-		nodeSrv.sup.st.Workers[localW.Name] = localW
-		nodeSrv.sup.mu.Unlock()
-		nodeSrv.sup.inspectWorkerTurnOutcome(t.Context(), localW)
-		nodeSrv.sup.mu.Lock()
+		nodeSrv.currentSuper().mu.Lock()
+		nodeSrv.currentSuper().st.Workers[localW.Name] = localW
+		nodeSrv.currentSuper().mu.Unlock()
+		nodeSrv.currentSuper().inspectWorkerTurnOutcome(t.Context(), localW)
+		nodeSrv.currentSuper().mu.Lock()
 		gotLocal := localW.LastTurnOutcome
-		nodeSrv.sup.mu.Unlock()
+		nodeSrv.currentSuper().mu.Unlock()
 		if gotLocal != "" {
 			t.Fatalf("local cross-session failure leaked from sess-B into sess-A: LastTurnOutcome = %q", gotLocal)
 		}
@@ -1621,16 +1621,16 @@ wire_api = "responses"
 		defer srv.Close()
 
 		s, _ := newHandoverTestEnv(t)
-		s.ext = newExtHost(s, s.sup, s.home)
+		s.setExt(newExtHost(s, s.currentSuper(), s.home))
 		fakeAgentBin(t, "claude", `printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"调度模型回复"}}}'
 printf '%s\n' '{"type":"result","is_error":false,"result":"调度模型回复"}'`)
-		s.sup.mu.Lock()
-		s.sup.st.Settings.RouterKind = "claude"
-		s.sup.mu.Unlock()
-		if _, err := s.ext.configure(featureSmallModel, func(st *ExtSetting) { st.Enabled = true }); err != nil {
+		s.currentSuper().mu.Lock()
+		s.currentSuper().st.Settings.RouterKind = "claude"
+		s.currentSuper().mu.Unlock()
+		if _, err := s.currentExt().configure(featureSmallModel, func(st *ExtSetting) { st.Enabled = true }); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.ext.smallModel.upsertProvider(SmallModelUpsert{
+		if _, err := s.currentExt().smallModel.upsertProvider(SmallModelUpsert{
 			Name: "fast", Protocol: smallModelProtoOpenAIChat, BaseURL: srv.URL, Models: []string{"mini-fast"}, DefaultModel: "mini-fast", APIKey: "sk-test",
 		}); err != nil {
 			t.Fatal(err)
@@ -1749,13 +1749,13 @@ printf '{"event":"result","result":{"status":"SUCCESS","response":"首段大白�
 		hub, machine := remoteNode(t, newFakeHerdr(t), nodeSrv.NodeRoutes(), true)
 		hubSrv, _ := newHandoverTestEnv(t)
 		hubSrv.herdr = hub
-		hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
-		hubSrv.sup.mu.Lock()
-		hubSrv.sup.st.Settings.RouterMachine = machine.ID
-		hubSrv.sup.st.Settings.RouterKind = "agy"
-		hubSrv.sup.st.Settings.RouterModel = "claude-opus-5-5"
-		hubSrv.sup.st.Settings.RouterEffort = "high"
-		hubSrv.sup.mu.Unlock()
+		hubSrv.setExt(newExtHost(hubSrv, hubSrv.currentSuper(), hubSrv.home))
+		hubSrv.currentSuper().mu.Lock()
+		hubSrv.currentSuper().st.Settings.RouterMachine = machine.ID
+		hubSrv.currentSuper().st.Settings.RouterKind = "agy"
+		hubSrv.currentSuper().st.Settings.RouterModel = "claude-opus-5-5"
+		hubSrv.currentSuper().st.Settings.RouterEffort = "high"
+		hubSrv.currentSuper().mu.Unlock()
 
 		firstArrived := make(chan struct{}, 1)
 		rec := &blockingStreamRecorder{
@@ -1828,13 +1828,13 @@ printf '{"event":"result","result":{"status":"SUCCESS","response":"首段大白�
 
 		s, _ := newHandoverTestEnv(t)
 		s.home, _ = os.UserHomeDir()
-		s.ext = newExtHost(s, s.sup, s.home)
-		s.sup.mu.Lock()
-		s.sup.st.Settings.RouterKind = "agy"
-		s.sup.st.Settings.RouterAlias = "agyo"
-		s.sup.st.Settings.RouterModel = "claude-opus-5-5"
-		s.sup.st.Settings.RouterEffort = "high"
-		s.sup.mu.Unlock()
+		s.setExt(newExtHost(s, s.currentSuper(), s.home))
+		s.currentSuper().mu.Lock()
+		s.currentSuper().st.Settings.RouterKind = "agy"
+		s.currentSuper().st.Settings.RouterAlias = "agyo"
+		s.currentSuper().st.Settings.RouterModel = "claude-opus-5-5"
+		s.currentSuper().st.Settings.RouterEffort = "high"
+		s.currentSuper().mu.Unlock()
 
 		const quote = "目前有两个备份方案：方案 A 每天凌晨全量备份到对象存储，恢复简单但成本较高；方案 B 每周全量加每日增量备份，存储成本低 60% 但恢复链路更长，需要额外做每周恢复演练。"
 		cases := []struct {
@@ -1990,13 +1990,13 @@ requires_openai_auth = false
 	hub, machine := remoteNode(t, newFakeHerdr(t), nodeSrv.NodeRoutes(), true)
 	hubSrv, _ := newHandoverTestEnv(t)
 	hubSrv.herdr = hub
-	hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
-	hubSrv.sup.mu.Lock()
-	hubSrv.sup.st.Settings.RouterMachine = machine.ID
-	hubSrv.sup.st.Settings.RouterKind = "codex"
-	hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
-	hubSrv.sup.st.Settings.RouterEffort = "high"
-	hubSrv.sup.mu.Unlock()
+	hubSrv.setExt(newExtHost(hubSrv, hubSrv.currentSuper(), hubSrv.home))
+	hubSrv.currentSuper().mu.Lock()
+	hubSrv.currentSuper().st.Settings.RouterMachine = machine.ID
+	hubSrv.currentSuper().st.Settings.RouterKind = "codex"
+	hubSrv.currentSuper().st.Settings.RouterModel = "gpt-5.4"
+	hubSrv.currentSuper().st.Settings.RouterEffort = "high"
+	hubSrv.currentSuper().mu.Unlock()
 
 	firstArrived := make(chan struct{}, 1)
 	rec := &blockingStreamRecorder{
@@ -2092,12 +2092,12 @@ func TestPromptButtonsR6CodexAuthIsolationAndNoProxy(t *testing.T) {
 				hub, machine := remoteNode(t, newFakeHerdr(t), nodeSrv.NodeRoutes(), true)
 				hubSrv, _ := newHandoverTestEnv(t)
 				hubSrv.herdr = hub
-				hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
-				hubSrv.sup.mu.Lock()
-				hubSrv.sup.st.Settings.RouterMachine = machine.ID
-				hubSrv.sup.st.Settings.RouterKind = "codex"
-				hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
-				hubSrv.sup.mu.Unlock()
+				hubSrv.setExt(newExtHost(hubSrv, hubSrv.currentSuper(), hubSrv.home))
+				hubSrv.currentSuper().mu.Lock()
+				hubSrv.currentSuper().st.Settings.RouterMachine = machine.ID
+				hubSrv.currentSuper().st.Settings.RouterKind = "codex"
+				hubSrv.currentSuper().st.Settings.RouterModel = "gpt-5.4"
+				hubSrv.currentSuper().mu.Unlock()
 
 				rec := httptest.NewRecorder()
 				req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`))
@@ -2141,11 +2141,11 @@ func TestPromptButtonsR6CodexAuthIsolationAndNoProxy(t *testing.T) {
 		t.Setenv("CUSTOM_MISSING_PROVIDER_KEY", "")
 
 		hubSrv, _ := newHandoverTestEnv(t)
-		hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
-		hubSrv.sup.mu.Lock()
-		hubSrv.sup.st.Settings.RouterKind = "codex"
-		hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
-		hubSrv.sup.mu.Unlock()
+		hubSrv.setExt(newExtHost(hubSrv, hubSrv.currentSuper(), hubSrv.home))
+		hubSrv.currentSuper().mu.Lock()
+		hubSrv.currentSuper().st.Settings.RouterKind = "codex"
+		hubSrv.currentSuper().st.Settings.RouterModel = "gpt-5.4"
+		hubSrv.currentSuper().mu.Unlock()
 
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`))
@@ -2185,12 +2185,12 @@ func TestPromptButtonsR6CodexAuthIsolationAndNoProxy(t *testing.T) {
 		t.Setenv("OPENAI_API_KEY", "sk-env-backup")
 
 		s, _ := newHandoverTestEnv(t)
-		s.ext = newExtHost(s, s.sup, s.home)
+		s.setExt(newExtHost(s, s.currentSuper(), s.home))
 		fakeAgentBin(t, "codex", "exit 99")
-		s.sup.mu.Lock()
-		s.sup.st.Settings.RouterKind = "codex"
-		s.sup.st.Settings.RouterModel = "gpt-5.4"
-		s.sup.mu.Unlock()
+		s.currentSuper().mu.Lock()
+		s.currentSuper().st.Settings.RouterKind = "codex"
+		s.currentSuper().st.Settings.RouterModel = "gpt-5.4"
+		s.currentSuper().mu.Unlock()
 
 		rec := httptest.NewRecorder()
 		s.superPromptPreview(rec, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
@@ -2250,7 +2250,7 @@ func TestPromptButtonsR6CodexAuthIsolationAndNoProxy(t *testing.T) {
 		hub, machine := remoteNode(t, newFakeHerdr(t), nodeSrv.NodeRoutes(), true)
 		hubSrv, _ := newHandoverTestEnv(t)
 		hubSrv.herdr = hub
-		hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+		hubSrv.setExt(newExtHost(hubSrv, hubSrv.currentSuper(), hubSrv.home))
 		if realCodex, err := exec.LookPath("codex"); err == nil {
 			prev, had := binCache.Load("codex")
 			binCache.Store("codex", realCodex)
@@ -2262,11 +2262,11 @@ func TestPromptButtonsR6CodexAuthIsolationAndNoProxy(t *testing.T) {
 				}
 			})
 		}
-		hubSrv.sup.mu.Lock()
-		hubSrv.sup.st.Settings.RouterMachine = machine.ID
-		hubSrv.sup.st.Settings.RouterKind = "codex"
-		hubSrv.sup.st.Settings.RouterModel = ""
-		hubSrv.sup.mu.Unlock()
+		hubSrv.currentSuper().mu.Lock()
+		hubSrv.currentSuper().st.Settings.RouterMachine = machine.ID
+		hubSrv.currentSuper().st.Settings.RouterKind = "codex"
+		hubSrv.currentSuper().st.Settings.RouterModel = ""
+		hubSrv.currentSuper().mu.Unlock()
 
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`))
@@ -2302,12 +2302,12 @@ func TestPromptButtonsR6CodexAuthIsolationAndNoProxy(t *testing.T) {
 		t.Setenv("NO_PROXY", ".invalid,codex-no-proxy-test.invalid")
 
 		hubSrv, _ := newHandoverTestEnv(t)
-		hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+		hubSrv.setExt(newExtHost(hubSrv, hubSrv.currentSuper(), hubSrv.home))
 		fakeAgentBin(t, "codex", "exit 99")
-		hubSrv.sup.mu.Lock()
-		hubSrv.sup.st.Settings.RouterKind = "codex"
-		hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
-		hubSrv.sup.mu.Unlock()
+		hubSrv.currentSuper().mu.Lock()
+		hubSrv.currentSuper().st.Settings.RouterKind = "codex"
+		hubSrv.currentSuper().st.Settings.RouterModel = "gpt-5.4"
+		hubSrv.currentSuper().mu.Unlock()
 
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`))
@@ -2391,12 +2391,12 @@ api_key = %q
 		t.Cleanup(func() { log.SetOutput(prevOut) })
 
 		hubSrv, _ := newHandoverTestEnv(t)
-		hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+		hubSrv.setExt(newExtHost(hubSrv, hubSrv.currentSuper(), hubSrv.home))
 		fakeAgentBin(t, "codex", "exit 99")
-		hubSrv.sup.mu.Lock()
-		hubSrv.sup.st.Settings.RouterKind = "codex"
-		hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
-		hubSrv.sup.mu.Unlock()
+		hubSrv.currentSuper().mu.Lock()
+		hubSrv.currentSuper().st.Settings.RouterKind = "codex"
+		hubSrv.currentSuper().st.Settings.RouterModel = "gpt-5.4"
+		hubSrv.currentSuper().mu.Unlock()
 
 		rec := httptest.NewRecorder()
 		hubSrv.superPromptPreview(rec, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
@@ -2476,16 +2476,16 @@ model = "gpt-5.4"
 		t.Setenv("CODEX_HOME", codexHome)
 
 		hubSrv, _ := newHandoverTestEnv(t)
-		hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+		hubSrv.setExt(newExtHost(hubSrv, hubSrv.currentSuper(), hubSrv.home))
 		fakeAgentBin(t, "codex", "exit 99")
 		hubSrv.aliases.put("", aliasReport{Aliases: []LauncherAlias{
 			{Name: "cx-fast", Kind: "codex", raw: []string{"--profile", "fast"}},
 		}}, nil)
-		hubSrv.sup.mu.Lock()
-		hubSrv.sup.st.Settings.RouterKind = "codex"
-		hubSrv.sup.st.Settings.RouterAlias = "cx-fast"
-		hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
-		hubSrv.sup.mu.Unlock()
+		hubSrv.currentSuper().mu.Lock()
+		hubSrv.currentSuper().st.Settings.RouterKind = "codex"
+		hubSrv.currentSuper().st.Settings.RouterAlias = "cx-fast"
+		hubSrv.currentSuper().st.Settings.RouterModel = "gpt-5.4"
+		hubSrv.currentSuper().mu.Unlock()
 
 		rec := httptest.NewRecorder()
 		hubSrv.superPromptPreview(rec, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
@@ -2608,12 +2608,12 @@ X-Custom-Auth = "PB_R8_CUSTOM_HDR"
 				t.Setenv("CODEX_HOME", codexHome)
 
 				hubSrv, _ := newHandoverTestEnv(t)
-				hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+				hubSrv.setExt(newExtHost(hubSrv, hubSrv.currentSuper(), hubSrv.home))
 				fakeAgentBin(t, "codex", "exit 99")
-				hubSrv.sup.mu.Lock()
-				hubSrv.sup.st.Settings.RouterKind = "codex"
-				hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
-				hubSrv.sup.mu.Unlock()
+				hubSrv.currentSuper().mu.Lock()
+				hubSrv.currentSuper().st.Settings.RouterKind = "codex"
+				hubSrv.currentSuper().st.Settings.RouterModel = "gpt-5.4"
+				hubSrv.currentSuper().mu.Unlock()
 
 				var logBuf bytes.Buffer
 				origOut := log.Writer()
@@ -2700,16 +2700,16 @@ model = "gpt-5.4"
 				profileHits.Store(0)
 
 				hubSrv, _ := newHandoverTestEnv(t)
-				hubSrv.ext = newExtHost(hubSrv, hubSrv.sup, hubSrv.home)
+				hubSrv.setExt(newExtHost(hubSrv, hubSrv.currentSuper(), hubSrv.home))
 				fakeAgentBin(t, "codex", "exit 99")
 				hubSrv.aliases.put("", aliasReport{Aliases: []LauncherAlias{
 					{Name: "cx-bad", Kind: "codex", raw: tc.raw},
 				}}, nil)
-				hubSrv.sup.mu.Lock()
-				hubSrv.sup.st.Settings.RouterKind = "codex"
-				hubSrv.sup.st.Settings.RouterAlias = "cx-bad"
-				hubSrv.sup.st.Settings.RouterModel = "gpt-5.4"
-				hubSrv.sup.mu.Unlock()
+				hubSrv.currentSuper().mu.Lock()
+				hubSrv.currentSuper().st.Settings.RouterKind = "codex"
+				hubSrv.currentSuper().st.Settings.RouterAlias = "cx-bad"
+				hubSrv.currentSuper().st.Settings.RouterModel = "gpt-5.4"
+				hubSrv.currentSuper().mu.Unlock()
 
 				rec := httptest.NewRecorder()
 				hubSrv.superPromptPreview(rec, httptest.NewRequest("POST", "/api/prompt-preview", strings.NewReader(`{"quote":"原文","question":"大白话","stream":true}`)))
@@ -2882,12 +2882,12 @@ printf '{"event":"result","result":{"status":"SUCCESS","response":"重试恢复"
 		const n = 6
 		var wg sync.WaitGroup
 		type res struct {
-			idx       int
-			firstMs   int64
-			totalMs   int64
-			chunks    int
-			replyLen  int
-			err       error
+			idx      int
+			firstMs  int64
+			totalMs  int64
+			chunks   int
+			replyLen int
+			err      error
 		}
 		results := make([]res, n)
 		for i := 0; i < n; i++ {
@@ -2925,7 +2925,7 @@ printf '{"event":"result","result":{"status":"SUCCESS","response":"重试恢复"
 
 func TestPromptButtonsDefaultsSyncAndUpgradeMigration(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
-	s.ext = newExtHost(s, s.sup, s.home)
+	s.setExt(newExtHost(s, s.currentSuper(), s.home))
 
 	// 1. Out-of-the-box defaults: 15 presets, no "reply", synced modes & ranks, simplified "edit".
 	defs := defaultPromptButtons()
@@ -3132,7 +3132,7 @@ func TestPromptButtonsLegacyModeRankMigrationAndCollisions(t *testing.T) {
 
 	// 1. Loading full legacy snapshot from disk (defaults_version omitted / 0) migrates continue/summary/edit mode and all ranks to 10..150 cleanly without collisions.
 	s, _ := newHandoverTestEnv(t)
-	s.ext = newExtHost(s, s.sup, s.home)
+	s.setExt(newExtHost(s, s.currentSuper(), s.home))
 	legacyRaw, err := json.MarshalIndent(PromptButtonsConfig{Version: 1, Items: legacyFull}, "", "  ")
 	if err != nil {
 		t.Fatalf("marshal legacy full snapshot: %v", err)
@@ -3256,7 +3256,7 @@ func TestPromptButtonsLegacyModeRankMigrationAndCollisions(t *testing.T) {
 
 func TestPromptButtonsReorderAndExplicitDraftPreserved(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
-	s.ext = newExtHost(s, s.sup, s.home)
+	s.setExt(newExtHost(s, s.currentSuper(), s.home))
 
 	defs := defaultPromptButtons()
 	postJSON := func(body any) PromptButtonsView {
@@ -3357,7 +3357,7 @@ func TestPromptButtonsReorderAndExplicitDraftPreserved(t *testing.T) {
 		t.Fatalf("decode export: %v", err)
 	}
 	s2, _ := newHandoverTestEnv(t)
-	s2.ext = newExtHost(s2, s2.sup, s2.home)
+	s2.setExt(newExtHost(s2, s2.currentSuper(), s2.home))
 	impRaw, _ := json.Marshal(map[string]any{"action": "import", "config": exported})
 	impRec := httptest.NewRecorder()
 	s2.superPromptButtonsPost(impRec, httptest.NewRequest("POST", "/api/prompt-buttons", bytes.NewReader(impRaw)))

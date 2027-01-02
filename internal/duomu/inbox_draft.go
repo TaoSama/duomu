@@ -161,7 +161,8 @@ func (s *Server) inboxDraftStart(w http.ResponseWriter, r *http.Request) {
 
 // startInboxDraft is the shared HTTP/action entry. It never sends the draft.
 func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*inboxDraft, int, error) {
-	c, ok := s.ext.store.conv(body.ID)
+	extHost := s.currentExt()
+	c, ok := extHost.store.conv(body.ID)
 	if !ok {
 		return nil, http.StatusNotFound, fmt.Errorf("找不到这个会话")
 	}
@@ -202,7 +203,7 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 			return nil, http.StatusForbidden, scopeErr
 		}
 	}
-	win, ctxErr := s.ext.contextResolver().Resolve(ctx, q)
+	win, ctxErr := extHost.contextResolver().Resolve(ctx, q)
 	if ctxErr != nil {
 		log.Printf("inbox draft %s: resolve context: %v", c.ID, ctxErr)
 	}
@@ -225,7 +226,7 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 	sup.mu.Unlock()
 	if candName != "" {
 		lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		live, ok := s.sup.liveAgents(lctx)
+		live, ok := s.currentSuper().liveAgents(lctx)
 		cancel()
 		if ok {
 			if a, alive := live[candName]; alive && a.Status != "blocked" && (a.Ready || a.Status == "idle" || a.Status == "done") {
@@ -245,7 +246,7 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 		if err := ctx.Err(); err != nil {
 			return nil, http.StatusRequestTimeout, err
 		}
-		d, err := s.ext.queueActionDraft(c.ID, via, target, prompt, body.continuation, authScope, body.draftMachine)
+		d, err := extHost.queueActionDraft(c.ID, via, target, prompt, body.continuation, authScope, body.draftMachine)
 		if err != nil {
 			return nil, http.StatusInternalServerError, err
 		}
@@ -255,7 +256,7 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 		return s.waitInboxDraft(ctx, d)
 	}
 
-	d, err := s.ext.newDraft(c.ID, via)
+	d, err := extHost.newDraft(c.ID, via)
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
@@ -264,18 +265,20 @@ func (s *Server) startInboxDraft(ctx context.Context, body inboxDraftRequest) (*
 	commitErr := sup.commitTriggerLocked(t, th, nil, nil)
 	sup.mu.Unlock()
 	if commitErr != nil {
-		s.ext.completeDraft(d.ID, "", commitErr.Error())
+		extHost.completeDraft(d.ID, "", commitErr.Error())
 		return nil, http.StatusInternalServerError, commitErr
 	}
 
-	s.ext.draftMu.Lock()
+	extHost.draftMu.Lock()
 	d.triggerID = t.ID
-	s.ext.draftMu.Unlock()
+	extHost.draftMu.Unlock()
 
 	return s.waitInboxDraft(ctx, d)
 }
 
 func (s *Server) applyScopedDraftContext(c InboxConv, scope extCallerScope, cont *draftContinuation, q *ContextQuery) (*draftAuthScope, error) {
+	curSup := s.currentSuper()
+	extHost := s.currentExt()
 	if cont == nil || scope.Who == "" || cont.Target != scope.Who ||
 		!scope.AllowedConvs[c.ID] || !scope.AllowedThreads[cont.Thread] {
 		return nil, extproto.Errorf(errScopeRefused, "外部或受限会话不能越权起草草稿")
@@ -290,7 +293,7 @@ func (s *Server) applyScopedDraftContext(c InboxConv, scope extCallerScope, cont
 	}
 
 	var anchorTrigger *Trigger
-	if cont.Request != nil && cont.Request.ID != "" && s.sup != nil {
+	if cont.Request != nil && cont.Request.ID != "" && curSup != nil {
 		sup := s.currentSuper()
 		sup.mu.Lock()
 		anchorTrigger = sup.callerTriggerLocked(cont.Request.ID)
@@ -322,7 +325,7 @@ func (s *Server) applyScopedDraftContext(c InboxConv, scope extCallerScope, cont
 		}
 	}
 
-	roots, threads := s.ext.resolvedAllowedTopics(c, scope)
+	roots, threads := extHost.resolvedAllowedTopics(c, scope)
 	topicLocked := len(roots) > 0 || len(threads) > 0
 	var reqTopicID, reqThreadID string
 	if topicLocked {
@@ -348,8 +351,8 @@ func (s *Server) applyScopedDraftContext(c InboxConv, scope extCallerScope, cont
 			}
 		}
 		var localHints []InboxMsg
-		if s.ext != nil && s.ext.store != nil {
-			localHints = s.ext.store.msgs(c.ID, time.Time{})
+		if extHost != nil && s.currentExt().store != nil {
+			localHints = extHost.store.msgs(c.ID, time.Time{})
 		}
 		norm := normalizeTopicQuery(c, ContextQuery{TopicID: reqTopicID}, localHints, nil, false)
 		reqTopicID, reqThreadID = norm.TopicID, norm.ThreadID
@@ -371,8 +374,8 @@ func (s *Server) applyScopedDraftContext(c InboxConv, scope extCallerScope, cont
 	}
 
 	now := time.Now()
-	if s.sup != nil {
-		now = s.sup.now()
+	if curSup != nil {
+		now = curSup.now()
 	}
 	minTime := now.Add(-time.Duration(contextMaxDays) * 24 * time.Hour)
 	if scope.Tier == callerTierScopedExt {
@@ -412,7 +415,7 @@ func (s *Server) waitInboxDraft(ctx context.Context, d *inboxDraft) (*inboxDraft
 	case <-timer.C:
 	case <-ctx.Done():
 	}
-	cur, err := s.ext.lookupDraft(d.ID)
+	cur, err := s.currentExt().lookupDraft(d.ID)
 	if err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
@@ -422,7 +425,7 @@ func (s *Server) waitInboxDraft(ctx context.Context, d *inboxDraft) (*inboxDraft
 // inboxDraftGet handles GET /api/inbox/draft?id=...: polls a pending AI draft.
 func (s *Server) inboxDraftGet(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
-	d, err := s.ext.lookupDraft(id)
+	d, err := s.currentExt().lookupDraft(id)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": "读取草稿失败"})
 		log.Printf("read draft %s: %v", id, err)
@@ -452,10 +455,11 @@ func (s *Server) writeInboxDraft(w http.ResponseWriter, d *inboxDraft) {
 }
 
 func (s *Server) buildDraftPrompt(c InboxConv, msgs []InboxMsg, hint, tone, currentDraft string, files []string) string {
+	extHost := s.currentExt()
 	var recalled map[string]bool
-	if s != nil && s.ext != nil && s.ext.store != nil && c.ID != "" {
+	if s != nil && extHost != nil && extHost.store != nil && c.ID != "" {
 		var err error
-		recalled, err = s.ext.store.recalledMsgIDs(c.ID, s.ext.contextResolver().nowTime(time.Time{}))
+		recalled, err = extHost.store.recalledMsgIDs(c.ID, extHost.contextResolver().nowTime(time.Time{}))
 		if err != nil {
 			log.Printf("inbox draft %s: read recalls: %v", c.ID, err)
 		}
@@ -471,8 +475,8 @@ func (s *Server) buildDraftPrompt(c InboxConv, msgs []InboxMsg, hint, tone, curr
 		UnknownLabel: "对方",
 	}
 	var outMap outboxIDMap
-	if s != nil && s.ext != nil && s.ext.store != nil && c.ID != "" {
-		outMap, _ = s.ext.store.outboxNativeIDMapContext(context.Background(), c.ID)
+	if s != nil && extHost != nil && extHost.store != nil && c.ID != "" {
+		outMap, _ = extHost.store.outboxNativeIDMapContext(context.Background(), c.ID)
 	}
 	win := resolveLocalContext(c, msgs, q, false, func(id string) bool {
 		return id != "" && recalled[id]
@@ -481,6 +485,7 @@ func (s *Server) buildDraftPrompt(c InboxConv, msgs []InboxMsg, hint, tone, curr
 }
 
 func (s *Server) buildDraftPromptWindow(c InboxConv, win ContextWindow, hint, tone, currentDraft string, files []string) string {
+	extHost := s.currentExt()
 	cv := s.convView(c)
 	var b strings.Builder
 	fmt.Fprintf(&b, "会话：%s · %s\n", cv.Label, cv.Name)
@@ -498,8 +503,8 @@ func (s *Server) buildDraftPromptWindow(c InboxConv, win ContextWindow, hint, to
 	default:
 		b.WriteString("风格要求：自然简洁，像本人日常在群里/私聊里说话\n")
 	}
-	if (c.Ext == larkxID || c.Ext == larkBotID) && s.ext != nil {
-		if personalTone := s.ext.larkPersonalTone(); personalTone != "" {
+	if (c.Ext == larkxID || c.Ext == larkBotID) && extHost != nil {
+		if personalTone := extHost.larkPersonalTone(); personalTone != "" {
 			fmt.Fprintf(&b, "个人口吻参考（自然融入即可，不必生硬套用；若与本次风格要求或意图冲突，以本次要求为准）：\n%s\n", personalTone)
 		}
 	}

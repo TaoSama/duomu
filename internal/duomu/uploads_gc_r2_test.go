@@ -33,7 +33,7 @@ func TestUploadsGCR2P0HTTPDeleteSwitchBoolCombinations(t *testing.T) {
 
 	srv := &Server{token: "r2-http-tok", home: dir}
 	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}, searchHashes: map[string]string{}, startedAt: now}
-	srv.sup = sp
+	srv.setSuper(sp)
 	srv.auths = newAuth(db, "r2-http-tok")
 	handler := srv.Routes()
 
@@ -453,7 +453,7 @@ func TestUploadsGCR2P1HeadFileUploadExistsEndpoint(t *testing.T) {
 
 	srv := &Server{token: "head-tok", home: dir}
 	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}, searchHashes: map[string]string{}, startedAt: now}
-	srv.sup = sp
+	srv.setSuper(sp)
 	srv.auths = newAuth(db, "head-tok")
 	handler := srv.Routes()
 

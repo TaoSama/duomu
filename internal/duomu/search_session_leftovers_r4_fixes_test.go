@@ -46,7 +46,7 @@ func TestSearchLeftoversR4P1_ExternalSubscriberStopPreservesExclusion(t *testing
 
 	t.Run("stop_lifecycle_preserves_external_subscriber_exclusion", func(t *testing.T) {
 		hubSrv, _, _ := newR1TestHub(t)
-		sp := hubSrv.sup
+		sp := hubSrv.currentSuper()
 		now := time.Now()
 
 		extSubUUID := "aaaa4444-1111-4111-8111-000000000001"
@@ -172,7 +172,7 @@ func TestSearchLeftoversR4P1_ExternalSubscriberStopPreservesExclusion(t *testing
 
 	t.Run("unsubscribe_and_hibernate_preserve_exclusion", func(t *testing.T) {
 		hubSrv, _, _ := newR1TestHub(t)
-		sp := hubSrv.sup
+		sp := hubSrv.currentSuper()
 		routes := hubSrv.Routes()
 		now := time.Now()
 
@@ -245,7 +245,7 @@ func TestSearchLeftoversR4P1_ExternalSubscriberStopPreservesExclusion(t *testing
 
 	t.Run("external_trigger_delivery_persists_exclusion", func(t *testing.T) {
 		hubSrv, _, _ := newR1TestHub(t)
-		sp := hubSrv.sup
+		sp := hubSrv.currentSuper()
 		now := time.Now()
 
 		delivUUID := "cccc4444-1111-4111-8111-000000000001"
@@ -294,7 +294,7 @@ func TestSearchLeftoversR4P1_ExternalSubscriberStopPreservesExclusion(t *testing
 
 	t.Run("upgrade_backfill_marks_historical_external_targets_only", func(t *testing.T) {
 		hubSrv, _, _ := newR1TestHub(t)
-		sp := hubSrv.sup
+		sp := hubSrv.currentSuper()
 		now := time.Now()
 
 		legacyExtUUID := "dddd4444-1111-4111-8111-000000000001"

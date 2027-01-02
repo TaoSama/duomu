@@ -27,7 +27,7 @@ func (p *kbPlacement) serveForgetSource(w http.ResponseWriter, r *http.Request, 
 
 	view := p.view.Load()
 	switch {
-	case !p.host.sup.kb.currentSettings().Enabled:
+	case !p.host.currentSuper().kb.currentSettings().Enabled:
 		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
 		return
 	case view.Stage != kbPlacementReady:
@@ -63,7 +63,7 @@ func (p *kbPlacement) serveForgetSource(w http.ResponseWriter, r *http.Request, 
 
 func (p *kbPlacement) clearIngressSource(r *http.Request, source string) error {
 	ctx := r.Context()
-	tx, err := p.host.sup.db.BeginTx(ctx, nil)
+	tx, err := p.host.currentSuper().db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

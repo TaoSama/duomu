@@ -213,7 +213,7 @@ func TestRemoteSpawnResolvesCodexAliasEffort(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sup = sp
+	s.setSuper(sp)
 	alias, ok := parseLauncher("codex62", "codex -m gpt-6.2-sol")
 	if !ok {
 		t.Fatal("invalid test alias")

@@ -293,6 +293,7 @@ func recordSessionSearchDeleteTx(ctx context.Context, tx *sql.Tx, machine, kind,
 }
 
 func (s *Server) afterSessionSearchDeleteCommitted(ctx context.Context, machine, kind, session, key string) {
+	curSup := s.currentSuper()
 	if s == nil || key == "" {
 		return
 	}
@@ -310,11 +311,11 @@ func (s *Server) afterSessionSearchDeleteCommitted(ctx context.Context, machine,
 	idx.invalidateStatsCache()
 	s.lifecycleVersion.Add(1)
 
-	if machine != "" && s.sup != nil && s.sup.db != nil {
+	if machine != "" && curSup != nil && s.currentSuper().db != nil {
 		rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		if err := s.deliverNodeDeleteSessionSearch(rpcCtx, machine, kind, session); err == nil {
-			_, _ = s.sup.db.Exec(`DELETE FROM search_session_delete_outbox WHERE session_key = ?`, key)
+			_, _ = curSup.db.Exec(`DELETE FROM search_session_delete_outbox WHERE session_key = ?`, key)
 		} else {
 			log.Printf("search: remote delete queued in outbox for %s (%s): %v", machine, key, err)
 		}
@@ -326,6 +327,7 @@ func (s *Server) afterSessionSearchDeleteCommitted(ctx context.Context, machine,
 // synchronous delivery to the owning node, retaining the outbox entry for retry
 // on reconnect if the node is offline or fails to confirm.
 func (s *Server) recordAndDeleteSessionSearch(ctx context.Context, machine, kind, session string) error {
+	curSup := s.currentSuper()
 	if s == nil || session == "" {
 		return nil
 	}
@@ -335,10 +337,10 @@ func (s *Server) recordAndDeleteSessionSearch(ctx context.Context, machine, kind
 	if kind == "" {
 		return nil
 	}
-	if s.sup == nil || s.sup.db == nil {
+	if curSup == nil || s.currentSuper().db == nil {
 		return nil
 	}
-	tx, err := s.sup.db.BeginTx(ctx, nil)
+	tx, err := curSup.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -372,13 +374,14 @@ func (s *Server) deliverNodeDeleteSessionSearch(ctx context.Context, machine, ki
 // deletions queued while machine was offline or unreachable, clearing each
 // outbox row only after the node confirms HTTP 200.
 func (s *Server) drainNodeSearchDeleteOutbox(machine string) {
-	if s == nil || s.node || s.sup == nil || s.sup.db == nil || machine == "" {
+	curSup := s.currentSuper()
+	if s == nil || s.node || curSup == nil || s.currentSuper().db == nil || machine == "" {
 		return
 	}
 	type pendingDel struct {
 		key, kind, session string
 	}
-	rows, err := s.sup.db.Query(`SELECT session_key, kind, session FROM search_session_delete_outbox WHERE machine = ?`, machine)
+	rows, err := curSup.db.Query(`SELECT session_key, kind, session FROM search_session_delete_outbox WHERE machine = ?`, machine)
 	if err != nil {
 		return
 	}
@@ -398,7 +401,7 @@ func (s *Server) drainNodeSearchDeleteOutbox(machine string) {
 			log.Printf("search: outbox retry %s on %s failed: %v", d.key, machine, err)
 			continue
 		}
-		_, _ = s.sup.db.Exec(`DELETE FROM search_session_delete_outbox WHERE session_key = ?`, d.key)
+		_, _ = curSup.db.Exec(`DELETE FROM search_session_delete_outbox WHERE session_key = ?`, d.key)
 	}
 }
 

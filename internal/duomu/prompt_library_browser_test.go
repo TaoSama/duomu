@@ -28,7 +28,7 @@ func TestPromptLibraryBrowser(t *testing.T) {
 	sp.s.token = token
 	sp.s.web = web.FS
 	sp.s.auths = newAuth(sp.db, token)
-	sp.s.ext = newExtHost(sp.s, sp, sp.dir)
+	sp.s.setExt(newExtHost(sp.s, sp, sp.dir))
 
 	listenAddr := os.Getenv("COLLIE_TEST_LISTEN_ADDR")
 	if listenAddr == "" {

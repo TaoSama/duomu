@@ -45,7 +45,8 @@ func (w *Worker) clearConvProgressState() {
 // after 40s then refreshes it in place at most once per minute). It never
 // reads the terminal or lets the agent send its own intermediate narration.
 func (sp *Super) sendConvProgress() {
-	if sp == nil || sp.s == nil || sp.s.ext == nil {
+	ext := sp.extHost()
+	if sp == nil || ext == nil || ext.isStopped() || sp.lifetime().Err() != nil {
 		return
 	}
 	now := sp.now()
@@ -84,9 +85,9 @@ func (sp *Super) sendConvProgress() {
 		n := attempt.notice
 		switch {
 		case n.larkx && n.editMsgID != "":
-			go sp.s.ext.editLarkProgress(n.convID, n.trigger, n.editRef, n.editMsgID, n.text)
+			go ext.editLarkProgress(n.convID, n.trigger, n.editRef, n.editMsgID, n.text)
 		case n.larkx:
-			out, reused, err := sp.s.ext.sendOutAutoProgress(n.thread, n.text, n.trigger)
+			out, reused, err := ext.sendOutAutoProgress(n.thread, n.text, n.trigger)
 			if err != nil {
 				log.Printf("worker %s: queue larkx progress placeholder: %v", n.worker, err)
 				continue
@@ -94,11 +95,11 @@ func (sp *Super) sendConvProgress() {
 			if out != nil {
 				sp.recordConvProgressOutbox(n.worker, n.convID, n.trigger, out.Ref)
 				if reused && out.State == extproto.DeliverySent && out.MessageID != "" && !out.ProgressRecalled {
-					go sp.s.ext.editLarkProgress(n.convID, n.trigger, out.Ref, out.MessageID, n.text)
+					go ext.editLarkProgress(n.convID, n.trigger, out.Ref, out.MessageID, n.text)
 				}
 			}
 		default:
-			if _, err := sp.s.ext.sendOutMessage(n.thread, n.text, extproto.KindProgress, runInfo{}, n.trigger, nil, nil); err != nil {
+			if _, err := ext.sendOutMessage(n.thread, n.text, extproto.KindProgress, runInfo{}, n.trigger, nil, nil); err != nil {
 				log.Printf("worker %s: queue conversation progress: %v", n.worker, err)
 			}
 		}
@@ -204,11 +205,13 @@ func (sp *Super) prepareConvProgressLocked(name string, now time.Time) (convProg
 	if isLarkx {
 		editRef, editMsgID := w.ConvProgressRef, w.ConvProgressMsgID
 		var existing *OutboxItem
-		if editRef != "" {
-			existing = sp.s.ext.store.out(editRef)
-		}
-		if existing == nil {
-			existing = sp.s.ext.store.autoProgressOut(convID, w.ConvTrigger)
+		if ext := sp.extHost(); ext != nil {
+			if editRef != "" {
+				existing = ext.store.out(editRef)
+			}
+			if existing == nil {
+				existing = ext.store.autoProgressOut(convID, w.ConvTrigger)
+			}
 		}
 		if existing != nil {
 			if w.ConvProgressRef != existing.Ref {
@@ -322,10 +325,11 @@ func (sp *Super) recordConvProgressOutbox(workerName, convID, trigger, ref strin
 	var recallMsgID string
 	sp.mu.Lock()
 	if cur := sp.st.Workers[workerName]; cur != nil && !cur.Ended && !cur.Stopped && cur.ConvTrigger == trigger {
+		ext := sp.extHost()
 		if cur.ConvProgressRef == "" {
 			cur.ConvProgressRef = ref
-			if sp.s != nil && sp.s.ext != nil {
-				if stored := sp.s.ext.store.out(ref); stored != nil && stored.State == extproto.DeliverySent && stored.MessageID != "" {
+			if ext != nil {
+				if stored := ext.store.out(ref); stored != nil && stored.State == extproto.DeliverySent && stored.MessageID != "" {
 					cur.ConvProgressMsgID = stored.MessageID
 				}
 			}
@@ -334,20 +338,21 @@ func (sp *Super) recordConvProgressOutbox(workerName, convID, trigger, ref strin
 				log.Printf("worker %s: save progress placeholder ref: %v", workerName, err)
 			}
 		}
-	} else if sp.s != nil && sp.s.ext != nil {
-		if stored := sp.s.ext.store.out(ref); stored != nil && stored.State == extproto.DeliverySent && stored.MessageID != "" {
+	} else if ext := sp.extHost(); ext != nil {
+		if stored := ext.store.out(ref); stored != nil && stored.State == extproto.DeliverySent && stored.MessageID != "" {
 			recallMsgID = stored.MessageID
 		}
 	}
 	sp.mu.Unlock()
-	if recallMsgID != "" && sp.s != nil && sp.s.ext != nil {
-		sp.s.ext.store.enqueueProgressRecall(convID, recallMsgID, ref, trigger, sp.now())
-		go sp.s.ext.recallLarkProgress(convID, ref, recallMsgID)
+	if ext := sp.extHost(); recallMsgID != "" && ext != nil && !ext.isStopped() && sp.lifetime().Err() == nil {
+		ext.store.enqueueProgressRecall(convID, recallMsgID, ref, trigger, sp.now())
+		go ext.recallLarkProgress(convID, ref, recallMsgID)
 	}
 }
 
 func (sp *Super) cleanupConvProgressAsync(convID, triggerID, ref, msgID string) {
-	if sp == nil || sp.s == nil || sp.s.ext == nil || !strings.HasPrefix(convID, larkxID+":") {
+	ext := sp.extHost()
+	if sp == nil || ext == nil || ext.isStopped() || sp.lifetime().Err() != nil || !strings.HasPrefix(convID, larkxID+":") {
 		return
 	}
 	if msgID == "" && ref == "" && triggerID == "" {
@@ -358,24 +363,27 @@ func (sp *Super) cleanupConvProgressAsync(convID, triggerID, ref, msgID string) 
 	now := sp.now()
 	id := msgID
 	if id == "" && ref != "" {
-		if stored := sp.s.ext.store.out(ref); stored != nil && stored.State == extproto.DeliverySent && !stored.ProgressRecalled {
+		if stored := ext.store.out(ref); stored != nil && stored.State == extproto.DeliverySent && !stored.ProgressRecalled {
 			id = stored.MessageID
 		}
 	}
 	if id != "" {
-		sp.s.ext.store.enqueueProgressRecall(convID, id, ref, triggerID, now)
+		ext.store.enqueueProgressRecall(convID, id, ref, triggerID, now)
 	} else if triggerID != "" {
-		for _, p := range sp.s.ext.store.sentAutoProgressOuts(convID, triggerID) {
-			sp.s.ext.store.enqueueProgressRecall(p.Conv, p.MessageID, p.Ref, p.Trigger, now)
+		for _, p := range ext.store.sentAutoProgressOuts(convID, triggerID) {
+			ext.store.enqueueProgressRecall(p.Conv, p.MessageID, p.Ref, p.Trigger, now)
 		}
 	}
-	go func() {
+	go func(ext *extHost) {
+		if ext.isStopped() || sp.lifetime().Err() != nil {
+			return
+		}
 		if id != "" {
-			sp.s.ext.recallLarkProgress(convID, ref, id)
+			ext.recallLarkProgress(convID, ref, id)
 			return
 		}
 		if triggerID != "" {
-			sp.s.ext.recallLarkProgressForTrigger(convID, triggerID)
+			ext.recallLarkProgressForTrigger(convID, triggerID)
 		}
-	}()
+	}(ext)
 }

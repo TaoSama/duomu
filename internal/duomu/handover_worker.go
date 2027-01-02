@@ -13,7 +13,7 @@ import (
 // report/subscription loop. The new worker gets the bounded brief as its task
 // and never resumes the native conversation.
 func (s *Server) switchHandoverWorker(ctx context.Context, src *agentSwitchSource, req agentSwitchRequest, targetMachine, targetCwd, prompt string, brief handoverBrief) (int, map[string]any, *handoverError) {
-	sp := s.sup
+	sp := s.currentSuper()
 	if sp == nil || src.worker == nil {
 		return 500, nil, handoverErr(500, "super_unavailable", "worker 调度不可用")
 	}

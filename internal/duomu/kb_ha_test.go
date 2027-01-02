@@ -12,7 +12,7 @@ import (
 func kbHASnapshot(t *testing.T, s *Server) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "herd.db.snap")
-	if _, err := s.sup.db.Exec("VACUUM INTO ?", path); err != nil {
+	if _, err := s.currentSuper().db.Exec("VACUUM INTO ?", path); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -21,7 +21,7 @@ func kbHASnapshot(t *testing.T, s *Server) string {
 func kbHAVersionedSnapshot(t *testing.T, s *Server, dir string, epoch, seq uint64) string {
 	t.Helper()
 	path := filepath.Join(dir, "kb-"+randomToken()+".snap")
-	if _, err := s.sup.db.Exec("VACUUM INTO ?", path); err != nil {
+	if _, err := s.currentSuper().db.Exec("VACUUM INTO ?", path); err != nil {
 		t.Fatal(err)
 	}
 	tree, err := encodeHARouterTree(nil, nil)
@@ -40,7 +40,7 @@ func kbHAInstall(t *testing.T, s *Server, src string) {
 	if err := s.reloadFromHASnapshot(src); err != nil {
 		t.Fatal(err)
 	}
-	active := s.sup
+	active := s.currentSuper()
 	waitSearchBackfillEnd(t, active)
 	t.Cleanup(func() {
 		active.releaseHubLiveLock()
@@ -77,7 +77,7 @@ func TestKBHAPromotionFailbackRestart(t *testing.T) {
 	check := func(s *Server, mux http.Handler) {
 		t.Helper()
 		stepKBPlacement(t, s.kbPlacement)
-		rec, err := readKBPlacement(s.sup.db)
+		rec, err := readKBPlacement(s.currentSuper().db)
 		if err != nil || rec.Epoch != 2 || rec.Machine != machine.ID || rec.Stage != kbPlacementReady {
 			t.Fatalf("lost remote owner: %+v, %v", rec, err)
 		}
@@ -126,7 +126,7 @@ func TestKBHAConflictingSnapshotKeepsOldDB(t *testing.T) {
 			t.Fatalf("accepted %+v", rec)
 		}
 		current, err := readKBPlacement(sp.db)
-		if err != nil || current.Machine != machine.ID || current.Epoch != 2 || sp.s.sup != sp {
+		if err != nil || current.Machine != machine.ID || current.Epoch != 2 || sp.s.currentSuper() != sp {
 			t.Fatalf("damaged old DB: %+v, %v", current, err)
 		}
 	}

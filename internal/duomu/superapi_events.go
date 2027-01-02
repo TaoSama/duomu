@@ -40,7 +40,7 @@ func summarizeTimers(ts []*Timer) timerSummary {
 
 func (s *Server) superTimers(w http.ResponseWriter, r *http.Request) {
 	allowWatches := s.canAccessWatches(r)
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	ts := sp.st.Timers
@@ -205,6 +205,7 @@ func shouldRecomputeTimerNext(t *Timer, spec string, next time.Time, hasExplicit
 }
 
 func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	var body struct {
 		Spec     string       `json:"spec"`
 		At       string       `json:"at"`
@@ -230,7 +231,7 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 	if !s.memberTurnMayUse(w, r, body.Thread) {
 		return
 	}
-	spec, next, zoneID, err := parseTimerSchedule(body.Spec, body.At, body.Timezone, body.TZOffset, s.sup.now())
+	spec, next, zoneID, err := parseTimerSchedule(body.Spec, body.At, body.Timezone, body.TZOffset, curSup.now())
 	if err != nil || strings.TrimSpace(body.Text) == "" {
 		msg := "text is required"
 		if err != nil {
@@ -260,16 +261,17 @@ func (s *Server) superAddTimer(w http.ResponseWriter, r *http.Request) {
 		wakeOn, wakeRe = &norm, re
 	}
 	actionScope := s.promiseActionScope(r)
-	out, err := s.sup.addTimerDurableWithTopic(spec, body.Thread, body.Target, body.Text, owner, zoneID, next, wakeOn, wakeRe, body.Topic, body.Title, owned.OwnerRequest)
+	out, err := curSup.addTimerDurableWithTopic(spec, body.Thread, body.Target, body.Text, owner, zoneID, next, wakeOn, wakeRe, body.Topic, body.Title, owned.OwnerRequest)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
 	}
-	s.sup.recordPromiseAction(actionScope, promiseActionTimer)
+	curSup.recordPromiseAction(actionScope, promiseActionTimer)
 	writeJSON(w, 200, out)
 }
 
 func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	id := r.PathValue("id")
 	var body struct {
 		Spec     *string       `json:"spec"`
@@ -298,7 +300,7 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 	)
 	if body.Spec != nil {
 		var err error
-		spec, next, zoneID, err = parseTimerSchedule(*body.Spec, body.At, body.Timezone, body.TZOffset, s.sup.now())
+		spec, next, zoneID, err = parseTimerSchedule(*body.Spec, body.At, body.Timezone, body.TZOffset, curSup.now())
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"error": err.Error()})
 			return
@@ -328,7 +330,7 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 		body.Thread, body.Target = &thread, &target
 	}
 	turn, memberTurn := s.memberTurn(r)
-	sp := s.sup
+	sp := curSup
 	now := sp.now()
 	sp.mu.Lock()
 	for _, t := range sp.st.Timers {
@@ -468,7 +470,7 @@ func (s *Server) superUpdateTimer(w http.ResponseWriter, r *http.Request) {
 func (s *Server) superPauseTimer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	_, watchStatus := s.watchCaller(r)
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	now := sp.now()
 	for _, t := range sp.st.Timers {
@@ -526,7 +528,7 @@ func (s *Server) superPauseTimer(w http.ResponseWriter, r *http.Request) {
 func (s *Server) superResumeTimer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	_, watchStatus := s.watchCaller(r)
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	now := sp.now()
 	for _, t := range sp.st.Timers {
@@ -641,7 +643,7 @@ func (s *Server) superResumeTimer(w http.ResponseWriter, r *http.Request) {
 func (s *Server) superDeleteTimer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	_, watchStatus := s.watchCaller(r)
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	for i, t := range sp.st.Timers {
@@ -740,7 +742,7 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) acceptWebhook(w http.ResponseWriter, src, thread, from, text, idem string) {
-	t, err := s.sup.ingestDurable("webhook:"+src, thread, from, text, idem, "", "")
+	t, err := s.currentSuper().ingestDurable("webhook:"+src, thread, from, text, idem, "", "")
 	writeWebhookReceipt(w, t, err)
 }
 

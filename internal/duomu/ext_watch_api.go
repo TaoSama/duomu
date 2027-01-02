@@ -26,6 +26,7 @@ const watchPaneHeader = "X-Duomu-Pane"
 // Any other paired machine or worker receives 403 Forbidden; unauthenticated
 // callers receive 401 Unauthorized.
 func (s *Server) watchCaller(r *http.Request) (owner string, status int) {
+	curSup := s.currentSuper()
 	if bc, isBound, valid := s.boundCaller(r); isBound {
 		if !valid {
 			return "", http.StatusUnauthorized
@@ -35,10 +36,10 @@ func (s *Server) watchCaller(r *http.Request) (owner string, status int) {
 				return sc.Who, http.StatusOK
 			}
 		}
-		if bc.Kind != "router" || s.sup == nil {
+		if bc.Kind != "router" || curSup == nil {
 			return "", http.StatusForbidden
 		}
-		if bc.Machine != s.sup.routerOn() {
+		if bc.Machine != curSup.routerOn() {
 			return "", http.StatusForbidden
 		}
 		who, external, worker := s.classifyPaneCaller(r, "", true)
@@ -50,7 +51,7 @@ func (s *Server) watchCaller(r *http.Request) (owner string, status int) {
 	master, d := s.identity(r)
 	pane := strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader))
 	if master {
-		if pane != "" && s.sup != nil {
+		if pane != "" && curSup != nil {
 			who, external, worker := s.classifyPaneCaller(r, pane, true)
 			if worker || external {
 				return "", http.StatusForbidden
@@ -67,7 +68,7 @@ func (s *Server) watchCaller(r *http.Request) (owner string, status int) {
 	if d.Kind == "browser" {
 		return "browser:" + d.ID, http.StatusOK
 	}
-	if d.Kind == "machine" && pane != "" && s.sup != nil && d.ID == s.sup.routerOn() {
+	if d.Kind == "machine" && pane != "" && curSup != nil && d.ID == s.currentSuper().routerOn() {
 		who, external, worker := s.classifyPaneCaller(r, pane, true)
 		if who == routerName && !worker && !external {
 			return routerName, http.StatusOK
@@ -103,13 +104,14 @@ func (s *Server) authorizeWatch(w http.ResponseWriter, r *http.Request) (string,
 }
 
 func (s *Server) superWatches(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	if _, ok := s.authorizeWatch(w, r); !ok {
 		return
 	}
 	q := r.URL.Query()
 	includeAll := q.Get("all") == "1" || q.Get("all") == "true"
 	win := normalizeStatsWindow(q.Get("window"))
-	watches, wakeTimers := s.sup.listWatches(includeAll, q.Get("channel"), q.Get("kind"))
+	watches, wakeTimers := curSup.listWatches(includeAll, q.Get("channel"), q.Get("kind"))
 	if watches == nil {
 		watches = []*ExtWatchRule{}
 	}
@@ -120,7 +122,7 @@ func (s *Server) superWatches(w http.ResponseWriter, r *http.Request) {
 	for _, item := range watches {
 		ruleIDs = append(ruleIDs, item.ID)
 	}
-	perRule, totalStats, err := s.sup.watchStatsByWindow(ruleIDs, win)
+	perRule, totalStats, err := curSup.watchStatsByWindow(ruleIDs, win)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": err.Error()})
 		return
@@ -131,7 +133,7 @@ func (s *Server) superWatches(w http.ResponseWriter, r *http.Request) {
 		"window":             win,
 		"stats":              perRule,
 		"total_stats":        totalStats,
-		"semantic_readiness": s.sup.semanticReadiness(),
+		"semantic_readiness": curSup.semanticReadiness(),
 	})
 }
 
@@ -145,7 +147,7 @@ func (s *Server) superAddWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.Owner = owner
-	rule, timer, err := s.sup.addWatch(body)
+	rule, timer, err := s.currentSuper().addWatch(body)
 	if err != nil {
 		status := 400
 		if errors.Is(err, errSemanticUnavailable) {
@@ -170,7 +172,7 @@ func (s *Server) superUpdateWatch(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	rule, found, err := s.sup.updateWatch(id, body)
+	rule, found, err := s.currentSuper().updateWatch(id, body)
 	if !found {
 		writeJSON(w, 404, map[string]any{"error": "no watch " + id})
 		return
@@ -191,7 +193,7 @@ func (s *Server) superDeleteWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	deletedTimer, found, err := s.sup.deleteWatch(id)
+	deletedTimer, found, err := s.currentSuper().deleteWatch(id)
 	if !found {
 		writeJSON(w, 404, map[string]any{"error": "no watch " + id})
 		return
@@ -269,10 +271,10 @@ func (sp *Super) addWatch(spec watchCreateSpec) (*ExtWatchRule, *Timer, error) {
 		return nil, nil, err
 	}
 	if action == watchActionSemantic && kind == watchKindRule && isV7SemanticPayload(spec.Filter, spec.Semantic) &&
-		sp.s != nil && sp.s.ext != nil && sp.s.ext.smallModel != nil {
+		sp.s != nil && sp.extHost() != nil && sp.extHost().smallModel != nil {
 		cfg := parseWatchSemanticConfig(spec.Semantic)
 		if cfg.ProviderID != "" {
-			resolved, err := sp.s.ext.smallModel.validateModelSelection(cfg.ProviderID, cfg.Model)
+			resolved, err := sp.extHost().smallModel.validateModelSelection(cfg.ProviderID, cfg.Model)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -629,10 +631,10 @@ func (sp *Super) updateWatch(id string, spec watchUpdateSpec) (*ExtWatchRule, bo
 	}
 	if cp.Action == watchActionSemantic && cp.Kind == watchKindRule && isV7SemanticPayload(cp.Filter, cp.Semantic) &&
 		(spec.Semantic != nil || (spec.Enabled != nil && *spec.Enabled)) &&
-		sp.s != nil && sp.s.ext != nil && sp.s.ext.smallModel != nil {
+		sp.s != nil && sp.extHost() != nil && sp.extHost().smallModel != nil {
 		cfg := parseWatchSemanticConfig(cp.Semantic)
 		if cfg.ProviderID != "" {
-			resolved, err := sp.s.ext.smallModel.validateModelSelection(cfg.ProviderID, cfg.Model)
+			resolved, err := sp.extHost().smallModel.validateModelSelection(cfg.ProviderID, cfg.Model)
 			if err != nil {
 				return nil, true, err
 			}

@@ -100,6 +100,7 @@ func (g *dialogSubmissions) claim(pane, skipSig string) (map[string]time.Time, f
 }
 
 func (s *Server) submitDialog(ctx context.Context, pane string, selection dialogSelection, olderNode bool) (dialogPick, error) {
+	curSup := s.currentSuper()
 	redraw, release, err := s.dialogs.claim(pane, "")
 	if err != nil {
 		return dialogPick{}, err
@@ -133,7 +134,7 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 	if _, guarded := redraw[sig]; guarded || !matches {
 		return dialogPick{}, errNotAsking
 	}
-	if s.sup != nil {
+	if curSup != nil {
 		a = s.presentApproval(a, pane)
 	}
 	c, ok := selection.pick(a)
@@ -152,8 +153,8 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 	label := oneLine(c.Label)
 	createdFamily := ""
 	if !foldedRejection {
-		if s.sup != nil {
-			createdFamily, err = s.sup.authorizeDialogPick(selection.By, a, &c)
+		if curSup != nil {
+			createdFamily, err = curSup.authorizeDialogPick(selection.By, a, &c)
 			if err != nil {
 				return dialogPick{}, err
 			}
@@ -165,7 +166,7 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 		if createdFamily == "" {
 			return cause
 		}
-		if rollbackErr := s.sup.revokeCommandFamily(createdFamily); rollbackErr != nil {
+		if rollbackErr := curSup.revokeCommandFamily(createdFamily); rollbackErr != nil {
 			return fmt.Errorf("%w; rolling back command family %s: %v", cause, createdFamily, rollbackErr)
 		}
 		return cause

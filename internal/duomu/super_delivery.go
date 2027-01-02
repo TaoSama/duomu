@@ -327,8 +327,8 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 	first := list[0]
 	var docAccount string
 	if first.DraftRequest != nil || first.LarkRequest != nil && first.LarkRequest.Doc != nil {
-		if sp.s != nil && sp.s.ext != nil {
-			docAccount = sp.s.ext.docAIAccount()
+		if sp.s != nil && sp.extHost() != nil {
+			docAccount = sp.extHost().docAIAccount()
 		}
 	}
 	var takeover uint64
@@ -337,11 +337,11 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 	}
 	var canceledDraftIDs []string
 	defer func() {
-		if len(canceledDraftIDs) == 0 || sp.s == nil || sp.s.ext == nil {
+		if len(canceledDraftIDs) == 0 || sp.s == nil || sp.extHost() == nil {
 			return
 		}
 		for _, draftID := range canceledDraftIDs {
-			sp.s.ext.completeDraft(draftID, "", draftAuthCanceled)
+			sp.extHost().completeDraft(draftID, "", draftAuthCanceled)
 		}
 	}()
 	sp.mu.Lock()
@@ -408,8 +408,8 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 		}
 	}
 	if t := policy; t.Source == larkSource || t.WatchOriginSource == larkSource {
-		if sp.s != nil && sp.s.ext != nil {
-			lark.instructions = sp.s.ext.larkInstructions()
+		if sp.s != nil && sp.extHost() != nil {
+			lark.instructions = sp.extHost().larkInstructions()
 			if t.Source == larkSource && t.LarkRequest.fromColleague() {
 				raw, err := kbKVString(sp.db, kbGroupSettingsKey)
 				if err == nil {
@@ -427,7 +427,7 @@ func (sp *Super) prepareDeliveryWithTail(target, pane string, list []*Trigger, t
 			botThread = t.WatchOriginThread
 		}
 		profile, accepted := sp.larkBotTargetProfileForThreadLocked(t, botThread, target)
-		if !accepted || sp.s.ext.larkBindingForThread(botThread) == nil ||
+		if !accepted || sp.extHost().larkBindingForThread(botThread) == nil ||
 			(t.WaitForConvWorker && sp.st.Workers[target].PaneID != pane) {
 			return larkDelivery{}, false, 0, false
 		}

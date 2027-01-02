@@ -17,7 +17,7 @@ func testLarkInboxActions(t *testing.T, s *Server) {
 	const group = "larkx:c_group"
 	const topics = "larkx:c_topics"
 	waitFor(t, "topic fixture in the inbox", func() bool {
-		_, ok := s.ext.store.conv(topics)
+		_, ok := s.currentExt().store.conv(topics)
 		return ok
 	})
 	type detail struct {

@@ -120,7 +120,7 @@ func (st *extStore) fileLarkDoc(m extproto.Message, src *extproto.LarkDocSource,
 					return err
 				}
 			}
-			if err := putInboxConv(tx, alias); err != nil {
+			if err := st.putConvTxLocked(tx, alias); err != nil {
 				return err
 			}
 		}
@@ -154,7 +154,7 @@ func (st *extStore) fileLarkDoc(m extproto.Message, src *extproto.LarkDocSource,
 			c.AtMe = c.AtMe || m.AtMe
 		}
 	}
-	if err := putInboxConv(tx, &c); err != nil {
+	if err := st.putConvTxLocked(tx, &c); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -249,7 +249,7 @@ func (st *extStore) changeLarkDocRead(id, notice string, ifCurrent *inboxReadPos
 			return err
 		}
 	}
-	if err := putInboxConv(tx, &c); err != nil {
+	if err := st.putConvTxLocked(tx, &c); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

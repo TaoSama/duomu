@@ -670,8 +670,9 @@ func (sp *seenPanes) finishSyncSampled(alive map[string]bool, answered map[strin
 }
 
 func (s *Server) supDB() *sql.DB {
-	if s.sup != nil {
-		return s.sup.db
+	curSup := s.currentSuper()
+	if curSup != nil {
+		return curSup.db
 	}
 	return nil
 }

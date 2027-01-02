@@ -393,10 +393,11 @@ func (s *Server) collectTaskProjects(ctx context.Context, snapshots []taskProjec
 }
 
 func (s *Server) enrichTaskPanelProjects(ctx context.Context, files []*memFile) {
+	curSup := s.currentSuper()
 	if ctx.Err() != nil {
 		return
 	}
-	snapshots := s.sup.taskProjectSnapshots(files)
+	snapshots := curSup.taskProjectSnapshots(files)
 	if !s.taskProjectScan.TryLock() {
 		s.applyCachedTaskProjects(snapshots)
 		return
@@ -407,7 +408,7 @@ func (s *Server) enrichTaskPanelProjects(ctx context.Context, files []*memFile) 
 		return
 	}
 
-	sp := s.sup
+	sp := curSup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	var toPersist []*TaskFollowup
@@ -436,7 +437,7 @@ func (s *Server) captureClosingTaskProjects(ctx context.Context, update *TaskUpd
 	if update.Action != "close" || !validTaskPath(update.Path) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	file := readMemFile(filepath.Join(sp.memDir(), update.Path))
 	if file == nil {
 		file = readMemFile(filepath.Join(sp.memDir(), taskArchivePath(update.Path)))

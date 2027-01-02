@@ -118,6 +118,7 @@ func (sp *Super) frozenApprovalOriginLocked(pane, sig string) *Quote {
 // presentApproval adds authenticated-page-only context and command actions.
 // The caller computes the signature from the raw approval before calling this.
 func (s *Server) presentApproval(a Approval, pane string, observations ...routerLoginObservation) Approval {
+	curSup := s.currentSuper()
 	a.Mark = classifyApprovalForKind(a, a.paneKind)
 	sig := askSig(a)
 	family, boundary := commandPresentation(a)
@@ -131,10 +132,10 @@ func (s *Server) presentApproval(a Approval, pane string, observations ...router
 			a.MessagePreview = p
 		}
 	}
-	if s.sup == nil {
+	if curSup == nil {
 		return a
 	}
-	sp := s.sup
+	sp := curSup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if len(observations) != 0 {
@@ -162,6 +163,7 @@ func (s *Server) presentApproval(a Approval, pane string, observations ...router
 // step remote cards could only show raw ids. The frozen origin still requires
 // the exact raw sig.
 func (s *Server) attachApprovalOrigin(raw []byte, pane, sigKey string) ([]byte, error) {
+	curSup := s.currentSuper()
 	var root map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &root); err != nil {
 		return nil, err
@@ -186,14 +188,14 @@ func (s *Server) attachApprovalOrigin(raw []byte, pane, sigKey string) ([]byte, 
 		}
 		approval["message_preview"] = encoded
 	}
-	if s.sup != nil {
+	if curSup != nil {
 		var sig string
 		sigRaw := root[sigKey]
 		if len(sigRaw) != 0 {
 			if err := json.Unmarshal(sigRaw, &sig); err != nil {
 				return nil, err
 			}
-			sp := s.sup
+			sp := curSup
 			sp.mu.Lock()
 			origin := sp.frozenApprovalOriginLocked(pane, sig)
 			sp.mu.Unlock()

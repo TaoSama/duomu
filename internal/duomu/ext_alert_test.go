@@ -14,11 +14,11 @@ func alertHost(t *testing.T, id string) (*extHost, *extRun) {
 	sp := newActivityTestSuper(t, time.Now())
 	sp.push = &webPush{subs: map[string]*pushSub{"test": {}}}
 	sp.st.Settings.NotifyWebhook = "https://example.invalid"
-	sp.s = &Server{sup: sp}
+	sp.s = withTestSuper(&Server{}, sp)
 	m := &ExtManifest{ID: id, Name: "Example"}
 	r := &extRun{man: m, proc: extProcState{State: extRunning}, status: extproto.Status{State: extproto.StateError, Error: "unknown flag: --slurp https://example.invalid/secret?token=private"}}
 	h := &extHost{s: sp.s, sp: sp, store: newExtStore(sp.db), cat: map[string]*ExtManifest{id: m}, sets: map[string]ExtSetting{id: {ID: id, Enabled: true}}, runs: map[string]*extRun{id: r}}
-	sp.s.ext = h
+	sp.s.setExt(h)
 	r.h = h
 	return h, r
 }

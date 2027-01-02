@@ -123,7 +123,8 @@ func (w *haStopwatch) end() (t HASwitchTiming, stopped bool) {
 // haPromoted is the answer of a standby that has taken over. That it has is what
 // counts, so the switch goes on without the steps if they cannot be read.
 type haPromoted struct {
-	Steps []HASwitchStep `json:"steps"`
+	Steps          []HASwitchStep `json:"steps"`
+	ReloadWarnings []string       `json:"reload_warnings,omitempty"`
 }
 
 const haStepsWait = 2 * time.Second

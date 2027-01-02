@@ -61,7 +61,7 @@ func readMemFile(path string) *memFile {
 }
 
 func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
-	sp := s.sup
+	sp := s.currentSuper()
 	switch r.URL.Query().Get("area") {
 	case "tasks":
 		if r.Context().Err() != nil {
@@ -111,7 +111,7 @@ func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 // with ?full=1 restoring full bodies, ?meta=1 returning metadata only, and
 // ?file=<path> returning one file with ETag/304 support.
 func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
-	sp := s.sup
+	sp := s.currentSuper()
 	q := r.URL.Query()
 	if rawFile := strings.TrimSpace(q.Get("file")); rawFile != "" {
 		s.serveMemoryFile(w, r, rawFile)
@@ -247,7 +247,7 @@ func (s *Server) serveMemorySummary(w http.ResponseWriter, r *http.Request) {
 // serveMemoryFile returns one memory/dream/legacy file by validated relative
 // path with a content-derived ETag and 304 handling.
 func (s *Server) serveMemoryFile(w http.ResponseWriter, r *http.Request, rawPath string) {
-	sp := s.sup
+	sp := s.currentSuper()
 	absPath, normName, ok := sp.resolveMemoryReadPath(rawPath)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "memory file not found"})
@@ -472,7 +472,8 @@ func (sp *Super) allowRouterWrite(w http.ResponseWriter) bool {
 }
 
 func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
-	if !s.sup.allowRouterWrite(w) {
+	curSup := s.currentSuper()
+	if !curSup.allowRouterWrite(w) {
 		return
 	}
 	var body struct {
@@ -502,7 +503,7 @@ func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "太长了"})
 		return
 	}
-	p := filepath.Join(s.sup.memDir(), rel)
+	p := filepath.Join(curSup.memDir(), rel)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		fail(w, err)
 		return
@@ -512,13 +513,13 @@ func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	s.sup.invalidateMemorySearchFile(rel)
-	s.sup.invalidateMemMeta()
+	curSup.invalidateMemorySearchFile(rel)
+	curSup.invalidateMemMeta()
 	if isTaskMemRel(rel) {
 		if heldLock {
-			s.sup.bumpTasksVersionLocked()
+			curSup.bumpTasksVersionLocked()
 		} else {
-			s.sup.bumpTasksVersion()
+			curSup.bumpTasksVersion()
 		}
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -537,7 +538,8 @@ func memRel(path string) (string, bool) {
 
 // superDeleteMemory removes a memory file, and a note's line in notes/index.md.
 func (s *Server) superDeleteMemory(w http.ResponseWriter, r *http.Request) {
-	if !s.sup.allowRouterWrite(w) {
+	curSup := s.currentSuper()
+	if !curSup.allowRouterWrite(w) {
 		return
 	}
 	var body struct {
@@ -562,25 +564,25 @@ func (s *Server) superDeleteMemory(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	dir := s.sup.memDir()
-	if err := purgeRouterFile(s.sup.routerDir(), filepath.Join(dir, rel)); err != nil {
+	dir := curSup.memDir()
+	if err := purgeRouterFile(curSup.routerDir(), filepath.Join(dir, rel)); err != nil {
 		fail(w, err)
 		return
 	}
-	s.sup.deleteMemorySearchFile(rel)
-	s.sup.invalidateMemMeta()
+	curSup.deleteMemorySearchFile(rel)
+	curSup.invalidateMemMeta()
 	if index := filepath.Join("notes", "index.md"); filepath.Dir(rel) == "notes" && rel != index {
 		if err := dropIndexLine(filepath.Join(dir, index), filepath.Base(rel)); err != nil {
 			fail(w, err)
 			return
 		}
-		s.sup.invalidateMemorySearchFile(index)
+		curSup.invalidateMemorySearchFile(index)
 	}
 	if isTaskMemRel(rel) {
 		if heldLock {
-			s.sup.bumpTasksVersionLocked()
+			curSup.bumpTasksVersionLocked()
 		} else {
-			s.sup.bumpTasksVersion()
+			curSup.bumpTasksVersion()
 		}
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -610,7 +612,7 @@ func dropIndexLine(index, file string) error {
 }
 
 func (s *Server) superDream(w http.ResponseWriter, r *http.Request) {
-	if err := s.sup.StartDream(r.Context(), "manual"); err != nil {
+	if err := s.currentSuper().StartDream(r.Context(), "manual"); err != nil {
 		writeJSON(w, 409, map[string]any{"error": err.Error()})
 		return
 	}
@@ -630,7 +632,7 @@ func parseBoolQueryParam(v string) bool {
 // FTS5 index. By default hits return compact snippets without file bodies;
 // include_text=1 (or full=1) opts into full text for inline expansion.
 func (s *Server) superMemorySearch(w http.ResponseWriter, r *http.Request) {
-	sp := s.sup
+	sp := s.currentSuper()
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	limit, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
 	if limit <= 0 {

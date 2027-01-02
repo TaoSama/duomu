@@ -104,7 +104,8 @@ func newKBRouteFixture(t *testing.T, remote bool, backups ...string) *kbRouteFix
 	t.Cleanup(service.Close)
 	sp.nowFn = f.now
 	host := newExtHost(sp.s, sp, sp.dir)
-	sp.s.ext, f.sm = host, host.smallModel
+	sp.s.setExt(host)
+	f.sm = host.smallModel
 	f.sm.failoverNow = f.now
 	policy := defaultSmallModelFailoverPolicy()
 	for _, model := range append([]string{"main"}, backups...) {
@@ -547,7 +548,8 @@ func TestKBRouteHubRestart(t *testing.T) {
 		f.on("b1", kbRouteStatus(http.StatusServiceUnavailable))
 		_ = f.call(t.Context())
 		host := newExtHost(f.sp.s, f.sp, f.sp.dir)
-		f.sp.s.ext, f.sm = host, host.smallModel
+		f.sp.s.setExt(host)
+		f.sm = host.smallModel
 		f.sm.failoverNow = f.now
 		f.owner.model.hub = nil
 		if !remote {

@@ -240,11 +240,12 @@ type clearPendingResult struct {
 //   - mute_asks: folds blocked pane approval reminders (NEVER sends keys/text to herdr)
 //   - inbox_ids: marks unread external conversations read (NEVER sends external replies)
 func (s *Server) superClearPending(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var req clearPendingReq
 	if !decode(w, r, &req) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 
 	// Deduplicate requested mute targets and resolve live blocked status / sig
 	// outside sp.mu. All herdr calls here are strictly read-only.
@@ -405,12 +406,12 @@ func (s *Server) superClearPending(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		seenInbox[id] = true
-		if s.ext == nil || s.ext.store == nil {
+		if extHost == nil || s.currentExt().store == nil {
 			res.FailedCount++
 			continue
 		}
-		c, ok := s.ext.store.conv(id)
-		if !ok || !s.ext.larkPendingClearable(c) {
+		c, ok := extHost.store.conv(id)
+		if !ok || !extHost.larkPendingClearable(c) {
 			res.FailedCount++
 			continue
 		}
@@ -445,7 +446,7 @@ func (s *Server) superClearPending(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(chatsToRead) > 0 {
-		marked, failed := s.ext.readConvs(chatsToRead)
+		marked, failed := extHost.readConvs(chatsToRead)
 		res.InboxRead += len(marked)
 		res.FailedCount += len(failed)
 		for _, id := range marked {
@@ -456,7 +457,7 @@ func (s *Server) superClearPending(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if res.InboxRead > 0 {
-		s.ext.store.notifyPending()
+		extHost.store.notifyPending()
 	}
 
 	res.OK = true
@@ -660,7 +661,7 @@ func (s *Server) superUnmuteAsk(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "pane is required"})
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	if _, ok := sp.st.MutedAsks[pane]; !ok {
 		sp.mu.Unlock()
@@ -733,6 +734,7 @@ func (sp *Super) rememberClearedHeldLocked(entries map[string]*Entry) {
 // superRestorePending undoes a recent clear-pending action for the supplied
 // dismissed entries, muted panes, and local unread conversations.
 func (s *Server) superRestorePending(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var req struct {
 		PendingIDs  []string           `json:"pending_ids"`
 		UnmutePanes []string           `json:"unmute_panes"`
@@ -741,7 +743,7 @@ func (s *Server) superRestorePending(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	restored := 0
 	skipped := 0
 
@@ -836,12 +838,12 @@ func (s *Server) superRestorePending(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Unlock()
 
 	inboxRestored := 0
-	if s.ext != nil && s.ext.store != nil {
+	if extHost != nil && s.currentExt().store != nil {
 		for _, item := range req.Inbox {
 			if item.ID == "" || item.Unread <= 0 {
 				continue
 			}
-			_, ok, err := s.ext.store.changeConv(item.ID, func(c *InboxConv) error {
+			_, ok, err := extHost.store.changeConv(item.ID, func(c *InboxConv) error {
 				if c.Unread > 0 || c.Kind == "doc" || c.Muted {
 					return errInboxUndoSkipped
 				}
@@ -871,7 +873,7 @@ func (s *Server) superRestorePending(w http.ResponseWriter, r *http.Request) {
 				return nil
 			})
 			if ok && err == nil {
-				s.ext.store.clearPendingRead(item.ID)
+				extHost.store.clearPendingRead(item.ID)
 				inboxRestored++
 				restored++
 			} else {

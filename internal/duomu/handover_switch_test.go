@@ -251,7 +251,7 @@ func TestHandoverWorkerPreservesThread(t *testing.T) {
 	proj := handoverProj(t, s)
 	pane := f.add("w1", "ws", "job", "claude", proj)
 	f.panes[pane].status = "idle"
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	sp.st.Threads["t-job"] = &Thread{ID: "t-job", Subscribers: []string{"job"}}
 	sp.st.Threads["t-ops"] = &Thread{ID: "t-ops", Subscribers: []string{"job"}}
@@ -306,7 +306,7 @@ func TestHandoverWorkerStartFailureWithPaneBecomes202(t *testing.T) {
 	// loop only retries transient codes); the exact agent_name_taken code would
 	// enter the rename-reconcile branch, so use a non-taken name rejection.
 	f.startError = &HerdrError{Code: "agent_name_invalid", Message: "worker start failed"}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	sp.st.Threads["t-job"] = &Thread{ID: "t-job", Subscribers: []string{"job"}}
 	sp.st.Workers["job"] = &Worker{
@@ -352,7 +352,7 @@ func TestHandoverUnsafeWorkersRejected(t *testing.T) {
 	s, f := newHandoverTestEnv(t)
 	proj := handoverProj(t, s)
 	wtPane := f.add("wwt", "ww", "wt", "claude", proj)
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	sp.st.Workers["wt"] = &Worker{Name: "wt", WorktreeManaged: true, PaneID: wtPane, Thread: "t"}
 	sp.mu.Unlock()
@@ -536,7 +536,7 @@ func TestHandoverSwitchCompletesLaunchWhenCallerDisconnectsMidCommit(t *testing.
 		t.Fatalf("expected source closed and target launched, got close=%d create=%d", f.count("pane.close"), f.count("workspace.create"))
 	}
 
-	page, err := s.sup.queryActivityLogs(t.Context(), ActivityLogQuery{Limit: 10})
+	page, err := s.currentSuper().queryActivityLogs(t.Context(), ActivityLogQuery{Limit: 10})
 	if err != nil {
 		t.Fatal(err)
 	}

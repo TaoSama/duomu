@@ -71,7 +71,7 @@ func TestKBAdoptionStartConsumesPendingHAInspection(t *testing.T) {
 	if p.verifyHAOwner || p.view.Load().HAUnverified {
 		t.Fatal("successful audited start left the HA check pending")
 	}
-	if _, err := p.host.sup.db.Exec("INSERT INTO kb_source_delivery(seq,source,ref,locator,event,payload_bytes,expires_at) VALUES(1,'s','r','1','{}',2,0)"); err != nil {
+	if _, err := p.host.currentSuper().db.Exec("INSERT INTO kb_source_delivery(seq,source,ref,locator,event,payload_bytes,expires_at) VALUES(1,'s','r','1','{}',2,0)"); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.checkRecoveryExpiry(t.Context(), 1); err == nil || strings.Contains(err.Error(), "重新预检") {

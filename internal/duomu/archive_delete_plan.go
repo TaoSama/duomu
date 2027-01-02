@@ -124,7 +124,7 @@ func (s *Server) archivedDeleteEntries(ctx context.Context, id string) ([]sessio
 		args = append(args, id)
 	}
 	query += " ORDER BY max(archived,native) DESC,id DESC"
-	rows, err := s.sup.db.QueryContext(ctx, query, args...)
+	rows, err := s.currentSuper().db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +212,7 @@ func (s *Server) measureArchivePlan(ctx context.Context, targets []archiveTarget
 }
 
 func (s *Server) currentDeleteArchive(ctx context.Context, target sessionLifecycle) error {
-	row := s.sup.db.QueryRowContext(ctx, "SELECT "+lifecycleColumns+" FROM session_lifecycle WHERE id=? AND "+archivedLifecycleWhere, target.ID)
+	row := s.currentSuper().db.QueryRowContext(ctx, "SELECT "+lifecycleColumns+" FROM session_lifecycle WHERE id=? AND "+archivedLifecycleWhere, target.ID)
 	current, err := scanLifecycle(row)
 	if errors.Is(err, sql.ErrNoRows) ||
 		err == nil && (current.Version != target.Version || current.Session != target.Session ||

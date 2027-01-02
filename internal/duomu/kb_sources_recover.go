@@ -173,15 +173,16 @@ func (s *Server) kbRecoverLine(ctx context.Context, object *kbObject, v kbSource
 }
 
 func (s *Server) readKBSourceOriginal(ctx context.Context, ref, locator string) (kbRecoveredMessage, error) {
+	extHost := s.currentExt()
 	var got kbRecoveredMessage
-	if s.ext == nil || s.ext.store == nil {
+	if extHost == nil || s.currentExt().store == nil {
 		return got, errKBSourceReply
 	}
-	conv, ok := s.ext.store.conv(ref)
+	conv, ok := extHost.store.conv(ref)
 	if !ok || conv.Ext != larkxID {
 		return got, errKBSourceReply
 	}
-	out, err := s.ext.doAs(ctx, larkxID, larkActionReadMessage,
+	out, err := extHost.doAs(ctx, larkxID, larkActionReadMessage,
 		map[string]any{"chat": conv.Chat, "message_id": locator}, true)
 	if err != nil {
 		return got, err

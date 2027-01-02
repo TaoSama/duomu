@@ -217,7 +217,7 @@ func (h *extHost) fileDocSnapshotInternal(c InboxConv, result extproto.LarkDocRe
 	}
 	changed := baseline || len(settled) != 0
 	if changed {
-		if err := putInboxConv(tx, &c); err != nil {
+		if err := st.putConvTxLocked(tx, &c); err != nil {
 			return err
 		}
 	}
@@ -355,6 +355,7 @@ func (settings docAISettings) apply(c *InboxConv, previous InboxConv) error {
 }
 
 func (s *Server) setDocAI(settings docAISettings, c InboxConv, r *http.Request) error {
+	extHost := s.currentExt()
 	if c.Doc == nil {
 		return extproto.Errorf("unsupported", "当前文档无法开启评论 AI")
 	}
@@ -365,16 +366,16 @@ func (s *Server) setDocAI(settings docAISettings, c InboxConv, r *http.Request) 
 	needsBaseline := on && (c.DocAI == nil || !c.Anyone && settings.Anyone != nil && *settings.Anyone ||
 		!c.DocAIAll && settings.All != nil && *settings.All)
 	if needsBaseline {
-		if s.ext.docAIAccount() != c.Doc.Account {
+		if extHost.docAIAccount() != c.Doc.Account {
 			return extproto.Errorf("offline", "飞书评论 AI 暂不可用，请检查扩展版本和登录状态")
 		}
 		snapshot, err := s.callLarkDoc(r.Context(), c, extproto.LarkDocRequest{Action: "snapshot"})
 		if err != nil {
 			return err
 		}
-		return s.ext.fileDocSnapshotWithSettings(c, snapshot, time.Time{}, "", true, &settings)
+		return extHost.fileDocSnapshotWithSettings(c, snapshot, time.Time{}, "", true, &settings)
 	}
-	_, _, err := s.ext.store.changeConv(c.ID, func(current *InboxConv) error {
+	_, _, err := extHost.store.changeConv(c.ID, func(current *InboxConv) error {
 		if current.DocAIEpoch != c.DocAIEpoch {
 			return extproto.Errorf("conflict", "文档评论 AI 设置已变更，请重试")
 		}

@@ -17,7 +17,7 @@ func (s *Server) inboxPin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "缺少会话或置顶状态"})
 		return
 	}
-	c, ok, err := s.ext.store.changeConv(body.ID, func(c *InboxConv) error {
+	c, ok, err := s.currentExt().store.changeConv(body.ID, func(c *InboxConv) error {
 		c.Pinned = *body.Pinned
 		return nil
 	})

@@ -19,8 +19,8 @@ const agyAsideSuccess = `{"event":"result","result":{"status":"SUCCESS","respons
 
 func TestSuperAsideAntigravity(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
-	s.ext = newExtHost(s, s.sup, s.home)
-	s.sup.st.Settings.RouterKind = "antigravity"
+	s.setExt(newExtHost(s, s.currentSuper(), s.home))
+	s.currentSuper().st.Settings.RouterKind = "antigravity"
 	input := filepath.Join(t.TempDir(), "input")
 	fakeAgentBin(t, "agy", "cat > "+shellQuote(input)+
 		"\nprintf '%s\\n' 'shell banner' '{\"event\":\"step_update\"}' '"+agyAsideSuccess+"'")
@@ -53,16 +53,16 @@ func TestSuperAsideAntigravity(t *testing.T) {
 			t.Fatalf("preview=%v input=%s", preview, data)
 		}
 	}
-	if len(s.sup.st.Entries) != 0 {
+	if len(s.currentSuper().st.Entries) != 0 {
 		t.Fatal("aside wrote to the main transcript")
 	}
 }
 
 func TestSuperAsideAntigravityWithAlias(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
-	s.ext = newExtHost(s, s.sup, s.home)
-	s.sup.st.Settings.RouterKind = "antigravity"
-	s.sup.st.Settings.RouterAlias = "agyn"
+	s.setExt(newExtHost(s, s.currentSuper(), s.home))
+	s.currentSuper().st.Settings.RouterKind = "antigravity"
+	s.currentSuper().st.Settings.RouterAlias = "agyn"
 	s.aliases.put("", aliasReport{Aliases: []LauncherAlias{
 		{Name: "agyn", Kind: "agy", raw: []string{"--model", "gemini-4-neon", "--effort", "high"}},
 	}}, nil)
@@ -78,7 +78,7 @@ printf '%s\n' '`+agyAsideSuccess+`'`)
 
 func TestSuperAsideRejectsUnknownEngine(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
-	s.sup.st.Settings.RouterKind = "other"
+	s.currentSuper().st.Settings.RouterKind = "other"
 	code, reply := asideHTTP(t, s, asideRequest{Quote: "原文", Question: "解释"})
 	if code != http.StatusConflict || reply["code"] != "aside_unsupported_engine" || !strings.Contains(reply["error"], "Antigravity") {
 		t.Fatalf("status=%d reply=%v", code, reply)

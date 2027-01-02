@@ -82,7 +82,7 @@ func (s *Server) superAside(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fail := func(code int, msg string) { writeJSON(w, code, map[string]string{"error": msg}) }
-	if a.Preview && !s.ext.featureOn(featurePromptButtons) {
+	if a.Preview && !s.currentExt().featureOn(featurePromptButtons) {
 		fail(http.StatusForbidden, "快捷按钮已关闭")
 		return
 	}

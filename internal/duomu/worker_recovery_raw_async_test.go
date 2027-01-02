@@ -248,7 +248,7 @@ func TestHeldRemoteRecoveryDoesNotBlockLocalSubscriberAndBoundsRetries(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sup = sp
+	s.setSuper(sp)
 
 	var nowNano atomic.Int64
 	nowNano.Store(time.Now().UnixNano())

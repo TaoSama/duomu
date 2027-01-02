@@ -438,7 +438,8 @@ func TestR3_DirectUploadThresholdAndTruncatedBodyNoPartialFile(t *testing.T) {
 	t.Run("ReplyFilesUsesDirectFor8MiBAndChunkedAboveThreshold", func(t *testing.T) {
 		home := t.TempDir()
 		bindXferTestHome(t, home)
-		s := &Server{token: "tok", home: home, dataDir: home, ext: &extHost{home: home}}
+		s := &Server{token: "tok", home: home, dataDir: home}
+		s.setExt(&extHost{home: home})
 		mux := s.Routes()
 
 		var directCalls, xferCalls atomic.Int32

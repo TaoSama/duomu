@@ -16,7 +16,7 @@ func (p *kbPlacement) refreshReady(ctx context.Context) (kbOwnerView, error) {
 		p.publish(kbStatusOff, kbOwnerView{Error: "接管已暂存，等待确认启动"})
 		return kbOwnerView{}, nil
 	}
-	if !p.host.sup.kb.currentSettings().Enabled {
+	if !p.host.currentSuper().kb.currentSettings().Enabled {
 		last := p.view.Load()
 		p.publish(kbStatusOff, kbOwnerView{Status: kbStatusOff})
 		// Disconnect already pauses the node and its expiring lease is a

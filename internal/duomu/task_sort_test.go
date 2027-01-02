@@ -293,7 +293,7 @@ func TestArchivedStatePersistedWithoutCompletedEndpointAndRecoversOnDBFailure(t 
 	changeTask(t, sp, from.Add(3*time.Hour+time.Minute), TaskUpdate{Path: pDigest, Action: "close", Detail: "done", Outcome: taskOutcomeDone})
 	archiveDigest := moveToDone(pDigest, openDigest)
 
-	srv := &Server{sup: sp}
+	srv := withTestSuper(&Server{}, sp)
 	_ = srv.tasksDigest()
 	if err := os.Rename(archiveDigest, openDigest); err != nil {
 		t.Fatal(err)

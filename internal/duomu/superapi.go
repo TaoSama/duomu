@@ -151,7 +151,7 @@ func (s *Server) hookKey() string {
 }
 
 func (s *Server) superSettings(w http.ResponseWriter, r *http.Request) {
-	sp := s.sup
+	sp := s.currentSuper()
 	dir, bin := sp.routerTarget(sp.routerOn())
 	if dir == "" {
 		dir = sp.routerDir() // that computer not synced with yet
@@ -184,7 +184,7 @@ func (s *Server) superSeen(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(body.URL, "http://") && !strings.HasPrefix(body.URL, "https://") || len(body.URL) > 200 {
 		body.URL = ""
 	}
-	s.sup.seenPage(clip(body.Page, 40), body.URL, body.Away, time.Duration(max(body.Idle, 0))*time.Second)
+	s.currentSuper().seenPage(clip(body.Page, 40), body.URL, body.Away, time.Duration(max(body.Idle, 0))*time.Second)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -199,7 +199,7 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "before, after or around required"})
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.flush() // what memory has but the DB not yet
 	const contextRows = 24
 	read := func(cursor int64, newer, inclusive bool, limit int) ([]*Entry, bool, error) {
@@ -305,6 +305,7 @@ func (s *Server) superSearchAuth(w http.ResponseWriter, r *http.Request) {
 // task matching for main-chat search. task_q separates task terms from a status
 // prefix in q; browse=1 lists recent main-chat messages and tasks when q is empty.
 func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	if !s.authorizeSuperSearch(w, r) {
 		return
 	}
@@ -347,9 +348,9 @@ func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	opts := searchOptions{Project: project, StrictProjectScope: strict}
 	if strings.TrimSpace(q) == "" && browse && normalizeSearchScope(scope) == searchScopeChat {
-		result, err = s.sup.BrowseChatWithOptions(thread, limit, cursor, opts)
+		result, err = curSup.BrowseChatWithOptions(thread, limit, cursor, opts)
 	} else {
-		result, err = s.sup.SearchScopedWithOptions(thread, q, limit, scope, cursor, opts)
+		result, err = curSup.SearchScopedWithOptions(thread, q, limit, scope, cursor, opts)
 	}
 	if err != nil {
 		if errors.Is(err, errInvalidStrictProject) {
@@ -383,6 +384,7 @@ func (s *Server) superLark(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var body struct {
 		Settings *json.RawMessage `json:"settings"`
 		Policies []Policy         `json:"policies"`
@@ -390,7 +392,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	wasPaused := sp.st.Settings.Paused
 	wasAutoApprove := sp.st.Settings.AutoApproveCommand
@@ -607,8 +609,8 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		sp.wakeRouterLoop()
 	}
 
-	if body.Policies != nil && s.ext != nil {
-		s.ext.pushSettings() // an ignored source has its requests no longer marked 在做了
+	if body.Policies != nil && extHost != nil {
+		extHost.pushSettings() // an ignored source has its requests no longer marked 在做了
 	}
 	if body.Settings != nil {
 		sp.routerFilesWG.Add(1)
@@ -623,7 +625,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) superRestartRouter(w http.ResponseWriter, r *http.Request) {
-	if err := s.sup.RestartRouter(r.Context()); err != nil {
+	if err := s.currentSuper().RestartRouter(r.Context()); err != nil {
 		var ce *cancelStartupError
 		if errors.As(err, &ce) {
 			writeJSON(w, ce.status, map[string]string{"error": ce.msg, "code": ce.code})
@@ -646,7 +648,7 @@ func (s *Server) superCancelRouterStartup(w http.ResponseWriter, r *http.Request
 		})
 		return
 	}
-	if err := s.sup.CancelRouterStartup(r.Context(), body.PaneID); err != nil {
+	if err := s.currentSuper().CancelRouterStartup(r.Context(), body.PaneID); err != nil {
 		status := http.StatusInternalServerError
 		code := "close_failed"
 		msg := "未能关闭登录窗格，请稍后再试"

@@ -17,7 +17,7 @@ func (s *Server) superCancelAutoPick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := strings.TrimSpace(body.ID)
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	entry, index := sp.entryLocked(id)
 	if entry == nil || entry.AutoPick == nil {
@@ -57,7 +57,7 @@ func (s *Server) superCorrectAutoPick(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	entry, _ := sp.entryLocked(strings.TrimSpace(body.ID))
 	if entry == nil || entry.AutoPick == nil || entry.AutoPick.State != autoPickFired || entry.AutoPick.Correction != nil || !entry.AutoPick.InvalidatedAt.IsZero() {
@@ -105,7 +105,7 @@ func (s *Server) superCorrectAutoPick(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) superAutoPickReceipts(w http.ResponseWriter, r *http.Request) {
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	query := r.URL.Query()

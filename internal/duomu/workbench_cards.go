@@ -438,7 +438,7 @@ func wbReadViewCard(ctx context.Context, t wbExtensionTarget) wbCard {
 // again while some are being read. ?refresh= names a module, or "all".
 func (s *Server) wbCards(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	cards, reading := s.sup.wb.cardViews(time.Now(), r.URL.Query().Get("refresh"))
+	cards, reading := s.currentSuper().wb.cardViews(time.Now(), r.URL.Query().Get("refresh"))
 	writeJSON(w, http.StatusOK, map[string]any{"cards": cards, "reading": reading})
 }
 

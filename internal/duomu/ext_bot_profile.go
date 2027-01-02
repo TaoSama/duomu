@@ -17,7 +17,7 @@ const (
 )
 
 func (s *Server) extBotProfile(w http.ResponseWriter, r *http.Request) {
-	run := s.ext.run(r.PathValue("id"))
+	run := s.currentExt().run(r.PathValue("id"))
 	if run == nil || !run.man.has(capBotProfile) || !run.running() {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "当前扩展未提供机器人资料编辑"})
 		return

@@ -74,6 +74,7 @@ func parseLarkEmbeddedSheets(content string) ([]larkEmbeddedSheetRef, error) {
 var errInvalidLarkEmbeddedSheet = errors.New("invalid embedded sheet reference")
 
 func (s *Server) addLarkEmbeddedSheets(ctx context.Context, parentRef larkArtifactRef, parent larkArtifactReadResult) (larkArtifactReadResult, error) {
+	extHost := s.currentExt()
 	refs, err := parseLarkEmbeddedSheets(parent.Content)
 	if err != nil {
 		return larkArtifactReadResult{}, larkReadError(http.StatusBadGateway, "文档内嵌表格引用无法解析")
@@ -85,7 +86,7 @@ func (s *Server) addLarkEmbeddedSheets(ctx context.Context, parentRef larkArtifa
 	parentQuery, _ := url.ParseQuery(parentURL.RawQuery)
 	for _, embedded := range refs {
 		// A mid-read disable must not start another authorized-document child.
-		if s.ext != nil && !s.larkArtifactsEnabled() {
+		if extHost != nil && !s.larkArtifactsEnabled() {
 			return larkArtifactReadResult{}, larkReadError(http.StatusNotFound, "飞书链接产物不可用")
 		}
 		cellRange := embedded.cellRange
@@ -117,7 +118,7 @@ func (s *Server) addLarkEmbeddedSheets(ctx context.Context, parentRef larkArtifa
 			log.Printf("lark reader: embedded sheet: %v", err)
 			continue
 		}
-		if s.ext != nil && !s.larkArtifactsEnabled() {
+		if extHost != nil && !s.larkArtifactsEnabled() {
 			return larkArtifactReadResult{}, larkReadError(http.StatusNotFound, "飞书链接产物不可用")
 		}
 		if embedded.inline && !parentRef.groupRead {

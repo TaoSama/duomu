@@ -37,14 +37,37 @@ func subUsageMachineKey(id string, local bool) string {
 }
 
 func (u *subUsageHub) extStore() *extStore {
-	if u == nil || u.retired.Load() || u.s == nil {
+	if u == nil || u.retired.Load() {
 		return nil
 	}
-	ext := u.s.currentExt()
-	if ext == nil || ext.store == nil || ext.store.db == nil {
+	if st := u.boundStore.Load(); st != nil {
+		if st.db == nil {
+			return nil
+		}
+		return st
+	}
+	if u.s == nil {
 		return nil
 	}
-	return ext.store
+	// Fallback only when a test creates subUsageHub before setExt: serialize
+	// with resetDBBackedCaches under subUsageMu so a retired hub can never bind
+	// to a newer generation's extStore.
+	u.s.subUsageMu.Lock()
+	defer u.s.subUsageMu.Unlock()
+	if u.retired.Load() || u.s.subUsageAgg != u {
+		return nil
+	}
+	st := u.boundStore.Load()
+	if st == nil {
+		if ext := u.s.currentExt(); ext != nil && ext.store != nil {
+			u.boundStore.Store(ext.store)
+			st = ext.store
+		}
+	}
+	if st == nil || st.db == nil {
+		return nil
+	}
+	return st
 }
 
 func (u *subUsageHub) markCacheDirtyLocked() {
@@ -137,6 +160,9 @@ func (u *subUsageHub) persistCache(now time.Time) bool {
 	}
 
 	store := u.extStore()
+	if u.retired.Load() {
+		return false
+	}
 	if store == nil {
 		u.mu.Lock()
 		u.persistedGen = u.cacheGen
@@ -229,7 +255,11 @@ func (u *subUsageHub) clearPersistedCache(gen uint64) {
 	if u.retired.Load() {
 		return
 	}
-	if store := u.extStore(); store != nil {
+	store := u.extStore()
+	if u.retired.Load() {
+		return
+	}
+	if store != nil {
 		if err := store.deleteKV(usageCacheKVKey); err != nil {
 			log.Printf("subusage: clear cache: %v", err)
 			return

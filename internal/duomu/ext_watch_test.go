@@ -26,11 +26,12 @@ func newWatchTestServer(t *testing.T) (*Server, *Super, *extHost) {
 	sp, h, _ := newExtTestHub(t)
 	s := sp.s
 	if s == nil {
-		s = &Server{sup: sp, ext: h}
+		s = withTestSuper(&Server{}, sp)
+		s.setExt(h)
 		sp.s = s
 		h.s = s
 	} else {
-		s.ext = h
+		s.setExt(h)
 	}
 	if s.token == "" {
 		s.token = "tok"

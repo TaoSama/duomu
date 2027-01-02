@@ -213,7 +213,8 @@ func TestOutboundPreviewEnrichmentResolvesLocalNames(t *testing.T) {
 	store.mu.Unlock()
 	store.addMsg(InboxMsg{ID: "om_9", Conv: "ext:larkx:oc_1", At: time.Now(), Text: "parent"})
 
-	srv := &Server{ext: &extHost{store: store}}
+	srv := &Server{}
+	srv.setExt(&extHost{store: store})
 
 	group := outboundMessagePreview(previewApproval(`lark-cli im +messages-send --chat-id oc_1 --text hi`))
 	srv.enrichOutboundPreview(group)
@@ -256,7 +257,8 @@ func TestOutboundPreviewEnrichmentFailsClosedOnAmbiguity(t *testing.T) {
 	store.convs["ext:larkx:oc_one"] = &InboxConv{Ext: "larkx", Chat: "oc_shared", Name: "First Feishu chat"}
 	store.convs["ext:larkx:oc_two"] = &InboxConv{Ext: "larkx", Chat: "oc_shared", Name: "Second Feishu chat"}
 	store.mu.Unlock()
-	srv := &Server{ext: &extHost{store: store}}
+	srv := &Server{}
+	srv.setExt(&extHost{store: store})
 
 	reply := outboundMessagePreview(previewApproval(`lark-cli im +messages-reply --message-id om_shared --text hi`))
 	srv.enrichOutboundPreview(reply)
@@ -282,7 +284,8 @@ func TestOutboundPreviewEnrichmentUsesOnlyFeishu(t *testing.T) {
 		}
 	})
 	store := newExtStore(db)
-	srv := &Server{ext: &extHost{store: store}}
+	srv := &Server{}
+	srv.setExt(&extHost{store: store})
 	for _, source := range []struct{ ext, want string }{{"other", ""}, {"larkx", "Feishu"}} {
 		conv := convID(source.ext, "oc_shared")
 		store.mu.Lock()
@@ -338,7 +341,7 @@ func TestOutboundPreviewRemotePaneUsesHubRecipientData(t *testing.T) {
 	store.convs["ext:larkx:oc_1"] = &InboxConv{ID: "ext:larkx:oc_1", Ext: "larkx", Chat: "oc_1", Name: "项目群", Kind: "group"}
 	store.mu.Unlock()
 	store.addMsg(InboxMsg{ID: "om_parent", Conv: "ext:larkx:oc_1", At: time.Now(), Text: "parent"})
-	sp.s.ext = &extHost{store: store}
+	sp.s.setExt(&extHost{store: store})
 
 	node := &Server{herdr: sp.s.herdr, node: true}
 	hub, machine := remoteNode(t, f, node.NodeRoutes(), true)

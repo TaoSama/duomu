@@ -30,7 +30,6 @@ type Server struct {
 	dataDir         string // node only: Duomu data directory (~/.duomu) for extension media-cache validation
 	web             fs.FS
 	webBuildCache   webBuildCache
-	sup             *Super
 	ha              *haManager // hub only: warm/cold HA failover & latency aggregation
 	kbOwnerEngine   *kbEngine
 	kbSourceHost    *Server
@@ -38,9 +37,9 @@ type Server struct {
 	kbRuntimeNode   *kbOwnerRuntime
 	kbPlacement     *kbPlacement
 	kbResourceHop   func(http.ResponseWriter, *http.Request, http.HandlerFunc, bool)
-	ext             *extHost   // hub only: extensions and their conversations
-	auths           *Auth      // hub only: paired devices and computers
-	node            bool       // serving the node API inside a tunnel (no auth, no super)
+	gen             atomic.Pointer[hubGen] // hub only: atomic (Super, extHost) generation pair; access via currentGen()/currentExt()/setGen()
+	auths           *Auth                  // hub only: paired devices and computers
+	node            bool                   // serving the node API inside a tunnel (no auth, no super)
 	xferUploads     xferUploadManager
 	xferHashes      xferFileHashCache
 	dlTickets       downloadTicketStore
@@ -49,11 +48,11 @@ type Server struct {
 	port       int      // hub only: listening port, for addresses
 	publicURLs []string // hub only: addresses given with -url, shown first
 
-	agy             agyBindings // Antigravity transcripts inferred for the local panes
-	dialogs         dialogSubmissions
-	delegated       delegatedCache
-	headless        headlessManager // exited CLI sessions running a native headless turn
-	sessionLaunches sessionLaunchLocks
+	agy                agyBindings // Antigravity transcripts inferred for the local panes
+	dialogs            dialogSubmissions
+	delegated          delegatedCache
+	headless           headlessManager // exited CLI sessions running a native headless turn
+	sessionLaunches    sessionLaunchLocks
 	restart            serverRestartSignal
 	connExpiry         connExpiryManager
 	upgrade            upgradeTracker
@@ -119,9 +118,9 @@ type Server struct {
 	timersDigestSeq     uint64
 	timersDigestAt      time.Time
 	timersDigestVal     string
-	inboxVersionMu       sync.Mutex
-	inboxVersionAt       time.Time
-	inboxVersionVal      string
+	inboxVersionMu      sync.Mutex
+	inboxVersionAt      time.Time
+	inboxVersionVal     string
 	superFrameMu        sync.Mutex
 	superFrames         map[superFrameKey]*superFrameEntry
 	superFrameBuilt     atomic.Int64
@@ -403,7 +402,7 @@ func isDraftRouterAllowedRoute(r *http.Request) bool {
 }
 
 func (s *Server) draftRouterThread() string {
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if t := sp.routerDraftLocked(); t != nil {
@@ -491,6 +490,7 @@ func isRouterControlPlaneRoute(r *http.Request) bool {
 // Returns 0 when allowed, 401 when unauthenticated/revoked, or 403 when
 // authenticated but lacking route capability. A pending remote Router check returns 503.
 func (s *Server) authorizeRequest(r *http.Request) int {
+	curSup := s.currentSuper()
 	if bc, isBound, status := s.boundCallerStatus(r); isBound {
 		if status != 0 {
 			return status
@@ -504,10 +504,10 @@ func (s *Server) authorizeRequest(r *http.Request) int {
 			}
 			return 0
 		}
-		if bc.Kind != "worker" || s.sup == nil {
+		if bc.Kind != "worker" || curSup == nil {
 			return http.StatusForbidden
 		}
-		sp := s.sup
+		sp := curSup
 		sp.mu.Lock()
 		w := sp.boundWorkerLocked(bc)
 		if w == nil {
@@ -556,7 +556,7 @@ func (s *Server) authorizeRequest(r *http.Request) int {
 		}
 		// A Router kept through an upgrade may still be using its node token.
 		// Limit that compatibility path to the live Router observed by the hub.
-		if s.sup != nil && s.sup.isLegacyMachineRouter(r.Context(), d.ID, requestPane(r)) {
+		if curSup != nil && s.currentSuper().isLegacyMachineRouter(r.Context(), d.ID, requestPane(r)) {
 			if s.draftRouterThread() != "" && !isDraftRouterAllowedRoute(r) {
 				return http.StatusForbidden
 			}
@@ -895,7 +895,7 @@ func (s *Server) beginRestart(reason string) {
 			close(s.restart.ch)
 		}
 	}
-	sup := s.sup
+	sup := s.currentSuper()
 	s.restart.mu.Unlock()
 	if isPlannedRestartReason(reason) {
 		s.scheduleConnStateExpiry("", now, now.Add(hubRestartClientGrace))

@@ -1425,8 +1425,8 @@ func (m *haManager) promoteLocalLocked(epoch uint64, action, holderName, holderU
 			}
 			return HALease{}, fmt.Errorf("load standby snapshot for promotion: %w", err)
 		}
-		if expectedSnapSHA == "" && m.srv.sup != nil { // not the final copy of a hub that had stopped writing
-			if err := m.srv.sup.doubtUnsentDrafts(); err != nil {
+		if expectedSnapSHA == "" && m.srv.currentSuper() != nil { // not the final copy of a hub that had stopped writing
+			if err := m.srv.currentSuper().doubtUnsentDrafts(); err != nil {
 				log.Printf("ha: mark drafts of the lost hub: %v", err)
 				if !promotedDeadline.IsZero() {
 					_ = m.releaseArbiterLease(context.Background(), epoch)
@@ -2297,7 +2297,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string, mayStop <-cha
 	if action != "failback" {
 		switch {
 		case next == haNextDone: // an earlier try got through
-			return m.finishPromotion(ctx, standby, action, peer.Epoch, 0)
+			return m.finishPromotion(ctx, standby, action, peer.Epoch, 0, nil)
 		default:
 			pending = nil
 		}
@@ -2464,7 +2464,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string, mayStop <-cha
 			defer cancel()
 			peer, err := m.claimStandby(uctx, standby)
 			if err == nil && peer.Role == "primary" {
-				st, err := m.finishPromotion(uctx, standby, action, max(nextEpoch, peer.Epoch), 0)
+				st, err := m.finishPromotion(uctx, standby, action, max(nextEpoch, peer.Epoch), 0, nil)
 				if err == nil && step < 3 {
 					err = fmt.Errorf("%s has taken over without the last changes: %w", standby.Name, cause)
 				}
@@ -2546,7 +2546,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string, mayStop <-cha
 		m.watch.writesStart("take_over", promoted.Steps...)
 
 		waitStep()
-		return m.finishPromotion(ctx, standby, action, nextEpoch, pushMS)
+		return m.finishPromotion(ctx, standby, action, nextEpoch, pushMS, promoted.ReloadWarnings)
 	}
 
 	// ───────────────────────────── FAILBACK (standby -> primary with crash-safe reverse sync)
@@ -2776,6 +2776,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string, mayStop <-cha
 		Step:             4,
 		ReconnectedNodes: reconnected,
 		TotalNodes:       total,
+		ReloadWarnings:   append([]string(nil), m.reloadWarnings...),
 		UpdatedAt:        m.now(),
 	}
 	m.mu.Unlock()
@@ -2785,7 +2786,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string, mayStop <-cha
 }
 
 // finishPromotion records that the standby takes writes at epoch.
-func (m *haManager) finishPromotion(ctx context.Context, standby WarmStandby, action string, nextEpoch uint64, pushMS int64) (HAStatusResponse, error) {
+func (m *haManager) finishPromotion(ctx context.Context, standby WarmStandby, action string, nextEpoch uint64, pushMS int64, reloadWarnings []string) (HAStatusResponse, error) {
 	m.closeLive("")
 	// Step 4: Observe REAL connected node count on the promoted standby Hub!
 	reconnected, total := 0, 0
@@ -2831,6 +2832,7 @@ func (m *haManager) finishPromotion(ctx context.Context, standby WarmStandby, ac
 		m.cfg.WarmStandbys[idx].SyncLagSec = 0
 		m.cfg.WarmStandbys[idx].LastSyncAt = doneAt
 	}
+	m.reloadWarnings = append([]string(nil), reloadWarnings...)
 	m.failover = HAFailoverState{
 		State:            "standby",
 		Action:           action,
@@ -2840,6 +2842,7 @@ func (m *haManager) finishPromotion(ctx context.Context, standby WarmStandby, ac
 		Step:             4,
 		ReconnectedNodes: reconnected,
 		TotalNodes:       total,
+		ReloadWarnings:   append([]string(nil), reloadWarnings...),
 		UpdatedAt:        doneAt,
 	}
 	if err := m.saveConfigLocked(); err != nil {

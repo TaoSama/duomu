@@ -11,19 +11,19 @@ import (
 const resourceAlertMuteDuration = 2 * time.Hour
 
 type resourceAlertView struct {
-	ID         string    `json:"id"`
-	MachineID  string    `json:"machine_id"`
-	Machine    string    `json:"machine"`
-	Kind       string    `json:"kind"`
-	Severity   string    `json:"severity"`
-	Summary    string    `json:"summary"`
-	Reason     string    `json:"reason,omitempty"`
-	Since      time.Time `json:"since"`
-	MutedUntil time.Time `json:"muted_until,omitzero"`
-	DismissID   string `json:"dismiss_id"`
-	Dismissed   bool   `json:"dismissed,omitempty"`
-	EntryID     string `json:"entry_id,omitempty"`
-	ExtensionID string `json:"extension_id,omitempty"`
+	ID          string    `json:"id"`
+	MachineID   string    `json:"machine_id"`
+	Machine     string    `json:"machine"`
+	Kind        string    `json:"kind"`
+	Severity    string    `json:"severity"`
+	Summary     string    `json:"summary"`
+	Reason      string    `json:"reason,omitempty"`
+	Since       time.Time `json:"since"`
+	MutedUntil  time.Time `json:"muted_until,omitzero"`
+	DismissID   string    `json:"dismiss_id"`
+	Dismissed   bool      `json:"dismissed,omitempty"`
+	EntryID     string    `json:"entry_id,omitempty"`
+	ExtensionID string    `json:"extension_id,omitempty"`
 }
 
 func (st *machineResourceState) criticalVisibleAt(now time.Time, staleTTL time.Duration) bool {
@@ -71,8 +71,8 @@ func (sp *Super) resourceAlertViewsCtx(ctx context.Context, now time.Time) []res
 		items = append(items, a)
 	}
 	items = append(items, sp.runtimeAlertViews(now)...)
-	if sp.s != nil && sp.s.ext != nil {
-		if views := sp.s.ext.alertViews.Load(); views != nil {
+	if sp.s != nil && sp.extHost() != nil {
+		if views := sp.extHost().alertViews.Load(); views != nil {
 			items = append(items, (*views)...)
 		}
 	}
@@ -131,6 +131,7 @@ func (sp *Super) setActivityLogSurfaced(ctx context.Context, dedupKey, surfaced 
 }
 
 func (s *Server) superMuteResourceAlert(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	var body struct {
 		MachineID string `json:"machine_id"`
 		Kind      string `json:"kind"`
@@ -154,24 +155,24 @@ func (s *Server) superMuteResourceAlert(w http.ResponseWriter, r *http.Request) 
 	if machineID == "hub" {
 		machineID = ""
 	}
-	now := s.sup.now()
+	now := curSup.now()
 	if body.Kind == "node_offline" {
-		if !s.sup.muteNodeAlert(machineID, now) {
+		if !curSup.muteNodeAlert(machineID, now) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
 			return
 		}
 	} else if body.Kind == "cache_low" {
-		if !s.sup.muteCacheAlerts(machineID, now) {
+		if !curSup.muteCacheAlerts(machineID, now) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
 			return
 		}
 	} else if body.Kind == smallModelAlertKind {
-		if !s.sup.muteSmallModelAlerts(now) {
+		if !curSup.muteSmallModelAlerts(now) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
 			return
 		}
 	} else if body.Kind == smallModelTunnelAlertKind {
-		if !s.sup.muteSmallModelTunnelAlert(machineID, now) {
+		if !curSup.muteSmallModelTunnelAlert(machineID, now) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "alert is no longer active"})
 			return
 		}
@@ -188,6 +189,6 @@ func (s *Server) superMuteResourceAlert(w http.ResponseWriter, r *http.Request) 
 		st.mutedUntil = now.Add(resourceAlertMuteDuration)
 		sup.resGuard.mu.Unlock()
 	}
-	s.sup.resourceAlertChanged()
+	curSup.resourceAlertChanged()
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "muted_until": now.Add(resourceAlertMuteDuration)})
 }

@@ -347,7 +347,8 @@ func TestR4RecoveredHeldWakeDeliversWorkingWhenConnectorReady(t *testing.T) {
 	man := fakeManifest(larkxID, "archive")
 	man.Contributes.Connector.Capabilities = append(man.Contributes.Connector.Capabilities, capWorking)
 	h2 := &extHost{sp: sp2, store: h.store, home: h.home, runs: map[string]*extRun{}, cat: h.cat}
-	sp2.s = &Server{ext: h2}
+	sp2.s = withTestSuper(&Server{}, sp2)
+	sp2.s.setExt(h2)
 	installWorkingRunOnHost(t, h2, larkxID, man, working)
 
 	h2.flushPendingWorking()

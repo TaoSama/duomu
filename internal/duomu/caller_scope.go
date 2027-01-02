@@ -202,11 +202,12 @@ func (sc *extCallerScope) absorbTriggerLocked(sp *Super, t *Trigger) {
 // the Router) is presented, authorization is derived strictly from the bound
 // credential and any client-supplied pane query/header is ignored.
 func (s *Server) resolveCallerScope(r *http.Request, pane string) extCallerScope {
+	curSup := s.currentSuper()
 	if bc, isBound, valid := s.boundCaller(r); isBound {
-		if !valid || s.sup == nil {
+		if !valid || curSup == nil {
 			return extCallerScope{Tier: callerTierUnboundNode, External: true}
 		}
-		sp := s.sup
+		sp := curSup
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
 		switch bc.Kind {
@@ -239,7 +240,7 @@ func (s *Server) resolveCallerScope(r *http.Request, pane string) extCallerScope
 	if machine {
 		pane = join(pane, d.ID)
 	}
-	sp := s.sup
+	sp := curSup
 	if sp == nil {
 		if machine {
 			return extCallerScope{Tier: callerTierUnboundNode, External: true}
@@ -892,8 +893,8 @@ func (h *extHost) verifyExtActionResultScope(ctx context.Context, id, name strin
 		return extproto.Errorf(errScopeRefused, "目标会话不在当前作用域内，拒绝返回 %s.%s 结果", id, name)
 	}
 	now := time.Now()
-	if h.s != nil && h.s.sup != nil {
-		now = h.s.sup.now()
+	if h.s != nil && h.s.currentSuper() != nil {
+		now = h.s.currentSuper().now()
 	}
 	recalled, recErr := h.store.recalledMsgIDsContext(ctx, cid, now)
 	if recErr != nil {
@@ -1142,15 +1143,15 @@ func (sp *Super) triggerMatchesAllowedTopicLocked(convID string, t *Trigger, sco
 		}
 	}
 	var c InboxConv
-	if sp.s != nil && sp.s.ext != nil && sp.s.ext.store != nil {
-		c, _ = sp.s.ext.store.conv(convID)
+	if sp.s != nil && sp.extHost() != nil && sp.extHost().store != nil {
+		c, _ = sp.extHost().store.conv(convID)
 	}
 	if c.ID == "" {
 		c.ID = convID
 	}
 	var roots, threads map[string]bool
-	if sp.s != nil && sp.s.ext != nil {
-		roots, threads = sp.s.ext.resolvedAllowedTopics(c, scope)
+	if sp.s != nil && sp.extHost() != nil {
+		roots, threads = sp.extHost().resolvedAllowedTopics(c, scope)
 	} else {
 		roots = scope.AllowedTopics[convID]
 		threads = scope.AllowedThreadIDs[convID]
@@ -1206,8 +1207,8 @@ func (sp *Super) canScopeShowTriggerLocked(t *Trigger, scope extCallerScope) boo
 	if t.LarkRequest != nil && t.LarkRequest.Actor == larkOwner {
 		return false
 	}
-	if sp.s != nil && sp.s.ext != nil && sp.s.ext.store != nil {
-		if c, ok := sp.s.ext.store.conv(conv); ok && t.LarkRequest != nil && !t.LarkRequest.OtherTrigger && t.WatchReplyMode == "" {
+	if sp.s != nil && sp.extHost() != nil && sp.extHost().store != nil {
+		if c, ok := sp.extHost().store.conv(conv); ok && t.LarkRequest != nil && !t.LarkRequest.OtherTrigger && t.WatchReplyMode == "" {
 			if c.LarkPublicEpoch > 0 && t.LarkRequest.PublicEpoch != c.LarkPublicEpoch {
 				return false
 			}

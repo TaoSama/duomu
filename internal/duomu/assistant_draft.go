@@ -46,7 +46,7 @@ func (sp *Super) ownerDraftRequestLocked(c *draftContinuation) (*Trigger, error)
 // draftedLocked says whether request is done because its draft is written, or on
 // its way. Running it again by itself would only write a second one.
 func (sp *Super) draftedLocked(request *Trigger) bool {
-	return len(request.DraftCards) > 0 || request.DraftToMain && sp.s.ext.draftAnswers(request.ID)
+	return len(request.DraftCards) > 0 || request.DraftToMain && sp.extHost().draftAnswers(request.ID)
 }
 
 // draftSilences says whether request may say nothing more in conv: its draft

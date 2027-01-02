@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -943,6 +944,10 @@ type rowContextQuerier interface {
 }
 
 func loadRows[T any](db rowQuerier, q string, into func(*T), args ...any) error {
+	return loadRowsWithMode(db, q, false, into, args...)
+}
+
+func loadRowsWithMode[T any](db rowQuerier, q string, strictDecode bool, into func(*T), args ...any) error {
 	rows, err := db.Query(q, args...)
 	if err != nil {
 		return err
@@ -954,9 +959,14 @@ func loadRows[T any](db rowQuerier, q string, into func(*T), args ...any) error 
 			return err
 		}
 		v := new(T)
-		if json.Unmarshal([]byte(data), v) == nil {
-			into(v)
+		if err := json.Unmarshal([]byte(data), v); err != nil {
+			log.Printf("db: skip unreadable row (%s): %v", q, err)
+			if strictDecode {
+				return fmt.Errorf("decode row (%s): %w", q, err)
+			}
+			continue
 		}
+		into(v)
 	}
 	return rows.Err()
 }
@@ -976,9 +986,11 @@ func loadRowsContext[T any](ctx context.Context, db rowContextQuerier, q string,
 			return err
 		}
 		v := new(T)
-		if json.Unmarshal([]byte(data), v) == nil {
-			into(v)
+		if err := json.Unmarshal([]byte(data), v); err != nil {
+			log.Printf("db: skip unreadable row (%s): %v", q, err)
+			continue
 		}
+		into(v)
 	}
 	return rows.Err()
 }
@@ -1007,6 +1019,10 @@ func loadTimersStrict(db rowQuerier, into func(*Timer)) error {
 }
 
 func loadState(db *sql.DB) (*State, error) {
+	return loadStateWithMode(db, false)
+}
+
+func loadStateWithMode(db *sql.DB, strictDecode bool) (*State, error) {
 	st := defaultState()
 	kv := map[string]string{}
 	rows, err := db.Query(`SELECT k, v FROM kv`)
@@ -1015,23 +1031,45 @@ func loadState(db *sql.DB) (*State, error) {
 	}
 	for rows.Next() {
 		var k, v string
-		rows.Scan(&k, &v)
+		if err := rows.Scan(&k, &v); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan kv: %w", err)
+		}
 		kv[k] = v
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("iterate kv: %w", err)
 	}
 	rows.Close()
 	if v, ok := kv["seq"]; ok {
-		st.Seq, _ = strconv.Atoi(v)
+		n, err := strconv.Atoi(v)
+		if err != nil && strictDecode {
+			return nil, fmt.Errorf("decode kv \"seq\": %w", err)
+		}
+		st.Seq = n
 	}
 	if v, ok := kv["chat_revision"]; ok {
-		st.ChatRevision, _ = strconv.Atoi(v)
+		n, err := strconv.Atoi(v)
+		if err != nil && strictDecode {
+			return nil, fmt.Errorf("decode kv \"chat_revision\": %w", err)
+		}
+		st.ChatRevision = n
 	}
 	if v, ok := kv["settings"]; ok {
-		json.Unmarshal([]byte(v), &st.Settings)
+		if err := json.Unmarshal([]byte(v), &st.Settings); err != nil {
+			log.Printf("load settings: %v", err)
+			if strictDecode {
+				return nil, fmt.Errorf("decode kv \"settings\": %w", err)
+			}
+		}
 		var rawFields map[string]json.RawMessage
 		if json.Unmarshal([]byte(v), &rawFields) == nil {
 			if _, hasDispatch := rawFields["dispatch_failover"]; !hasDispatch {
 				if backup := kv[dispatchFailoverPolicyKVKey]; backup != "" {
-					_ = json.Unmarshal([]byte(backup), &st.Settings.DispatchFailover)
+					if err := json.Unmarshal([]byte(backup), &st.Settings.DispatchFailover); err != nil && strictDecode {
+						return nil, fmt.Errorf("decode kv %q: %w", dispatchFailoverPolicyKVKey, err)
+					}
 				}
 			}
 		}
@@ -1044,11 +1082,21 @@ func loadState(db *sql.DB) (*State, error) {
 		}
 	}
 	if v, ok := kv["policies"]; ok {
-		json.Unmarshal([]byte(v), &st.Policies)
+		if err := json.Unmarshal([]byte(v), &st.Policies); err != nil {
+			log.Printf("load policies: %v", err)
+			if strictDecode {
+				return nil, fmt.Errorf("decode kv \"policies\": %w", err)
+			}
+		}
 	}
 	if v, ok := kv["dismissed"]; ok {
 		var ids []string
-		if json.Unmarshal([]byte(v), &ids) == nil {
+		if err := json.Unmarshal([]byte(v), &ids); err != nil {
+			log.Printf("load dismissed: %v", err)
+			if strictDecode {
+				return nil, fmt.Errorf("decode kv \"dismissed\": %w", err)
+			}
+		} else {
 			for _, id := range ids {
 				if id != "" {
 					st.Dismissed[id] = true
@@ -1058,7 +1106,12 @@ func loadState(db *sql.DB) (*State, error) {
 	}
 	if v, ok := kv["muted_asks"]; ok {
 		var muted map[string]MutedAsk
-		if json.Unmarshal([]byte(v), &muted) == nil {
+		if err := json.Unmarshal([]byte(v), &muted); err != nil {
+			log.Printf("load muted_asks: %v", err)
+			if strictDecode {
+				return nil, fmt.Errorf("decode kv \"muted_asks\": %w", err)
+			}
+		} else {
 			for pane, m := range muted {
 				pane = strings.TrimSpace(pane)
 				if pane != "" {
@@ -1069,7 +1122,12 @@ func loadState(db *sql.DB) (*State, error) {
 	}
 	if v, ok := kv["pinned"]; ok {
 		var ids []string
-		if json.Unmarshal([]byte(v), &ids) == nil {
+		if err := json.Unmarshal([]byte(v), &ids); err != nil {
+			log.Printf("load pinned: %v", err)
+			if strictDecode {
+				return nil, fmt.Errorf("decode kv \"pinned\": %w", err)
+			}
+		} else {
 			seenPin := map[string]bool{}
 			for _, id := range ids {
 				id = strings.TrimSpace(id)
@@ -1085,7 +1143,12 @@ func loadState(db *sql.DB) (*State, error) {
 	}
 	if v, ok := kv["pin_auto"]; ok {
 		var auto map[string]bool
-		if json.Unmarshal([]byte(v), &auto) == nil {
+		if err := json.Unmarshal([]byte(v), &auto); err != nil {
+			log.Printf("load pin_auto: %v", err)
+			if strictDecode {
+				return nil, fmt.Errorf("decode kv \"pin_auto\": %w", err)
+			}
+		} else {
 			pinnedSet := make(map[string]bool, len(st.Pinned))
 			for _, id := range st.Pinned {
 				pinnedSet[id] = true
@@ -1107,36 +1170,46 @@ func loadState(db *sql.DB) (*State, error) {
 	if v, ok := kv["held"]; ok {
 		if err := json.Unmarshal([]byte(v), &st.Held); err != nil {
 			log.Printf("load held pending: %v", err)
+			if strictDecode {
+				return nil, fmt.Errorf("decode kv \"held\": %w", err)
+			}
 		}
 	}
 	if v, ok := kv["reminded_at"]; ok {
 		if err := json.Unmarshal([]byte(v), &st.RemindedAt); err != nil {
 			log.Printf("load reminder time: %v", err)
+			if strictDecode {
+				return nil, fmt.Errorf("decode kv \"reminded_at\": %w", err)
+			}
 		}
 	}
 
 	// Keep the pending queue and the receipts attached to recent chat entries.
 	// Held self @-mention wakes (status 'held', see triggerStatusHeld) must also
 	// load so startup recovery can release them after an interrupted verdict.
-	if err := loadRows(db, `SELECT data FROM triggers
+	if err := loadRowsWithMode(db, `SELECT data FROM triggers
 		WHERE status = 'queued' OR status = 'held' OR id IN (SELECT id FROM triggers ORDER BY n DESC LIMIT ?)
         OR id IN (
             SELECT COALESCE(data->>'trigger_id', CASE WHEN data->>'role' = 'user' THEN 't' || (n + 1) END)
             FROM (SELECT data, n FROM entries ORDER BY n DESC LIMIT ?)
         )
-		ORDER BY n`, func(t *Trigger) { st.Triggers = append(st.Triggers, t) }, keepTriggers, superSnapshotEntries); err != nil {
+		ORDER BY n`, strictDecode, func(t *Trigger) { st.Triggers = append(st.Triggers, t) }, keepTriggers, superSnapshotEntries); err != nil {
 		return nil, err
 	}
-	loadRows(db, `SELECT data FROM (SELECT data, n FROM entries ORDER BY n DESC LIMIT ?) ORDER BY n`, func(e *Entry) { st.Entries = append(st.Entries, e) }, keepEntries)
+	if err := loadRowsWithMode(db, `SELECT data FROM (SELECT data, n FROM entries ORDER BY n DESC LIMIT ?) ORDER BY n`, strictDecode, func(e *Entry) { st.Entries = append(st.Entries, e) }, keepEntries); err != nil {
+		return nil, err
+	}
 	// A subscribed thread still affects routing after its recent activity ages out.
 	const keepThreads = 500
-	if err := loadRows(db, `SELECT data FROM threads
+	if err := loadRowsWithMode(db, `SELECT data FROM threads
 		WHERE id IN (SELECT id FROM threads ORDER BY last_at DESC LIMIT ?)
 		OR CASE WHEN json_valid(data) THEN json_array_length(data, '$.subscribers') > 0 END`,
-		func(t *Thread) { st.Threads[t.ID] = t }, keepThreads); err != nil {
+		strictDecode, func(t *Thread) { st.Threads[t.ID] = t }, keepThreads); err != nil {
 		return nil, err
 	}
-	loadRows(db, `SELECT data FROM workers`, func(w *Worker) { st.Workers[w.Name] = w })
+	if err := loadRowsWithMode(db, `SELECT data FROM workers`, strictDecode, func(w *Worker) { st.Workers[w.Name] = w }); err != nil {
+		return nil, err
+	}
 	if err := loadTimersStrict(db, func(t *Timer) {
 		if t.WakeOn != nil && t.WakeOn.Regex != "" {
 			if re, err := regexp.Compile(t.WakeOn.Regex); err == nil {
@@ -1148,7 +1221,7 @@ func loadState(db *sql.DB) (*State, error) {
 		return nil, err
 	}
 	st.TaskFollowups = map[string]*TaskFollowup{}
-	if err := loadRows(db, `SELECT data FROM task_followups`, func(task *TaskFollowup) {
+	if err := loadRowsWithMode(db, `SELECT data FROM task_followups`, strictDecode, func(task *TaskFollowup) {
 		st.TaskFollowups[task.Path] = task
 	}); err != nil {
 		return nil, err
@@ -1158,6 +1231,9 @@ func loadState(db *sql.DB) (*State, error) {
 	}
 	if err := loadSearchExcludedSessions(db, st, kv); err != nil {
 		log.Printf("search excluded backfill: %v", err)
+		if strictDecode {
+			return nil, fmt.Errorf("load search excluded sessions: %w", err)
+		}
 	}
 	return st, nil
 }
@@ -2020,16 +2096,39 @@ func threadEntries(db *sql.DB, thread string) []*Entry {
 // explicit in-session switch timestamps, persisting both atomically inside a
 // single SQLite transaction so a write failure or crash cannot leave torn state.
 func loadAgentRuns(db *sql.DB, h *Herdr) {
-	m := map[string][2]string{}
-	var raw string
-	if db.QueryRow(`SELECT v FROM kv WHERE k='agent_runs'`).Scan(&raw) == nil {
-		json.Unmarshal([]byte(raw), &m)
+	if _, err := loadAgentRunsWithErr(db, h); err != nil {
+		log.Printf("load agent runs: %v", err)
 	}
+}
+
+func loadAgentRunsWithErr(db *sql.DB, h *Herdr) ([]string, error) {
+	m := map[string][2]string{}
+	runsUnreadable := false
+	var warnings []string
+	var raw string
+	switch err := db.QueryRow(`SELECT v FROM kv WHERE k='agent_runs'`).Scan(&raw); {
+	case err == nil:
+		if decErr := json.Unmarshal([]byte(raw), &m); decErr != nil {
+			log.Printf("db: unreadable kv \"agent_runs\" (preserving on disk): %v", decErr)
+			runsUnreadable = true
+			warnings = append(warnings, "kv:agent_runs")
+		}
+	case errors.Is(err, sql.ErrNoRows):
+	default:
+		return nil, fmt.Errorf("read kv \"agent_runs\": %w", err)
+	}
+
 	sw := map[string][2]time.Time{}
+	swUnreadable := false
 	var rawSw string
-	if db.QueryRow(`SELECT v FROM kv WHERE k='agent_run_switches'`).Scan(&rawSw) == nil {
+	switch err := db.QueryRow(`SELECT v FROM kv WHERE k='agent_run_switches'`).Scan(&rawSw); {
+	case err == nil:
 		rawNanos := map[string][2]int64{}
-		if json.Unmarshal([]byte(rawSw), &rawNanos) == nil {
+		if decErr := json.Unmarshal([]byte(rawSw), &rawNanos); decErr != nil {
+			log.Printf("db: unreadable kv \"agent_run_switches\" (preserving on disk): %v", decErr)
+			swUnreadable = true
+			warnings = append(warnings, "kv:agent_run_switches")
+		} else {
 			for k, ns := range rawNanos {
 				var ts [2]time.Time
 				if ns[0] > 0 {
@@ -2043,8 +2142,16 @@ func loadAgentRuns(db *sql.DB, h *Herdr) {
 				}
 			}
 		}
+	case errors.Is(err, sql.ErrNoRows):
+	default:
+		return nil, fmt.Errorf("read kv \"agent_run_switches\": %w", err)
 	}
+
 	h.LoadRunsWithSwitches(m, sw, func(runs map[string][2]string, switches map[string][2]time.Time) {
+		if runsUnreadable || swUnreadable {
+			log.Printf("save agent runs: refusing to overwrite unreadable kv")
+			return
+		}
 		runsJSON, _ := json.Marshal(runs)
 		out := make(map[string][2]int64, len(switches))
 		for k, ts := range switches {
@@ -2079,20 +2186,42 @@ func loadAgentRuns(db *sql.DB, h *Herdr) {
 			log.Printf("save agent runs commit: %v", err)
 		}
 	})
+	return warnings, nil
 }
 
 // loadAgentNames restores the names Duomu gave its agents (see Herdr.named)
 // and keeps them saved in the kv table.
 func loadAgentNames(db *sql.DB, h *Herdr) {
+	if _, err := loadAgentNamesWithErr(db, h); err != nil {
+		log.Printf("load agent names: %v", err)
+	}
+}
+
+func loadAgentNamesWithErr(db *sql.DB, h *Herdr) ([]string, error) {
 	m := map[string]string{}
+	namesUnreadable := false
+	var warnings []string
 	var raw string
-	if db.QueryRow(`SELECT v FROM kv WHERE k='agent_names'`).Scan(&raw) == nil {
-		json.Unmarshal([]byte(raw), &m)
+	switch err := db.QueryRow(`SELECT v FROM kv WHERE k='agent_names'`).Scan(&raw); {
+	case err == nil:
+		if decErr := json.Unmarshal([]byte(raw), &m); decErr != nil {
+			log.Printf("db: unreadable kv \"agent_names\" (preserving on disk): %v", decErr)
+			namesUnreadable = true
+			warnings = append(warnings, "kv:agent_names")
+		}
+	case errors.Is(err, sql.ErrNoRows):
+	default:
+		return nil, fmt.Errorf("read kv \"agent_names\": %w", err)
 	}
 	h.LoadNames(m, func(m map[string]string) {
+		if namesUnreadable {
+			log.Printf("save agent names: refusing to overwrite unreadable kv \"agent_names\"")
+			return
+		}
 		b, _ := json.Marshal(m)
 		if _, err := db.Exec(`INSERT INTO kv(k,v) VALUES('agent_names',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err != nil {
 			log.Printf("save agent names: %v", err)
 		}
 	})
+	return warnings, nil
 }

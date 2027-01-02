@@ -447,8 +447,8 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 		w.Stopped, w.StopReason = true, workerStopReasonRetry
 		w.BotAgentRetiring = false
 		var otherLive []*Worker
-		if sp.s != nil && sp.s.ext != nil {
-			if c, ok := sp.s.ext.store.conv(convID); ok {
+		if sp.s != nil && sp.extHost() != nil {
+			if c, ok := sp.extHost().store.conv(convID); ok {
 				for _, lw := range sp.convLiveWorkersForRetryLocked(c, topic, ownerSession) {
 					if lw != w {
 						otherLive = append(otherLive, lw)
@@ -479,8 +479,8 @@ func (sp *Super) failWorkerHardQuota(ctx context.Context, w *Worker, msg string)
 			w.LastFailedTrigger = convTrigger
 			sp.failWorkerConvTurnLocked(w, "专属助手额度已耗尽，请在 Duomu 查看会话")
 			label := convKey
-			if sp.s != nil && sp.s.ext != nil {
-				label = sp.s.ext.convLabel(convKey)
+			if sp.s != nil && sp.extHost() != nil {
+				label = sp.extHost().convLabel(convKey)
 			}
 			sp.notifyConvErrorLocked(w, convTrigger, fmt.Sprintf("专属助手 %s（%s）额度已耗尽，未发回外部会话：%s", w.Name, label, clip(msg, 200)))
 		}

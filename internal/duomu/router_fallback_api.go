@@ -46,12 +46,13 @@ func (s *Server) superRestorePrimaryRouter(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) respondRouterPrimaryProbe(w http.ResponseWriter, r *http.Request, purpose routerProbePurpose, binding *routerProbeBinding) {
+	curSup := s.currentSuper()
 	var result routerQuotaProbe
 	var err error
 	if purpose == routerProbeRestoreSkip {
-		result, err = s.sup.restoreRouterPrimaryDirect(r.Context(), binding)
+		result, err = curSup.restoreRouterPrimaryDirect(r.Context(), binding)
 	} else {
-		result, err = s.sup.runRouterPrimaryProbe(r.Context(), purpose)
+		result, err = curSup.runRouterPrimaryProbe(r.Context(), purpose)
 	}
 	if err != nil {
 		status := http.StatusConflict
@@ -71,7 +72,7 @@ func (s *Server) respondRouterPrimaryProbe(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) superDismissRouterFallback(w http.ResponseWriter, _ *http.Request) {
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	next := sp.routerFallback
@@ -101,7 +102,7 @@ func (s *Server) superRecoverRouterFallback(w http.ResponseWriter, r *http.Reque
 	if !decode(w, r, &req) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	if err := sp.refreshRouterProbeSource(r.Context()); err != nil {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
@@ -196,7 +197,7 @@ func (s *Server) superProbeRouterFallback(w http.ResponseWriter, r *http.Request
 	if !decode(w, r, &req) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	st := cloneSettings(sp.st.Settings)
 	sp.mu.Unlock()

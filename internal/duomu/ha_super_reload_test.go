@@ -20,7 +20,7 @@ func TestHASuperReloadOutboxAndShutdown(t *testing.T) {
 	if err := s.reloadFromHASnapshotWithSHA(path, sha); err != nil {
 		t.Fatal(err)
 	}
-	active := s.sup
+	active := s.currentSuper()
 	defer active.releaseHubLiveLock()
 	waitSearchBackfillEnd(t, active)
 	if active == old || old.hubLiveLock != nil || !active.hubLiveLockReady.Load() {
@@ -31,7 +31,7 @@ func TestHASuperReloadOutboxAndShutdown(t *testing.T) {
 	if got, _ := status("after"); got != isolatedWorkerEnded {
 		t.Fatalf("outbox status after reload = %v", got)
 	}
-	s.ext = &extHost{store: &extStore{}}
+	s.setExt(&extHost{store: &extStore{}})
 	s.shutdownSuper(false)
 	if active.hubLiveLockReady.Load() {
 		t.Error("shutdown retained live lock")

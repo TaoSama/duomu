@@ -3,7 +3,8 @@ package duomu
 import "net/http"
 
 func (s *Server) wrapLeaderInput(wrap func(http.HandlerFunc) http.Handler, next http.HandlerFunc) http.Handler {
-	if s.sup == nil {
+	curSup := s.currentSuper()
+	if curSup == nil {
 		return wrap(next)
 	}
 	routed := s.routed(next)
@@ -12,13 +13,13 @@ func (s *Server) wrapLeaderInput(wrap func(http.HandlerFunc) http.Handler, next 
 		if pane == "" {
 			pane = r.PathValue("target")
 		}
-		id, admitted := s.sup.claimLeaderPaneInput(pane)
+		id, admitted := curSup.claimLeaderPaneInput(pane)
 		if !admitted {
 			leaderHTTPError(w, http.StatusConflict, "正在核对 Leader 会话的投递，请稍后再试")
 			return
 		}
 		if id != "" {
-			defer s.sup.releaseLeaderIO(id)
+			defer curSup.releaseLeaderIO(id)
 		}
 		routed.ServeHTTP(w, r)
 	}))

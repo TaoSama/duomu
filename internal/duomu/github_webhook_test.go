@@ -22,7 +22,7 @@ func TestManagedGitHubWebhook(t *testing.T) {
 	sp, db, _ := newPendingTestEnv(t)
 	s := sp.s
 	h := &extHost{s: s, sp: sp, home: sp.dir, store: newExtStore(db), cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}, runs: map[string]*extRun{}}
-	s.ext = h
+	s.setExt(h)
 	m := fakeManifest("github", "actions")
 	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capInboxItems)
 	m.Configuration.Properties = map[string]ExtConfigProp{

@@ -60,12 +60,7 @@ func TestSeenPanesConcurrentLiveStateSamplingOrderCommitsNewerDone(t *testing.T)
 		}
 	})
 
-	s := &Server{
-		herdr: herdr,
-		home:  dir,
-		sup:   &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-		seen:  seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }},
-	}
+	s := withTestSuper(&Server{herdr: herdr, home: dir, seen: seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }}}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 
 	// 1. Request A starts first, pauses before pane.list sampling.
 	reqADone := make(chan PaneState, 1)
@@ -164,11 +159,7 @@ func TestSeenPanesLivePaneListGateSerializesConcurrentSamples(t *testing.T) {
 		}
 	})
 
-	s := &Server{
-		herdr: herdr,
-		home:  dir,
-		sup:   &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-	}
+	s := withTestSuper(&Server{herdr: herdr, home: dir}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 
 	req1Done := make(chan PaneState, 1)
 	go func() { req1Done <- s.state(context.Background()) }()
@@ -274,12 +265,7 @@ func TestSeenPanesReconnectEpochAdvancesAndFencesOldConnection(t *testing.T) {
 	m1 := &Machine{ID: "node-a", Name: "node-a", Online: true, conn: &herdrConn{dial: conn1Dial}}
 	herdr.attach(m1)
 
-	s := &Server{
-		herdr: herdr,
-		home:  dir,
-		sup:   &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-		seen:  seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }},
-	}
+	s := withTestSuper(&Server{herdr: herdr, home: dir, seen: seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }}}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 
 	// Start a state call on conn1 and pause it in agent.list.
 	oldDone := make(chan PaneState, 1)

@@ -61,7 +61,7 @@ func (p *kbPlacement) finishActivation(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if p.host.sup.kb.currentSettings().Enabled && owner.Status != kbStatusOn {
+	if p.host.currentSuper().kb.currentSettings().Enabled && owner.Status != kbStatusOn {
 		return errors.New("target knowledge-base is not ready")
 	}
 	if record.Previous != nil {

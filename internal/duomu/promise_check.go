@@ -42,7 +42,8 @@ func promiseCheckEnabled(settings Settings) bool {
 // promiseActionScope binds a command to the turn that accepted it, including
 // while a slow spawn is waiting for its launch result.
 func (s *Server) promiseActionScope(r *http.Request) promiseActionScope {
-	if s == nil || s.sup == nil || r == nil {
+	curSup := s.currentSuper()
+	if s == nil || curSup == nil || r == nil {
 		return promiseActionScope{}
 	}
 	pane := strings.TrimSpace(getDualHeader(r.Header, watchPaneHeader))
@@ -50,7 +51,7 @@ func (s *Server) promiseActionScope(r *http.Request) promiseActionScope {
 		return promiseActionScope{}
 	}
 	pane = join(pane, s.replyOrigin(r))
-	sp := s.sup
+	sp := curSup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	turn := sp.routerTurn

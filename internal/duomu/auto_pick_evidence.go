@@ -70,30 +70,30 @@ var evidenceSensitiveBaseNames = map[string]bool{
 }
 
 var evidenceSensitivePathTokens = map[string]bool{
-	"mockup":      true,
-	"mockups":     true,
-	"preview":     true,
-	"previews":    true,
-	"comparison":  true,
-	"draft":       true,
-	"drafts":      true,
-	"release":     true,
-	"releases":    true,
-	"deploy":      true,
-	"deployment":  true,
+	"mockup":       true,
+	"mockups":      true,
+	"preview":      true,
+	"previews":     true,
+	"comparison":   true,
+	"draft":        true,
+	"drafts":       true,
+	"release":      true,
+	"releases":     true,
+	"deploy":       true,
+	"deployment":   true,
 	"instructions": true,
-	"instruction": true,
-	"secret":      true,
-	"secrets":     true,
-	"credential":  true,
-	"credentials": true,
-	"keystore":    true,
-	"keystores":   true,
-	"token":       true,
-	"tokens":      true,
-	"passwd":      true,
-	"password":    true,
-	"privatekey":  true,
+	"instruction":  true,
+	"secret":       true,
+	"secrets":      true,
+	"credential":   true,
+	"credentials":  true,
+	"keystore":     true,
+	"keystores":    true,
+	"token":        true,
+	"tokens":       true,
+	"passwd":       true,
+	"password":     true,
+	"privatekey":   true,
 }
 
 var evidencePatchRuleTokens = map[string]bool{
@@ -280,6 +280,7 @@ func validateLocalEvidencePath(file, duomuDir string) error {
 }
 
 func (s *Server) replyEvidenceFiles(origin string, paths []string) ([]replyFile, error) {
+	curSup := s.currentSuper()
 	if len(paths) == 0 {
 		return nil, nil
 	}
@@ -290,8 +291,8 @@ func (s *Server) replyEvidenceFiles(origin string, paths []string) ([]replyFile,
 		}
 	}
 	duomuDir := ""
-	if s.sup != nil {
-		duomuDir = s.sup.dir
+	if curSup != nil {
+		duomuDir = curSup.dir
 	}
 	files := make([]replyFile, 0, len(paths))
 	for i, raw := range paths {

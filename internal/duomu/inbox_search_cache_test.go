@@ -37,7 +37,8 @@ func newInboxSearchProbe(t testing.TB, history int, trace bool) (*Server, *sql.D
 			t.Error(err)
 		}
 	})
-	s := &Server{ext: &extHost{store: newExtStore(db)}}
+	s := &Server{}
+	s.setExt(&extHost{store: newExtStore(db)})
 	execInboxSearchProbe(t, db, `INSERT INTO ext_convs VALUES ('demo:chat', 'demo', 0, '{"on":true}')`)
 	execInboxSearchProbe(t, db, `INSERT INTO ext_msgs
 		WITH RECURSIVE history(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n < ?)
@@ -187,7 +188,7 @@ func TestInboxSearchCacheSeparatesAccountAndQuery(t *testing.T) {
 		('demo:doc-a', 'm', 0, '{"text":"needle 中华"}'),
 		('demo:doc-b', 'm', 0, '{"text":"needle 日本"}')`)
 	run := &extRun{}
-	s.ext.runs = map[string]*extRun{larkxID: run}
+	s.currentExt().runs = map[string]*extRun{larkxID: run}
 	check := func(account, query, want string) {
 		t.Helper()
 		run.mu.Lock()

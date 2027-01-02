@@ -28,7 +28,7 @@ func (s *Server) superLedgerAliases(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &ids) {
 		return
 	}
-	aliases, err := s.sup.resolveLedgerAliases(ids)
+	aliases, err := s.currentSuper().resolveLedgerAliases(ids)
 	if err != nil {
 		log.Printf("resolve ledger message IDs: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "cannot resolve ledger message IDs"})
@@ -81,7 +81,7 @@ func (s *Server) superLedgerWrite(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &op) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	if !sp.allowRouterWrite(w) {
 		return
 	}

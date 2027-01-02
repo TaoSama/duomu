@@ -450,7 +450,7 @@ func TestIsRouterSessionDirLegacySymlinkHome(t *testing.T) {
 		home:  linkHome,
 		herdr: newHerdr("", "test", linkHome),
 	}
-	s.sup = &Super{s: s, dir: filepath.Join(linkHome, ".duomu")}
+	s.setSuper(&Super{s: s, dir: filepath.Join(linkHome, ".duomu")})
 
 	// Even when ~/.collie/router no longer exists on disk, a historical session
 	// recorded under the physical path /real-home/.collie/router must still be

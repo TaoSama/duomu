@@ -140,8 +140,9 @@ func (s *Server) nodeWorktreeResolveRepo(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) worktreeProcCheck() func(string) ([]int, error) {
-	if s != nil && s.sup != nil && s.sup.worktreeProcCheck != nil {
-		return s.sup.worktreeProcCheck
+	curSup := s.currentSuper()
+	if s != nil && curSup != nil && s.currentSuper().worktreeProcCheck != nil {
+		return curSup.worktreeProcCheck
 	}
 	return findProcessesInDir
 }
@@ -1118,7 +1119,7 @@ func (sp *Super) PruneWorktrees(ctx context.Context, req worktreePruneRequest) (
 
 func (s *Server) superWorktreesList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	list := s.sup.ListWorktreesCtx(r.Context(), strings.TrimSpace(q.Get("machine")), strings.TrimSpace(q.Get("repo")), q.Get("all") == "1")
+	list := s.currentSuper().ListWorktreesCtx(r.Context(), strings.TrimSpace(q.Get("machine")), strings.TrimSpace(q.Get("repo")), q.Get("all") == "1")
 	writeJSON(w, http.StatusOK, map[string]any{"worktrees": list})
 }
 
@@ -1127,7 +1128,7 @@ func (s *Server) superWorktreesPrune(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	res, err := s.sup.PruneWorktrees(r.Context(), req)
+	res, err := s.currentSuper().PruneWorktrees(r.Context(), req)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

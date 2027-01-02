@@ -68,10 +68,10 @@ func (sp *Super) capacityIdleSinceLocked(w *Worker) (time.Time, bool) {
 	if !isManagedWorker(w) {
 		ext, id, ok := channelOf(w.Thread)
 		if !ok || !isLarkExtension(ext) || !isRouterCreatedBy(w.CreatedBy) || w.Name == routerName ||
-			w.Conv == "" || w.Restricted || w.FollowedFallback || isDocWorker(w) || sp.s.ext == nil || sp.s.ext.store == nil {
+			w.Conv == "" || w.Restricted || w.FollowedFallback || isDocWorker(w) || sp.extHost() == nil || sp.extHost().store == nil {
 			return time.Time{}, false
 		}
-		conv, found := sp.s.ext.store.conv(id)
+		conv, found := sp.extHost().store.conv(id)
 		topic := topicOf(w.Thread)
 		if !found || conv.convKey(topic) != w.Conv {
 			return time.Time{}, false
@@ -108,7 +108,7 @@ func (sp *Super) capacityCandidateCurrentLocked(w *Worker, c workerGCCandidate) 
 	}
 	last, ok := sp.capacityIdleSinceLocked(w)
 	return ok && !last.After(c.lastAct) && sp.workerSlotsFullLocked(c.machine) &&
-		(w.Conv == "" || sp.s.ext.capacityRepliesSettled(w.Thread))
+		(w.Conv == "" || sp.extHost().capacityRepliesSettled(w.Thread))
 }
 
 // A user can type directly into the pane while the tail is being saved.

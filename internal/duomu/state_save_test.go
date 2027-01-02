@@ -26,7 +26,7 @@ func newSaveTestSuper(tb testing.TB, history int) *Super {
 		}
 	})
 	sp := &Super{db: db, dir: dir, st: defaultState(), searchHashes: map[string]string{}, routerDebounceDisabled: true}
-	sp.s = &Server{sup: sp}
+	sp.s = withTestSuper(&Server{}, sp)
 	text := strings.Repeat("retained conversation text ", 300)
 	for range history {
 		sp.addEntryLocked("collie", mainThread, text, "", "")

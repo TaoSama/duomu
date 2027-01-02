@@ -1,10 +1,18 @@
 package duomu
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +25,11 @@ import (
 
 	"github.com/TaoSama/duomu/internal/extproto"
 )
+
+func withTestSuper(s *Server, sup *Super) *Server {
+	s.setSuper(sup)
+	return s
+}
 
 func newReloadTestHub(t *testing.T, name, master string, opts HAOptions, seed func(*sql.DB)) *testHAHub {
 	t.Helper()
@@ -44,6 +57,9 @@ func newReloadTestHub(t *testing.T, name, master string, opts HAOptions, seed fu
 	mux.Handle("POST /api/inbox/read", srv.auth(http.HandlerFunc(srv.inboxRead)))
 	mux.Handle("GET /api/inbox", srv.auth(http.HandlerFunc(srv.inboxList)))
 	mux.Handle("GET /api/ext", srv.auth(http.HandlerFunc(srv.extList)))
+	mux.Handle("GET /api/prompt-buttons", srv.auth(http.HandlerFunc(srv.superPromptButtonsGet)))
+	mux.Handle("GET /api/super/kb/settings", srv.auth(http.HandlerFunc(srv.getKBSettings)))
+	mux.Handle("GET /api/wb", srv.auth(http.HandlerFunc(srv.wbGet)))
 	ts := httptest.NewServer(srv.haLeaseGate(mux))
 	t.Cleanup(func() {
 		srv.stopActiveRuntime()
@@ -743,4 +759,516 @@ func TestHAReloadTimingScale(t *testing.T) {
 
 	t.Logf("scale=%d convs (65 confirms): drill_out=%v failback=%v newExtHost_reload=%v",
 		convCount, outDur.Round(time.Millisecond), backDur.Round(time.Millisecond), extReloadDur.Round(time.Millisecond))
+}
+
+// TestHAReloadConcurrentReadEndpointsRaceFree verifies that GET endpoints that
+// do not take haWriteMu (prompt-buttons, KB settings, workbench, inbox, ext)
+// remain completely -race clean while HA switches replace the extHost generation.
+func TestHAReloadConcurrentReadEndpointsRaceFree(t *testing.T) {
+	const peerTok = "ha-race-read-peer"
+	primary := newReloadTestHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok}, func(db *sql.DB) {
+		must(t, putInboxConv(db, &InboxConv{
+			ID: "mock:race", Ext: "mock", Chat: "race", Name: "Race", Kind: "group",
+			LastAt: time.Unix(200, 0), Preview: "primary-msg",
+		}))
+	})
+	standby := newReloadTestHub(t, "hub-standby", "s-master", HAOptions{
+		Standby:    true,
+		PrimaryURL: primary.ts.URL,
+		PeerToken:  peerTok,
+	}, nil)
+
+	rig := &keysRig{primary: primary, standby: standby}
+	if code, body := primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{
+		"name": "hub-standby", "url": standby.ts.URL, "enable": true,
+	}); code != http.StatusOK {
+		t.Fatalf("register standby: %d %v", code, body)
+	}
+	rig.ready(t)
+
+	stopRead := make(chan struct{})
+	var readWG sync.WaitGroup
+	paths := []string{"/api/prompt-buttons", "/api/super/kb/settings", "/api/wb", "/api/inbox", "/api/ext"}
+	for _, hub := range []*testHAHub{primary, standby} {
+		for _, p := range paths {
+			readWG.Add(1)
+			go func(h *testHAHub, path string) {
+				defer readWG.Done()
+				client := &http.Client{Timeout: 5 * time.Second}
+				for {
+					select {
+					case <-stopRead:
+						return
+					default:
+						req, err := http.NewRequest(http.MethodGet, h.ts.URL+path, nil)
+						if err != nil {
+							return
+						}
+						req.Header.Set("Authorization", "Bearer "+h.token)
+						resp, err := client.Do(req)
+						if err == nil {
+							resp.Body.Close()
+						}
+					}
+				}
+			}(hub, p)
+		}
+	}
+
+	rig.failover(t, "drill")
+	rig.failover(t, "failback")
+	close(stopRead)
+	readWG.Wait()
+}
+
+// TestNoBareServerExtFieldAccess enforces at the AST level that Server does not
+// expose a bare *extHost field and that no file outside main.go directly touches
+// Server.gen (every caller must go through currentGen()/currentSuper()/currentExt()).
+func TestNoBareServerExtFieldAccess(t *testing.T) {
+	fset := token.NewFileSet()
+	entries, err := os.ReadDir(".")
+	must(t, err)
+	foundGen := false
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		f, err := parser.ParseFile(fset, e.Name(), nil, 0)
+		must(t, err)
+		ast.Inspect(f, func(n ast.Node) bool {
+			if ts, ok := n.(*ast.TypeSpec); ok && ts.Name.Name == "Server" {
+				if st, ok := ts.Type.(*ast.StructType); ok {
+					for _, field := range st.Fields.List {
+						for _, name := range field.Names {
+							if name.Name == "ext" || name.Name == "sup" {
+								t.Errorf("%s:%d: Server must not declare bare field %s; use gen atomic.Pointer[hubGen] via currentGen()/currentSuper()/currentExt()/setGen()",
+									e.Name(), fset.Position(name.Pos()).Line, name.Name)
+							}
+							if name.Name == "gen" {
+								foundGen = true
+							}
+						}
+					}
+				}
+			}
+			if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel.Name == "gen" {
+				if id, ok := sel.X.(*ast.Ident); ok && (id.Name == "s" || id.Name == "srv") {
+					if e.Name() != "main.go" && e.Name() != "ha_reload_state_test.go" {
+						t.Errorf("%s:%d: direct access to Server.gen outside main.go; use currentGen()/currentExt()/setGen()",
+							e.Name(), fset.Position(sel.Pos()).Line)
+					}
+				}
+			}
+			return true
+		})
+	}
+	if !foundGen {
+		t.Fatal("Server.gen atomic.Pointer[hubGen] field not found")
+	}
+}
+
+func testFileSHA256Hex(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	must(t, err)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+// TestHAReloadLateSuperCallbackCannotWriteNewDB verifies P1-1b: an async timer
+// or callback still holding the pre-switch *Super cannot reach the post-switch
+// extHost/DB (e.g. via cleanupConvProgressAsync writing ext_progress_recalls).
+func TestHAReloadLateSuperCallbackCannotWriteNewDB(t *testing.T) {
+	const peerTok = "ha-late-sup-peer"
+	const lateConvID = larkxID + ":late-sup"
+	primary := newReloadTestHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok}, func(db *sql.DB) {
+		must(t, putInboxConv(db, &InboxConv{
+			ID: lateConvID, Ext: larkxID, Chat: "late-sup", Name: "LateSup", Kind: "group",
+			LastAt: time.Unix(200, 0), Preview: "primary-msg",
+		}))
+	})
+	standby := newReloadTestHub(t, "hub-standby", "s-master", HAOptions{
+		Standby:    true,
+		PrimaryURL: primary.ts.URL,
+		PeerToken:  peerTok,
+	}, nil)
+
+	rig := &keysRig{primary: primary, standby: standby}
+	if code, body := primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{
+		"name": "hub-standby", "url": standby.ts.URL, "enable": true,
+	}); code != http.StatusOK {
+		t.Fatalf("register standby: %d %v", code, body)
+	}
+	rig.ready(t)
+
+	// Capture old Super before standby promotes, simulating a delayed timer callback.
+	oldStandbySup := standby.srv.currentSuper()
+	rig.failover(t, "drill")
+
+	// Invoke the exact callback path from review (worker_conv_progress.go) on the retired Super.
+	oldStandbySup.cleanupConvProgressAsync(lateConvID, "t-stale-1", "ref-stale-1", "om_stale_progress_1")
+
+	// Allow any spawned goroutine (if buggy) time to run.
+	time.Sleep(150 * time.Millisecond)
+
+	var recallCount int
+	must(t, standby.srv.currentSuper().db.QueryRow(`SELECT COUNT(*) FROM ext_progress_recalls`).Scan(&recallCount))
+	if recallCount != 0 {
+		t.Fatalf("retired Super wrote %d row(s) into new DB ext_progress_recalls; want 0", recallCount)
+	}
+	if oldStandbySup.extHost() == standby.srv.currentExt() {
+		t.Fatal("retired Super extHost() resolved to new generation extHost")
+	}
+}
+
+// TestHAReloadQueryErrorKeepsWritesClosed verifies P1-2a: when reading the
+// database fails with a SQL query/scan error during an HA DB swap, the reload
+// fails before publishing the new generation and writes stay closed (503).
+func TestHAReloadQueryErrorKeepsWritesClosed(t *testing.T) {
+	hub := newReloadTestHub(t, "hub-qerr", "master-tok", HAOptions{
+		Standby:    true,
+		PrimaryURL: "http://127.0.0.1:1",
+		PeerToken:  "qerr-peer",
+	}, func(db *sql.DB) {
+		must(t, putInboxConv(db, &InboxConv{
+			ID: "mock:orig", Ext: "mock", Chat: "orig", Name: "Orig", Kind: "group",
+			LastAt: time.Unix(100, 0), Preview: "orig-before-swap",
+		}))
+	})
+	if hub.ha.AcceptsBusinessWrites() {
+		t.Fatal("standby should not accept writes initially")
+	}
+
+	badSnapPath := filepath.Join(t.TempDir(), "null-conv.db")
+	bdb, err := openDB(badSnapPath)
+	must(t, err)
+	for _, trig := range []string{
+		"inbox_unread_conv_insert", "inbox_unread_conv_update", "inbox_unread_conv_delete",
+		"inbox_list_conv_insert", "inbox_list_conv_update", "inbox_list_conv_delete",
+		"inbox_search_conv_insert", "inbox_search_conv_update", "inbox_search_conv_delete",
+	} {
+		_, _ = bdb.Exec(`DROP TRIGGER IF EXISTS ` + trig)
+	}
+	_, err = bdb.Exec(`DROP TABLE ext_convs`)
+	must(t, err)
+	_, err = bdb.Exec(`CREATE TABLE ext_convs (id TEXT PRIMARY KEY, ext TEXT NOT NULL, last_at INTEGER NOT NULL, data TEXT)`)
+	must(t, err)
+	_, err = bdb.Exec(`INSERT INTO ext_convs(id, ext, last_at, data) VALUES('mock:null-row', 'mock', 100, NULL)`)
+	must(t, err)
+	_, err = walCheckpoint(bdb, "TRUNCATE")
+	must(t, err)
+	must(t, bdb.Close())
+
+	err = hub.srv.reloadFromHASnapshotWithSHA(badSnapPath, testFileSHA256Hex(t, badSnapPath))
+	if err == nil {
+		t.Fatal("reloadFromHASnapshotWithSHA succeeded despite SQL scan error loading ext_convs")
+	}
+	if !strings.Contains(err.Error(), "ext_convs") {
+		t.Fatalf("expected ext_convs load error, got: %v", err)
+	}
+	if hub.ha.AcceptsBusinessWrites() {
+		t.Fatal("Hub opened writes after failed ext_convs reload")
+	}
+	if code, _ := hub.doJSON(t, http.MethodPost, "/api/inbox/read", map[string]any{"ids": []string{"mock:orig"}}); code != http.StatusServiceUnavailable {
+		t.Fatalf("POST read after failed reload = %d, want 503", code)
+	}
+}
+
+// TestHAReloadQuarantinesSingleUnreadableRow verifies P1-2b: using the same
+// shared loader on both ordinary startup and HA switch, a single row that reads
+// from SQLite but fails JSON decode (e.g. bad last_at in ext_convs or corrupt
+// ext_action_echo_holds) does NOT block startup or takeover, logs its key,
+// quarantines the row against overwrite and delete on disk, and surfaces its
+// key in the switch result (status.failover.reload_warnings / status.reload_warnings).
+func TestHAReloadQuarantinesSingleUnreadableRow(t *testing.T) {
+	const (
+		goodID     = "mock:healthy"
+		badID      = "mock:bad-lastat"
+		badRaw     = `{"id":"mock:bad-lastat","ext":"mock","chat":"bad-lastat","last_at":"not-a-time","preserve_marker":"keep-me"}`
+		badHoldID  = "hold-corrupt-1"
+		badHoldRaw = `{"ext":12345,"preserve_hold":"keep-me"}`
+	)
+
+	seedMixed := func(db *sql.DB) {
+		must(t, putInboxConv(db, &InboxConv{
+			ID: goodID, Ext: "mock", Chat: "healthy", Name: "Healthy", Kind: "group",
+			LastAt: time.Unix(500, 0), Preview: "healthy-preview", AppUnread: 2, Unread: 2,
+		}))
+		_, err := db.Exec(`INSERT INTO ext_convs(id, ext, last_at, data) VALUES(?, 'mock', 400, ?)`, badID, badRaw)
+		must(t, err)
+		_, err = db.Exec(`INSERT INTO ext_action_echo_holds(id, conv, msg_id, held_at, data) VALUES(?, ?, 'm1', 400, ?)`, badHoldID, badID, badHoldRaw)
+		must(t, err)
+	}
+
+	var logBuf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logBuf)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	// 1) Ordinary startup loader: serves healthy rows, logs unreadable keys, and
+	// refuses to overwrite/delete unreadable ext_convs or ext_action_echo_holds rows.
+	startDir := t.TempDir()
+	startSrv := &Server{home: startDir, dataDir: startDir}
+	startSup, err := openTestSuper(t, startSrv, startDir)
+	must(t, err)
+	seedMixed(startSup.db)
+	startHost := newExtHost(startSrv, startSup, startDir)
+	if got, ok := startHost.store.conv(goodID); !ok || got.Preview != "healthy-preview" {
+		t.Fatalf("startup healthy conv = (%+v, %v)", got, ok)
+	}
+	if !strings.Contains(logBuf.String(), badID) {
+		t.Fatalf("startup log did not record unreadable row key %q: %s", badID, logBuf.String())
+	}
+	if !strings.Contains(logBuf.String(), badHoldID) {
+		t.Fatalf("startup log did not record unreadable hold key %q: %s", badHoldID, logBuf.String())
+	}
+	if _, err := startHost.store.ensureConv(InboxConv{ID: badID, Ext: "mock", Chat: "bad-lastat", Preview: "clobbered"}); err == nil {
+		t.Fatal("ensureConv on unreadable row returned nil error")
+	}
+	startHost.store.appRead(badID, nil)
+	startHost.store.mu.Lock()
+	startHost.store.putConvLocked(&InboxConv{ID: badID, Ext: "mock", Chat: "bad-lastat", Preview: "clobbered-put"})
+	startHost.store.mu.Unlock()
+	if _, _, err := startHost.store.changeConv(badID, func(c *InboxConv) error {
+		c.Preview = "clobbered-change"
+		return nil
+	}); err == nil {
+		t.Fatal("changeConv on unreadable row returned nil error")
+	}
+	startHost.deleteActionEchoHoldDB(badHoldID)
+	var rawAfterStartup string
+	must(t, startSup.db.QueryRow(`SELECT data FROM ext_convs WHERE id = ?`, badID).Scan(&rawAfterStartup))
+	if rawAfterStartup != badRaw {
+		t.Fatalf("startup overwrote unreadable ext_convs row: got %q, want %q", rawAfterStartup, badRaw)
+	}
+	var holdAfterStartup string
+	must(t, startSup.db.QueryRow(`SELECT data FROM ext_action_echo_holds WHERE id = ?`, badHoldID).Scan(&holdAfterStartup))
+	if holdAfterStartup != badHoldRaw {
+		t.Fatalf("startup modified/deleted unreadable action-echo hold: got %q, want %q", holdAfterStartup, badHoldRaw)
+	}
+
+	// 2) Full two-Hub HA switch (drill + failback): succeeds despite the single
+	// unreadable row, surfaces the quarantined keys in the switch result, serves
+	// healthy rows, and protects both unreadable rows against overwrite and delete.
+	logBuf.Reset()
+	const peerTok = "ha-quarantine-peer"
+	primary := newReloadTestHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok}, seedMixed)
+	standby := newReloadTestHub(t, "hub-standby", "s-master", HAOptions{
+		Standby:    true,
+		PrimaryURL: primary.ts.URL,
+		PeerToken:  peerTok,
+	}, nil)
+	rig := &keysRig{primary: primary, standby: standby}
+	if code, body := primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{
+		"name": "hub-standby", "url": standby.ts.URL, "enable": true,
+	}); code != http.StatusOK {
+		t.Fatalf("register standby: %d %v", code, body)
+	}
+	rig.ready(t)
+
+	// Switch out to standby: must succeed and report reload_warnings.
+	stOut, err := primary.ha.TriggerFailover(context.Background(), "drill")
+	must(t, err)
+	wantConvWarn := "ext_convs:" + badID
+	wantHoldWarn := "ext_action_echo_holds:" + badHoldID
+	if !strings.Contains(strings.Join(stOut.Failover.ReloadWarnings, ","), wantConvWarn) ||
+		!strings.Contains(strings.Join(stOut.Failover.ReloadWarnings, ","), wantHoldWarn) {
+		t.Fatalf("drill switch result missing reload_warnings %q / %q: got %+v", wantConvWarn, wantHoldWarn, stOut.Failover.ReloadWarnings)
+	}
+	if !strings.Contains(strings.Join(standby.ha.Status().ReloadWarnings, ","), wantConvWarn) {
+		t.Fatalf("standby HAStatus.ReloadWarnings missing %q: got %+v", wantConvWarn, standby.ha.Status().ReloadWarnings)
+	}
+	if got, ok := standby.srv.currentExt().store.conv(goodID); !ok || got.Preview != "healthy-preview" || got.AppUnread != 2 {
+		t.Fatalf("standby healthy conv after drill = (%+v, %v)", got, ok)
+	}
+	// Healthy conv read mark works (200), while writes/deletes to unreadable rows are blocked.
+	if code, _ := standby.doJSON(t, http.MethodPost, "/api/inbox/read", map[string]any{"ids": []string{goodID}}); code != http.StatusOK {
+		t.Fatalf("standby POST read on healthy conv = %d, want 200", code)
+	}
+	if _, err := standby.srv.currentExt().store.ensureConv(InboxConv{ID: badID, Ext: "mock", Chat: "bad-lastat", Preview: "clobbered-standby"}); err == nil {
+		t.Fatal("standby ensureConv on unreadable row returned nil error")
+	}
+	standby.srv.currentExt().deleteActionEchoHoldDB(badHoldID)
+	var rawOnStandby string
+	must(t, standby.srv.currentSuper().db.QueryRow(`SELECT data FROM ext_convs WHERE id = ?`, badID).Scan(&rawOnStandby))
+	if rawOnStandby != badRaw {
+		t.Fatalf("standby overwrote unreadable ext_convs row: got %q, want %q", rawOnStandby, badRaw)
+	}
+	var holdOnStandby string
+	must(t, standby.srv.currentSuper().db.QueryRow(`SELECT data FROM ext_action_echo_holds WHERE id = ?`, badHoldID).Scan(&holdOnStandby))
+	if holdOnStandby != badHoldRaw {
+		t.Fatalf("standby deleted/modified unreadable hold: got %q, want %q", holdOnStandby, badHoldRaw)
+	}
+
+	// Switch back to primary: must also succeed, surface reload_warnings, and keep rows intact.
+	stBack, err := primary.ha.TriggerFailover(context.Background(), "failback")
+	must(t, err)
+	if !strings.Contains(strings.Join(stBack.Failover.ReloadWarnings, ","), wantConvWarn) ||
+		!strings.Contains(strings.Join(stBack.Failover.ReloadWarnings, ","), wantHoldWarn) {
+		t.Fatalf("failback switch result missing reload_warnings %q / %q: got %+v", wantConvWarn, wantHoldWarn, stBack.Failover.ReloadWarnings)
+	}
+	var rawAfterBack string
+	must(t, primary.srv.currentSuper().db.QueryRow(`SELECT data FROM ext_convs WHERE id = ?`, badID).Scan(&rawAfterBack))
+	if rawAfterBack != badRaw {
+		t.Fatalf("failback overwrote unreadable ext_convs row: got %q, want %q", rawAfterBack, badRaw)
+	}
+	var holdAfterBack string
+	must(t, primary.srv.currentSuper().db.QueryRow(`SELECT data FROM ext_action_echo_holds WHERE id = ?`, badHoldID).Scan(&holdAfterBack))
+	if holdAfterBack != badHoldRaw {
+		t.Fatalf("failback deleted/modified unreadable hold: got %q, want %q", holdAfterBack, badHoldRaw)
+	}
+}
+
+// TestHAReloadOldReactionReturnsError verifies P1-3: a reaction arriving on a
+// retired extHost / closed DB returns a retryable ErrHubUnavailable error
+// instead of succeeding silently, and does not dispatch or write to either DB.
+func TestHAReloadOldReactionReturnsError(t *testing.T) {
+	const peerTok = "ha-old-react-peer"
+	primary := newReloadTestHub(t, "hub-primary", "p-master", HAOptions{PeerToken: peerTok}, func(db *sql.DB) {
+		must(t, putInboxConv(db, &InboxConv{
+			ID: "mock:seed", Ext: "mock", Chat: "seed", Name: "Seed", Kind: "group",
+			LastAt: time.Unix(200, 0), Preview: "seed-msg",
+		}))
+	})
+	standby := newReloadTestHub(t, "hub-standby", "s-master", HAOptions{
+		Standby:    true,
+		PrimaryURL: primary.ts.URL,
+		PeerToken:  peerTok,
+	}, nil)
+
+	rig := &keysRig{primary: primary, standby: standby}
+	if code, body := primary.doJSON(t, http.MethodPost, "/api/ha/warm", map[string]any{
+		"name": "hub-standby", "url": standby.ts.URL, "enable": true,
+	}); code != http.StatusOK {
+		t.Fatalf("register standby: %d %v", code, body)
+	}
+	rig.ready(t)
+
+	oldExt := primary.srv.currentExt()
+	oldRun := &extRun{
+		h:   oldExt,
+		man: &ExtManifest{ID: "mock"},
+	}
+	rig.failover(t, "drill")
+	rig.failover(t, "failback")
+
+	react := extproto.ReactionEvent{
+		ChatID:    "brand-new-chat-after-swap",
+		Chat:      "New Chat",
+		MessageID: "om_react_1",
+		Key:       "THUMBSUP",
+		Count:     1,
+		At:        time.Now().UTC().Format(time.RFC3339),
+	}
+	// 1) Direct receivedReaction on stopped old host must return ErrHubUnavailable.
+	err := oldExt.receivedReaction(context.Background(), oldRun, react)
+	if err == nil {
+		t.Fatal("oldExt.receivedReaction on retired host returned nil; want retryable error")
+	}
+	var protoErr *extproto.Error
+	if !errors.As(err, &protoErr) || protoErr.Code != extproto.ErrHubUnavailable {
+		t.Fatalf("oldExt.receivedReaction error = %v, want extproto.ErrHubUnavailable", err)
+	}
+
+	// 2) Full extRun.handle dispatch on stopped old host must also return ErrHubUnavailable.
+	rawParams, err := json.Marshal(react)
+	must(t, err)
+	_, err = oldRun.handle(context.Background(), extproto.MChannelReaction, rawParams)
+	if err == nil {
+		t.Fatal("oldRun.handle(MChannelReaction) on retired host returned nil; want retryable error")
+	}
+	protoErr = nil
+	if !errors.As(err, &protoErr) || protoErr.Code != extproto.ErrHubUnavailable {
+		t.Fatalf("oldRun.handle error = %v, want extproto.ErrHubUnavailable", err)
+	}
+
+	// 3) Even if stopped flag were somehow false, ensureConv against the closed DB
+	// must return an error so receivedReaction never acks success.
+	closedHost := &extHost{sp: oldExt.sp, store: oldExt.store}
+	err = closedHost.receivedReaction(context.Background(), &extRun{h: closedHost, man: oldRun.man}, react)
+	if err == nil {
+		t.Fatal("receivedReaction against closed DB returned nil; want retryable error")
+	}
+	if _, ok := primary.srv.currentExt().store.conv("mock:brand-new-chat-after-swap"); ok {
+		t.Fatal("stale reaction leaked conversation into new generation")
+	}
+}
+
+// TestHAReloadRetiredSubUsageCannotDeleteNewCache verifies P1-4: a subUsageHub
+// retired during an HA DB swap is pinned to its creation generation's store and
+// cannot delete or overwrite the new DB's subusage_cache_v1 entry.
+func TestHAReloadRetiredSubUsageCannotDeleteNewCache(t *testing.T) {
+	hub := newReloadTestHub(t, "hub-subusage", "master-tok", HAOptions{PeerToken: "su-peer"}, nil)
+	oldUsage := hub.srv.usageHub()
+
+	// Prepare a new snapshot containing a fresh subusage_cache_v1 value.
+	const freshCache = `{"version":1,"entries":{"fresh":{"saved_at":"2027-01-02T12:00:00Z"}}}`
+	snapPath := filepath.Join(t.TempDir(), "fresh-subusage.db")
+	sdb, err := openDB(snapPath)
+	must(t, err)
+	_, err = sdb.Exec(`INSERT OR REPLACE INTO kv(k, v) VALUES(?, ?)`, usageCacheKVKey, freshCache)
+	must(t, err)
+	_, err = walCheckpoint(sdb, "TRUNCATE")
+	must(t, err)
+	must(t, sdb.Close())
+
+	must(t, hub.srv.reloadFromHASnapshotWithSHA(snapPath, testFileSHA256Hex(t, snapPath)))
+
+	// Simulate an in-flight goroutine on oldUsage that already passed an earlier
+	// check and now invokes clearPersistedCache / persistCache after the swap.
+	oldUsage.clearPersistedCache(99)
+	if ok := oldUsage.persistCache(time.Now()); ok {
+		t.Fatal("retired subUsageHub.persistCache returned true; want false")
+	}
+	// Even if a caller somehow invokes extStore() directly on a non-retired copy
+	// bound to the old closed store, deleting via it cannot affect the new DB.
+	oldUsage.retired.Store(false)
+	oldUsage.clearPersistedCache(100)
+
+	got, err := hub.srv.currentExt().store.readKV(usageCacheKVKey)
+	must(t, err)
+	if got != freshCache {
+		t.Fatalf("new DB %s after retired subUsageHub writes = %q, want %q", usageCacheKVKey, got, freshCache)
+	}
+}
+
+// TestHAReloadMissingOriginalDBAbortsSwap verifies P1-5: when the Hub has an
+// open database and live herd.db is missing from disk, reloadFromHASnapshotWithSHA
+// aborts rather than silently replacing herd.db with zero pre-swap backups.
+func TestHAReloadMissingOriginalDBAbortsSwap(t *testing.T) {
+	hub := newReloadTestHub(t, "hub-missing-orig", "master-tok", HAOptions{PeerToken: "mo-peer"}, func(db *sql.DB) {
+		must(t, putInboxConv(db, &InboxConv{
+			ID: "mock:orig", Ext: "mock", Chat: "orig", Name: "Orig", Kind: "group",
+			LastAt: time.Unix(100, 0), Preview: "original-row",
+		}))
+	})
+
+	snapPath := filepath.Join(t.TempDir(), "incoming.db")
+	sdb, err := openDB(snapPath)
+	must(t, err)
+	must(t, putInboxConv(sdb, &InboxConv{
+		ID: "mock:new", Ext: "mock", Chat: "new", Name: "New", Kind: "group",
+		LastAt: time.Unix(200, 0), Preview: "incoming-row",
+	}))
+	_, err = walCheckpoint(sdb, "TRUNCATE")
+	must(t, err)
+	must(t, sdb.Close())
+	snapSHA := testFileSHA256Hex(t, snapPath)
+
+	// Move live herd.db out of the way while the Hub still has it open.
+	livePath := filepath.Join(hub.dir, "herd.db")
+	movedPath := filepath.Join(hub.dir, "herd.db.moved-away")
+	must(t, os.Rename(livePath, movedPath))
+
+	err = hub.srv.reloadFromHASnapshotWithSHA(snapPath, snapSHA)
+	if err == nil {
+		t.Fatal("reloadFromHASnapshotWithSHA succeeded despite missing live herd.db")
+	}
+	if _, statErr := os.Lstat(livePath); !os.IsNotExist(statErr) {
+		t.Fatalf("herd.db should not have been installed after missing-original abort (statErr=%v)", statErr)
+	}
+	backups, _ := filepath.Glob(filepath.Join(hub.dir, haPrevDBDir, "herd-*.db"))
+	if len(backups) != 0 {
+		t.Fatalf("unexpected backups created on abort: %v", backups)
+	}
 }

@@ -105,7 +105,7 @@ func TestKBAdoptionAuthAndConcurrentCommit(t *testing.T) {
 		t.Fatalf("expected exactly one commit, got %v / %v", a, b)
 	}
 	// A lost response or restart cannot resume delivery before explicit start.
-	restarted, err := newKBPlacement(p.host, p.host.sup.dir)
+	restarted, err := newKBPlacement(p.host, p.host.currentSuper().dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestKBAdoptionAuthAndConcurrentCommit(t *testing.T) {
 		t.Fatal("reused preview after rollback")
 	}
 	var audits int
-	if err := p.host.sup.db.QueryRow("SELECT count(*) FROM kv WHERE k GLOB 'kb_recovery_audit_*'").Scan(&audits); err != nil || audits != 2 {
+	if err := p.host.currentSuper().db.QueryRow("SELECT count(*) FROM kv WHERE k GLOB 'kb_recovery_audit_*'").Scan(&audits); err != nil || audits != 2 {
 		t.Fatal(audits, err)
 	}
 }
@@ -139,7 +139,7 @@ func TestKBAdoptionAuthAndConcurrentCommit(t *testing.T) {
 func TestKBAdoptionInterruptedAudit(t *testing.T) {
 	p, node, _, in := kbAdoptFixture(t, false)
 	req := kbPreviewAdoption(t, p, in)
-	db := p.host.sup.db
+	db := p.host.currentSuper().db
 	if _, err := db.Exec(`CREATE TRIGGER fault BEFORE INSERT ON kv WHEN NEW.k GLOB 'kb_recovery_audit_*' BEGIN SELECT RAISE(ABORT,'audit interrupted'); END`); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestKBAdoptionInterruptedAudit(t *testing.T) {
 
 func TestKBAdoptionBoundedIngress(t *testing.T) {
 	p, _, _, in := kbAdoptFixture(t, false)
-	db := p.host.sup.db
+	db := p.host.currentSuper().db
 	if _, err := db.Exec(`INSERT INTO kb_source_delivery(seq,source,ref,locator,event,payload_bytes,expires_at)
  VALUES(1,'s','r','1','{}',2,unixepoch()+600),(2,'s','r','2','{}',2,unixepoch()+600),(3,'s','r','3','{}',2,unixepoch()+600)`); err != nil {
 		t.Fatal(err)
@@ -241,7 +241,7 @@ func TestKBAdoptionLiveBudgetHandshake(t *testing.T) {
 
 func TestKBAdoptionExpiryWhileHeldAndAfterStart(t *testing.T) {
 	p, _, _, in := kbAdoptFixture(t, false)
-	db := p.host.sup.db
+	db := p.host.currentSuper().db
 	exec := func(q string) {
 		t.Helper()
 		if _, err := db.Exec(q); err != nil {
@@ -303,7 +303,7 @@ func TestKBAdoptionExpiryWhileHeldAndAfterStart(t *testing.T) {
 
 func TestKBAdoptionMiddleExpiryStopsNextPage(t *testing.T) {
 	p, node, _, in := kbAdoptFixture(t, false)
-	db := p.host.sup.db
+	db := p.host.currentSuper().db
 	exec := func(q string) {
 		t.Helper()
 		if _, err := db.Exec(q); err != nil {

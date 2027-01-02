@@ -78,7 +78,7 @@ func TestSuperSnapshotCompactEntriesZero(t *testing.T) {
 		"lead-1": {ID: "lead-1", Title: "发布流程", State: "running", Card: cardEntry.ID},
 		"lead-2": {ID: "lead-2", Title: "已删卡片", State: "running", Card: removedCard.ID},
 	}
-	s.sup = sp
+	s.setSuper(sp)
 
 	get := func(query string) []byte {
 		t.Helper()

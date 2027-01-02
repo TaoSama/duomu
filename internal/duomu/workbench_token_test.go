@@ -349,7 +349,7 @@ func TestWorkbenchErrorsLeaveOutTheAddress(t *testing.T) {
 			wb := testWorkbench(t)
 			wb.client = &http.Client{Transport: &wbFakeWeb{redirect: map[string]string{"/feed.md": c.redirect}, fail: c.fail, cut: c.cut}}
 			wbSaveFeed(t, wb, address, wbShareKeep)
-			s := &Server{sup: &Super{wb: wb}}
+			s := withTestSuper(&Server{}, &Super{wb: wb})
 			check := func(what, got string) {
 				t.Helper()
 				if strings.Contains(got, wbFakeKey) || strings.Contains(got, "feed.md") || !strings.Contains(got, c.want) {

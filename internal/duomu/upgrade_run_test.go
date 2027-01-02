@@ -55,7 +55,7 @@ func TestOnlyOneUpgradeRunsAtATime(t *testing.T) {
 	expect(409, "POST", "/api/update?run=a&tag="+v19) // the same run keeps its version
 
 	// The hub's own restart does not let another run in.
-	restarted := &Server{sup: srv.sup, ha: srv.ha, herdr: srv.herdr, auths: srv.auths}
+	restarted := withTestSuper(&Server{ha: srv.ha, herdr: srv.herdr, auths: srv.auths}, srv.currentSuper())
 	h = upgradeRunHandler(restarted, &reached)
 	expect(409, "POST", "/api/update?run=b&tag="+v18)
 	expect(200, "DELETE", upgradeRunPath+"?run=b")

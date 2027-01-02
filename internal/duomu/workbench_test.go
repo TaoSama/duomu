@@ -38,7 +38,7 @@ func TestWorkbenchHumanFeedReadMetadata(t *testing.T) {
 	if err := wb.save(wbConfig{Groups: []WBGroup{{ID: "fav", Title: "收藏"}}, Modules: []WBModule{module}}, nil); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{sup: &Super{wb: wb}}
+	s := withTestSuper(&Server{}, &Super{wb: wb})
 	r := httptest.NewRequest(http.MethodGet, "/api/super/wb/read/books?human=1", nil)
 	r.SetPathValue("id", module.ID)
 	w := httptest.NewRecorder()

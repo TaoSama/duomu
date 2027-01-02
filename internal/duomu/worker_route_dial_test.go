@@ -73,7 +73,7 @@ func TestSuperStateEvictsRenamedLocalRouteSoPromptResolvesRemote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sup = sp
+	s.setSuper(sp)
 
 	_ = s.superState(t.Context())
 
@@ -429,7 +429,7 @@ func TestLiveTakenNamesNeverDropsSuccessfulReplyUnderLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sup = sp
+	s.setSuper(sp)
 
 	const iterations = 1500
 	for i := 0; i < iterations; i++ {

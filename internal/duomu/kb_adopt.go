@@ -85,7 +85,7 @@ func (p *kbPlacement) recoverOwnership(ctx context.Context, in kbRecoveryRequest
 	if p.host.ha != nil && !p.host.ha.AcceptsBusinessWrites() {
 		return nil, errKBAdoptConflict
 	}
-	db := p.host.sup.db
+	db := p.host.currentSuper().db
 	revision, err := kbKVString(db, kbRecoveryAuditKey)
 	if err != nil {
 		return nil, err
@@ -167,7 +167,7 @@ func (p *kbPlacement) countRecovery(ctx context.Context, out *kbRecoveryReport) 
 	if state := p.record.Recovery; state != nil {
 		through, end = state.Through, state.End
 	}
-	return p.host.sup.db.QueryRowContext(ctx, `SELECT count(*),count(CASE WHEN seq<=? THEN 1 END),count(CASE WHEN seq<=? THEN 1 END),
+	return p.host.currentSuper().db.QueryRowContext(ctx, `SELECT count(*),count(CASE WHEN seq<=? THEN 1 END),count(CASE WHEN seq<=? THEN 1 END),
  COALESCE((SELECT v FROM kv WHERE k=?),0) FROM kb_source_delivery`, through, end, kbIngressGapKey).Scan(&out.Queued, &out.InBatch, &out.Remaining, &out.Gaps)
 }
 
@@ -202,7 +202,7 @@ func (p *kbPlacement) planRecovery(ctx context.Context, in kbRecoveryRequest, ga
 		return nil, err
 	}
 	var n, oldRows int64
-	if err := p.host.sup.db.QueryRowContext(ctx, "SELECT count(*),count(CASE WHEN seq<=? THEN 1 END) FROM kb_source_delivery WHERE seq<=?", check.Cursor, in.End).Scan(&n, &oldRows); err != nil {
+	if err := p.host.currentSuper().db.QueryRowContext(ctx, "SELECT count(*),count(CASE WHEN seq<=? THEN 1 END) FROM kb_source_delivery WHERE seq<=?", check.Cursor, in.End).Scan(&n, &oldRows); err != nil {
 		return nil, err
 	}
 	if oldRows != 0 || n != in.End-check.Cursor {
@@ -215,7 +215,7 @@ func (p *kbPlacement) planRecovery(ctx context.Context, in kbRecoveryRequest, ga
 // roll back; later gaps require an explicit, audited acknowledgement.
 func (p *kbPlacement) checkRecoveryExpiry(ctx context.Context, end int64) error {
 	var expired bool
-	if err := p.host.sup.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM kb_source_delivery WHERE seq<=? AND expires_at<=?)", end, time.Now().Unix()).Scan(&expired); err != nil {
+	if err := p.host.currentSuper().db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM kb_source_delivery WHERE seq<=? AND expires_at<=?)", end, time.Now().Unix()).Scan(&expired); err != nil {
 		return err
 	}
 	if expired {
@@ -324,7 +324,7 @@ func (p *kbPlacement) recoveryTransition(ctx context.Context, in kbRecoveryReque
 // Persist the pointer, rollback metadata and append-only audit together.
 // The HA commit hook also fences a lease lost during remote validation.
 func (p *kbPlacement) commitRecovery(ctx context.Context, action, raw, revision string, next kbPlacementRecord) (string, error) {
-	db := p.host.sup.db
+	db := p.host.currentSuper().db
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err

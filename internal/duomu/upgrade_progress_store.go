@@ -10,12 +10,13 @@ import (
 )
 
 func (s *Server) collectUpgradeMachines(now time.Time) []upgradeLiveMachine {
+	curSup := s.currentSuper()
 	if s == nil {
 		return nil
 	}
 	routerMachine := ""
-	if s.sup != nil {
-		routerMachine = s.sup.routerOn()
+	if curSup != nil {
+		routerMachine = curSup.routerOn()
 	}
 	warmIDs := map[string]bool{}
 	var warmList []WarmStandby

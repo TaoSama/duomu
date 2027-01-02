@@ -193,10 +193,10 @@ func (sp *Super) scopedDraftDeliveryLocked(auth *draftAuthScope, convSnapshot ma
 	if convSnapshot != nil {
 		return d, convSnapshot[auth.Conv]
 	}
-	if sp.s == nil || sp.s.ext == nil || sp.s.ext.store == nil {
+	if sp.s == nil || sp.extHost() == nil || sp.extHost().store == nil {
 		return d, false
 	}
-	c, ok := sp.s.ext.store.conv(auth.Conv)
+	c, ok := sp.extHost().store.conv(auth.Conv)
 	if owner || !ok {
 		return d, ok
 	}
@@ -249,14 +249,14 @@ func (sp *Super) larkDeliveryLockedWithSnapshot(t *Trigger, convSnapshot map[str
 			// mode: the per-conversation /ai switch and public-access grant are
 			// not consulted, only that the inbox conversation still exists.
 			ext, id, ok := channelOf(t.WatchOriginThread)
-			if !ok || ext != larkxID || sp.s == nil || sp.s.ext == nil {
+			if !ok || ext != larkxID || sp.s == nil || sp.extHost() == nil {
 				return d, false
 			}
 			if convSnapshot != nil {
 				if !convSnapshot[id] {
 					return d, false
 				}
-			} else if c, ok := sp.s.ext.store.conv(id); !ok {
+			} else if c, ok := sp.extHost().store.conv(id); !ok {
 				return d, false
 			} else if c.Kind == "doc" {
 				d.isDoc = true
@@ -275,10 +275,10 @@ func (sp *Super) larkDeliveryLockedWithSnapshot(t *Trigger, convSnapshot map[str
 	otherWake := req.OtherTrigger && sp.st.Settings.ExtOtherTriggerEnabled && otherWord != ""
 	if req.Doc != nil {
 		_, id, _ := channelOf(t.Thread)
-		if sp.s == nil || sp.s.ext == nil {
+		if sp.s == nil || sp.extHost() == nil {
 			return larkDelivery{}, false
 		}
-		if !sp.s.ext.store.docAIGranted(id, req.Doc) && (!otherWake || !sp.s.ext.store.docSourceCurrent(id, req.Doc)) {
+		if !sp.extHost().store.docAIGranted(id, req.Doc) && (!otherWake || !sp.extHost().store.docSourceCurrent(id, req.Doc)) {
 			return larkDelivery{}, false
 		}
 	}
@@ -290,10 +290,10 @@ func (sp *Super) larkDeliveryLockedWithSnapshot(t *Trigger, convSnapshot map[str
 		d.actor = larkMember
 	}
 	ext, id, ok := channelOf(t.Thread)
-	if !ok || ext != larkxID || sp.s == nil || sp.s.ext == nil {
+	if !ok || ext != larkxID || sp.s == nil || sp.extHost() == nil {
 		return d, false
 	}
-	c, ok := sp.s.ext.store.conv(id)
+	c, ok := sp.extHost().store.conv(id)
 	if !ok {
 		return d, false
 	}

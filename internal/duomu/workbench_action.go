@@ -76,11 +76,11 @@ func (s *Server) wbBrowser(w http.ResponseWriter, r *http.Request, prepare bool)
 }
 
 func (s *Server) wbWritable(id string) (wbExtensionTarget, wbActionProgram) {
-	m, ok := s.sup.wb.module(id)
+	m, ok := s.currentSuper().wb.module(id)
 	if !ok || m.Kind != wbKindExtension || !s.workbenchOn() {
 		return wbExtensionTarget{}, wbActionProgram{}
 	}
-	t := s.ext.wbTarget(m.Extension)
+	t := s.currentExt().wbTarget(m.Extension)
 	if t.run == nil || !t.supports(wbCapAction) || t.NoWrites {
 		return t, wbActionProgram{}
 	}
@@ -131,7 +131,7 @@ func (s *Server) wbPrepare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	expires := time.Now().Add(wbActionTicketLife)
-	if !s.sup.wb.addTicket(ref, wbActionTicket{session, id, program, req, expires}) {
+	if !s.currentSuper().wb.addTicket(ref, wbActionTicket{session, id, program, req, expires}) {
 		writeJSON(w, 429, map[string]string{"error": "待确认操作过多，请稍后重试"})
 		return
 	}
@@ -174,6 +174,7 @@ func (wb *workbench) takeTicket(ref, module string, session [32]byte) (wbActionT
 }
 
 func (s *Server) wbExecute(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	session, device, ok := s.wbBrowser(w, r, false)
 	if !ok {
 		return
@@ -185,17 +186,17 @@ func (s *Server) wbExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	ticket, ok := s.sup.wb.takeTicket(in.Ticket, id, session)
+	ticket, ok := curSup.wb.takeTicket(in.Ticket, id, session)
 	t, program := s.wbWritable(id)
 	if !ok || program.peer == nil || program != ticket.program {
 		wbActionUnavailable(w)
 		return
 	}
-	if _, busy := s.sup.wb.executing.LoadOrStore(id, struct{}{}); busy {
+	if _, busy := curSup.wb.executing.LoadOrStore(id, struct{}{}); busy {
 		writeJSON(w, 409, map[string]string{"error": "此模块已有操作正在执行，请刷新状态后再试"})
 		return
 	}
-	defer s.sup.wb.executing.Delete(id)
+	defer curSup.wb.executing.Delete(id)
 	ctx, cancel := context.WithTimeout(r.Context(), wbFetchTimeout)
 	defer cancel()
 	var result extproto.WorkbenchActionResult

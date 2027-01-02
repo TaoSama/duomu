@@ -103,8 +103,11 @@ func TestInboxListConditionalTracksConversationOutboxAndAccount(t *testing.T) {
 	h.mu.Lock()
 	h.runs[larkxID] = run
 	h.mu.Unlock()
-	c := h.store.ensureConv(InboxConv{ID: "fakew:general", Ext: "fakew", On: true})
-	h.store.ensureConv(InboxConv{ID: "larkx:document", Ext: larkxID, Kind: "doc",
+	c, err := h.store.ensureConv(InboxConv{ID: "fakew:general", Ext: "fakew", On: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = h.store.ensureConv(InboxConv{ID: "larkx:document", Ext: larkxID, Kind: "doc",
 		Name: "sample document", Doc: &extproto.LarkDocSource{Account: firstAccount}})
 
 	poll := func(tag string, wantCode int) *httptest.ResponseRecorder {

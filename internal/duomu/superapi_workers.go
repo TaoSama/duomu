@@ -22,7 +22,7 @@ import (
 // response serialization.
 func (s *Server) superWorkerDetail(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	wk, ok := sp.st.Workers[name]
 	if !ok {
@@ -85,6 +85,7 @@ func (b *spawnBody) carryOver(old *Worker) (session string) {
 }
 
 func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	var body spawnBody
 	if !decode(w, r, &body) {
 		return
@@ -106,12 +107,12 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, launchErrorResponse(spawnErr.Error(), spawnErr, ""))
 			return
 		}
-		old, err := s.sup.resumeFrom(body.Resume)
+		old, err := curSup.resumeFrom(body.Resume)
 		if err != nil {
 			writeJSON(w, 400, launchErrorResponse(err.Error(), err, ""))
 			return
 		}
-		if !s.sup.ownerMayDispatch(owned, old) {
+		if !curSup.ownerMayDispatch(owned, old) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": errOtherFeishuWorker})
 			return
 		}
@@ -172,7 +173,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	machine := s.sup.settings().WorkerMachine
+	machine := curSup.settings().WorkerMachine
 	if session != "" {
 		machine = *body.Machine // an id already
 	} else if body.Machine != nil {
@@ -181,17 +182,17 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	spec := SpawnSpec{Kind: body.Kind, Cwd: body.Cwd, Thread: body.Thread, Name: body.Name, By: body.By,
 		Machine: machine, Model: body.Model, Effort: body.Effort, Alias: body.Alias, Subscribe: sub, Resume: session, LarkRequestTrigger: request, Topic: body.Topic,
 		ExplicitMachine: body.Machine != nil, Worktree: body.Worktree, WorktreeBranch: body.WorktreeBranch}
-	s.sup.resolveDefaultDispatchSpec(&spec)
+	curSup.resolveDefaultDispatchSpec(&spec)
 	spec.Task = s.localizeUploads(r.Context(), spec.Machine, body.Task)
 	actionScope := s.promiseActionScope(r)
-	wk, started, err := s.sup.Spawn(spec)
+	wk, started, err := curSup.Spawn(spec)
 	if err != nil {
 		writeJSON(w, spawnErrorStatus(err), launchErrorResponse(err.Error(), err, ""))
 		return
 	}
 	// Most failures (the computer's herdr down, a bad directory) show in the
 	// first seconds: say them now, so nobody hears "started" first.
-	status, startErr := s.sup.waitWorkerStart(wk, started, workerStartResultWait)
+	status, startErr := curSup.waitWorkerStart(wk, started, workerStartResultWait)
 	sup := s.currentSuper()
 	sup.mu.Lock()
 	snap := cloneWorker(wk)
@@ -205,7 +206,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, code, launchErrorResponse("worker "+snap.Name+" failed to start: "+startErr.Error(), startErr, snap.PaneID))
 		return
 	}
-	s.sup.recordPromiseAction(actionScope, promiseActionSpawn)
+	curSup.recordPromiseAction(actionScope, promiseActionSpawn)
 	res := map[string]any{"worker": snap.Name, "kind": snap.Kind, "status": status, "thread": snap.Thread, "cwd": snap.Cwd,
 		"note": "its agent is starting; you will get a [collie] event when it reports, finishes, gets blocked or fails. Tell the human it is on its way, not that it is done"}
 	if snap.CwdFallback != "" {
@@ -222,11 +223,12 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	if body.Name != "" && snap.Name != cleanWorkerName(body.Name) {
 		res["renamed"] = fmt.Sprintf("%q was taken, so this worker is %s: use that name to send to it, stop it or resume it", body.Name, snap.Name)
 	}
-	s.sup.triggerRouterSync()
+	curSup.triggerRouterSync()
 	writeJSON(w, 202, res)
 }
 
 func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	var body struct {
 		To     string `json:"to"`
 		Text   string `json:"text"`
@@ -236,7 +238,7 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	sp := s.sup
+	sp := curSup
 	sp.mu.Lock()
 	wk := sp.st.Workers[body.To]
 	if wk == nil || wk.Ended {
@@ -315,7 +317,7 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 		queuedWriteError(w, err)
 		return
 	}
-	s.sup.triggerRouterSync()
+	curSup.triggerRouterSync()
 	writeJSON(w, 202, map[string]any{"trigger": t.ID, "note": "queued; delivered when the worker is free"})
 }
 
@@ -370,7 +372,7 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	receipt, replayed, err := s.sup.submitReport(r.Context(), req)
+	receipt, replayed, err := s.currentSuper().submitReport(r.Context(), req)
 	if err != nil {
 		reportHTTPError(w, err)
 		return
@@ -394,7 +396,7 @@ func (s *Server) superSubscribe(w http.ResponseWriter, r *http.Request) {
 	if !body.Off && !s.memberTurnMayUse(w, r, body.Thread) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	owned, _ := s.ownerFeishuScope(r)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
@@ -442,7 +444,7 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.sup.triggerRouterSync()
+	s.currentSuper().triggerRouterSync()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -484,7 +486,7 @@ func (s *Server) stopWorkerWithReason(ctx context.Context, name string, force bo
 	}
 	notifyStoppedBeforeReply := reason == workerStopReasonManual
 	preserveRetryEntries := reason == workerStopReasonRetry || reason == workerStopReasonIdle
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	wk := sp.st.Workers[name]
 	if wk == nil {
@@ -662,10 +664,11 @@ func (s *Server) stopWorkerWithReason(ctx context.Context, name string, force bo
 }
 
 func (s *Server) superShow(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	id := r.PathValue("id")
 	scope := s.resolveCallerScope(r, requestPane(r))
-	s.sup.flush() // a thread's listing reads the DB
-	out, status := s.sup.ShowForScope(r.Context(), id, idNum(r.URL.Query().Get("before")), scope)
+	curSup.flush() // a thread's listing reads the DB
+	out, status := curSup.ShowForScope(r.Context(), id, idNum(r.URL.Query().Get("before")), scope)
 	switch status {
 	case http.StatusOK:
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -680,11 +683,11 @@ func (s *Server) superShow(w http.ResponseWriter, r *http.Request) {
 func (s *Server) superList(w http.ResponseWriter, r *http.Request) {
 	allowWatches := s.canAccessWatches(r)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	io.WriteString(w, s.sup.listWithOptions(allowWatches))
+	io.WriteString(w, s.currentSuper().listWithOptions(allowWatches))
 }
 
 func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.flush() // thread counts come from the DB
 	sp.mu.Lock()
 	ts := make([]*Trigger, 0, len(sp.st.Triggers))
@@ -733,7 +736,7 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 		counts = map[string]int{}
 	}
 	result := map[string]any{"triggers": out, "threads": ths, "counts": counts}
-	if master, device := s.identity(r); s.ext != nil && (master || device != nil && device.Kind == "browser") {
+	if master, device := s.identity(r); s.currentExt() != nil && (master || device != nil && device.Kind == "browser") {
 		result["lark_threads"] = s.larkThreadSummaries(ths)
 	}
 	writeJSON(w, 200, result)
@@ -750,7 +753,7 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	wk := sp.st.Workers[body.Worker]
 	var pane string

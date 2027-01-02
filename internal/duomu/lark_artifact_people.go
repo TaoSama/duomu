@@ -555,14 +555,15 @@ func (s *Server) larkAvatarSig(raw string) string {
 // superLarkArtifactAvatar serves a signed picture through the inbox's
 // picture cache, limited to the Feishu extension's own hosts.
 func (s *Server) superLarkArtifactAvatar(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	if !s.authorizeTaskDelivery(w, r) {
 		return
 	}
 	q := r.URL.Query()
 	pic := q.Get("u")
 	var m *ExtManifest
-	if s.ext != nil {
-		m = s.ext.manifest(larkxID)
+	if extHost != nil {
+		m = extHost.manifest(larkxID)
 	}
 	if !s.larkArtifactsEnabled() || pic == "" || m == nil || !hmac.Equal([]byte(q.Get("sig")), []byte(s.larkAvatarSig(pic))) {
 		http.NotFound(w, r)

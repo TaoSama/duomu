@@ -589,9 +589,9 @@ JSON`, probeLog, probeLog, usageJSON))
 		if got := srvNoCwd.runRouterQuotaProbe(t.Context(), routerTargetRef{Kind: "antigravity", Alias: "rel"}); got.Status != probeError {
 			t.Fatalf("relative --settings without cwd: got %+v, want error", got)
 		}
-		srvWithCwd := &Server{home: serverHome, sup: &Super{dir: filepath.Dir(routerDir)}}
+		srvWithCwd := withTestSuper(&Server{home: serverHome}, &Super{dir: filepath.Dir(routerDir)})
 		// Put rel.json inside sp.routerDir() = filepath.Join(sp.dir, "router").
-		realRouterDir := filepath.Join(srvWithCwd.sup.dir, "router")
+		realRouterDir := filepath.Join(srvWithCwd.currentSuper().dir, "router")
 		if err := os.MkdirAll(realRouterDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -672,7 +672,7 @@ JSON`, probeLog, probeLog, usageJSON))
 			t.Fatal(err)
 		}
 
-		srv := &Server{home: serverHome, sup: &Super{dir: routerBase}}
+		srv := withTestSuper(&Server{home: serverHome}, &Super{dir: routerBase})
 
 		// Whitelist positive cases: simple, unambiguous forms keep working.
 		for _, tc := range []struct {

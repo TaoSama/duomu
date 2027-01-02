@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -23,29 +24,43 @@ func botAgentKey(id string, binding *extproto.ChannelBinding) string {
 }
 
 func (h *extHost) loadBotAgents() {
-	h.botAgents = make(map[string]larkBotAgentSettings)
+	if err := h.loadBotAgentsWithMode(false); err != nil {
+		log.Printf("lark-bot: load agent settings: %v", err)
+	}
+}
+
+func (h *extHost) loadBotAgentsWithMode(strictDecode bool) error {
+	agents := make(map[string]larkBotAgentSettings)
+	unreadable := make(map[string]string)
 	rows, err := h.store.db.Query("SELECT k, v FROM kv WHERE k GLOB ?", botAgentKeyPrefix+"*")
 	if err != nil {
-		log.Printf("lark-bot: load agent settings: %v", err)
-		return
+		return fmt.Errorf("load %s*: %w", botAgentKeyPrefix, err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var key, raw string
 		var profile larkBotAgentSettings
 		if err := rows.Scan(&key, &raw); err != nil {
-			log.Printf("lark-bot: read agent settings: %v", err)
-			continue
+			return fmt.Errorf("scan %s*: %w", botAgentKeyPrefix, err)
 		}
 		if err := json.Unmarshal([]byte(raw), &profile); err != nil {
-			log.Printf("lark-bot: decode agent settings: %v", err)
+			log.Printf("lark-bot: unreadable kv %q (preserving on disk): %v", key, err)
+			if strictDecode {
+				return fmt.Errorf("decode kv %q: %w", key, err)
+			}
+			unreadable[key] = err.Error()
 			continue
 		}
-		h.botAgents[key] = profile
+		agents[key] = profile
 	}
 	if err := rows.Err(); err != nil {
-		log.Printf("lark-bot: scan agent settings: %v", err)
+		return fmt.Errorf("iterate %s*: %w", botAgentKeyPrefix, err)
 	}
+	h.mu.Lock()
+	h.botAgents = agents
+	h.unreadableBotAgents = unreadable
+	h.mu.Unlock()
+	return nil
 }
 
 type larkBotRoute struct {
@@ -100,7 +115,7 @@ func (sp *Super) syncLarkBotRouteLocked(t *Trigger) {
 	if t.Source != larkBotSource || len(t.Deliveries) != 0 {
 		return
 	}
-	h := sp.s.ext
+	h := sp.extHost()
 	_, id, _ := channelOf(t.Thread)
 	if c, ok := h.store.conv(id); ok {
 		route := h.larkBotRoute(c, h.setting(larkBotID))
@@ -146,8 +161,8 @@ func (s *Server) larkBotAgent(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效的机器人"})
 		return
 	}
-	h := s.ext
-	sup := s.currentSuper()
+	gen := s.currentGen()
+	h, sup := gen.ext, gen.sup
 	sup.mu.Lock()
 	defer sup.mu.Unlock()
 	status := h.larkBotStatus()
@@ -185,6 +200,14 @@ func (s *Server) larkBotAgent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		profile.aliasOwnsModel()
+		h.mu.Lock()
+		badReason := h.unreadableBotAgents[key]
+		h.mu.Unlock()
+		if badReason != "" {
+			log.Printf("lark-bot: refusing to overwrite unreadable kv %q (%s)", key, badReason)
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "专属 Agent 原配置记录已损坏，已保留原数据并阻止覆盖"})
+			return
+		}
 		raw, err := json.Marshal(profile)
 		if err == nil {
 			err = h.store.writeKV(key, string(raw))

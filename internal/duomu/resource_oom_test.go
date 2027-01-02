@@ -60,14 +60,14 @@ func TestLinuxProcParsersAndOOMScoreAdjAndNodeHandlers(t *testing.T) {
 	writeProc(202, 201, 3000, 600)
 	writeProc(999, 200, 500, 0)
 
-	srv := &Server{sup: &Super{superGuard: superGuard{resGuard: resourceGuardState{
+	srv := withTestSuper(&Server{}, &Super{superGuard: superGuard{resGuard: resourceGuardState{
 		goosOverride:     "linux",
 		procRootOverride: fakeProc,
 		selfPIDFn:        func() int { return 999 },
 		numCPUFn:         func() int { return 32 },
-	}}}}
+	}}})
 
-	tree := srv.sup.resGuard.readTreeRSS([]int{200})
+	tree := srv.currentSuper().resGuard.readTreeRSS([]int{200})
 	if got := tree[200]; got != 6500*1024 {
 		t.Fatalf("tree RSS = %d, want %d", got, 6500*1024)
 	}

@@ -67,7 +67,7 @@ const wbOffText = "工作台没打开：在「接入」里打开它"
 // workbenchToggled: the page shows or hides its entry, and ROUTER.md gains
 // or drops its lines on `duomu wb`.
 func (s *Server) workbenchToggled() {
-	sp := s.sup
+	sp := s.currentSuper()
 	if sp.wb != nil && !s.workbenchOn() {
 		sp.wb.mu.Lock()
 		clear(sp.wb.tickets)
@@ -93,7 +93,7 @@ type wbWorkerProgress struct {
 // wbWorkerProgress supplies persisted progress to the running cards on Today.
 func (s *Server) wbWorkerProgress(w http.ResponseWriter, _ *http.Request) {
 	const titleBytes, reportBytes = 240, 420
-	sp := s.sup
+	sp := s.currentSuper()
 	workers := map[string]wbWorkerProgress{}
 	sp.mu.Lock()
 	if sp.st != nil {
@@ -158,30 +158,33 @@ func (wb *workbench) views() ([]WBGroup, []wbModuleView, error) {
 }
 
 func (s *Server) wbGet(w http.ResponseWriter, r *http.Request) {
-	groups, mods, err := s.sup.wb.views()
+	gen := s.currentGen()
+	sup, ext := gen.sup, gen.ext
+	groups, mods, err := sup.wb.views()
 	if err != nil {
 		fail(w, err)
 		return
 	}
 	s.wbAskBrowser(w, r, true)
-	setWBHomeAssistantWeb(mods, s.ext.setting(wbHomeAssistantExtension).Config)
+	setWBHomeAssistantWeb(mods, ext.setting(wbHomeAssistantExtension).Config)
 	// proxy: the hub can keep logins (it has a wb domain).
-	writeJSON(w, 200, map[string]any{"groups": groups, "modules": mods, "proxy": s.wbDomain != "", "extensions": s.ext.wbAvailable()})
+	writeJSON(w, 200, map[string]any{"groups": groups, "modules": mods, "proxy": s.wbDomain != "", "extensions": ext.wbAvailable()})
 }
 
 // wbLogout forgets the login the hub keeps for a module.
 func (s *Server) wbLogout(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	var body struct {
 		ID string `json:"id"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
-	if _, ok := s.sup.wb.module(body.ID); !ok {
+	if _, ok := curSup.wb.module(body.ID); !ok {
 		writeJSON(w, 404, map[string]any{"error": "没有这个模块"})
 		return
 	}
-	if err := s.sup.wb.clearJar(body.ID); err != nil {
+	if err := curSup.wb.clearJar(body.ID); err != nil {
 		fail(w, err)
 		return
 	}
@@ -196,7 +199,7 @@ func (s *Server) wbSave(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	if err := s.sup.wb.save(body.wbConfig, body.Purge); err != nil {
+	if err := s.currentSuper().wb.save(body.wbConfig, body.Purge); err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
@@ -211,7 +214,7 @@ func (s *Server) wbToken(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	if err := s.sup.wb.setToken(body.ID, body.Token); err != nil {
+	if err := s.currentSuper().wb.setToken(body.ID, body.Token); err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
@@ -235,7 +238,7 @@ func (s *Server) wbProbeURL(w http.ResponseWriter, r *http.Request) {
 	if origin == "" {
 		origin = "https://" + r.Host
 	}
-	p, err := probeEmbed(r.Context(), s.sup.wb.client, body.URL, origin)
+	p, err := probeEmbed(r.Context(), s.currentSuper().wb.client, body.URL, origin)
 	if err != nil {
 		writeJSON(w, 200, wbProbe{Embed: wbEmbedTab, Reason: "打不开：" + err.Error()})
 		return
@@ -257,7 +260,7 @@ func (s *Server) wbList(w http.ResponseWriter, r *http.Request) {
 		Sensitive bool      `json:"sensitive,omitempty"`
 		SnapAt    time.Time `json:"snap_at,omitzero"`
 	}
-	_, mods, err := s.sup.wb.views()
+	_, mods, err := s.currentSuper().wb.views()
 	if err != nil {
 		fail(w, err)
 		return
@@ -281,7 +284,9 @@ func (s *Server) wbReadModule(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 403, map[string]any{"error": err.Error()})
 		return
 	}
-	m, ok := s.sup.wb.module(r.PathValue("id"))
+	gen := s.currentGen()
+	sup, ext := gen.sup, gen.ext
+	m, ok := sup.wb.module(r.PathValue("id"))
 	if !ok {
 		writeJSON(w, 404, map[string]any{"error": "没有这个模块：" + r.PathValue("id") + "（duomu wb ls 看有哪些）"})
 		return
@@ -289,7 +294,7 @@ func (s *Server) wbReadModule(w http.ResponseWriter, r *http.Request) {
 	human := who == wbHuman && q.Get("human") == "1"
 	var target wbExtensionTarget
 	if m.Kind == wbKindExtension {
-		target = s.ext.wbTarget(m.Extension)
+		target = ext.wbTarget(m.Extension)
 		m = target.display(m)
 	}
 	if err := wbAllowed(m, human, external); err != nil {
@@ -304,7 +309,7 @@ func (s *Server) wbReadModule(w http.ResponseWriter, r *http.Request) {
 		}
 		result, err = target.read(r.Context(), m, purpose)
 	} else {
-		result, err = s.sup.wb.read(r.Context(), m)
+		result, err = sup.wb.read(r.Context(), m)
 	}
 	if err != nil {
 		writeJSON(w, 502, map[string]any{"error": err.Error()})

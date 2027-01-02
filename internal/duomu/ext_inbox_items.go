@@ -27,7 +27,7 @@ type inboxItemChannel struct {
 
 func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 	id, op := r.PathValue("ext"), r.PathValue("op")
-	h := s.ext
+	h := s.currentExt()
 	m, set := h.manifest(id), h.setting(id)
 	if m == nil || !m.has(capInboxItems) || !set.Enabled {
 		writeJSON(w, 404, map[string]string{"error": "请先在接入开启这个扩展"})
@@ -77,7 +77,7 @@ func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 			cancel()
 		}
 		if err == nil {
-			draftRef, err = s.sup.claimDraftSend(claim, text)
+			draftRef, err = s.currentSuper().claimDraftSend(claim, text)
 		}
 		if err != nil {
 			writeDraftError(w, err)

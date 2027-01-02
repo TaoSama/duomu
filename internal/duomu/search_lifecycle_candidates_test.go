@@ -10,7 +10,7 @@ func TestLifecycleSearchReleasesSQLiteBeforeWorkerLookup(t *testing.T) {
 	s := lifecycleFixture(t)
 	entry, _ := codexDeleteFixture(t, s.codexHome(), "sessions/2026/12/02", "")
 	entry.Ended.Ended = time.Now()
-	db := s.sup.db
+	db := s.currentSuper().db
 	if err := writeStopped(t.Context(), db, &entry.Ended); err != nil {
 		t.Fatal(err)
 	}
@@ -23,13 +23,13 @@ func TestLifecycleSearchReleasesSQLiteBeforeWorkerLookup(t *testing.T) {
 	}
 	done := make(chan []sessionIndexCandidate, 1)
 	func() {
-		s.sup.mu.Lock()
-		defer s.sup.mu.Unlock()
+		s.currentSuper().mu.Lock()
+		defer s.currentSuper().mu.Unlock()
 		defer conn.Close()
 		before := db.Stats().WaitCount
 		go func() {
 			var candidates []sessionIndexCandidate
-			s.addLifecycleSearchCandidates(t.Context(), s.sup, func(c sessionIndexCandidate, _ int) {
+			s.addLifecycleSearchCandidates(t.Context(), s.currentSuper(), func(c sessionIndexCandidate, _ int) {
 				candidates = append(candidates, c)
 			})
 			done <- candidates

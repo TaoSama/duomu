@@ -14,7 +14,7 @@ import (
 // id or by a pane's dialog.
 func (s *Server) superDecision(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	var d *Decision
 	var readErr error
@@ -52,7 +52,7 @@ func (s *Server) superDecide(w http.ResponseWriter, r *http.Request) {
 	}
 	choice := oneLine(body.Choice)
 	reply := strings.TrimSpace(body.Reply)
-	sp := s.sup
+	sp := s.currentSuper()
 	pane, sig := body.Pane, body.Sig
 	if body.ID != "" {
 		// Checked and answered under one lock: the button and the page may
@@ -176,7 +176,7 @@ func (s *Server) superDecided(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "pane?"})
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	choice := clip(oneLine(body.Choice), 80)
 	sp.push.answered(body.Pane)
 	sp.mu.Lock()

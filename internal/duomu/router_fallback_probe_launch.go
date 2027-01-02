@@ -92,8 +92,9 @@ func (s *Server) runRouterQuotaProbe(ctx context.Context, target routerTargetRef
 }
 
 func (s *Server) runRouterQuotaProbeInCwd(ctx context.Context, target routerTargetRef, cwd string) routerQuotaProbe {
-	if cwd == "" && s.sup != nil && s.sup.dir != "" {
-		cwd = s.sup.routerDir()
+	curSup := s.currentSuper()
+	if cwd == "" && curSup != nil && s.currentSuper().dir != "" {
+		cwd = curSup.routerDir()
 	}
 	fail := func(reason string) routerQuotaProbe {
 		return routerQuotaProbe{Status: probeError, Reason: reason}

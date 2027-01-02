@@ -209,7 +209,7 @@ func TestWorkbenchCardRefreshOne(t *testing.T) {
 	}
 	ask := func(query string) string {
 		w := httptest.NewRecorder()
-		(&Server{sup: &Super{wb: wb}}).wbCards(w, httptest.NewRequest(http.MethodGet, "/api/wb/cards"+query, nil))
+		(withTestSuper(&Server{}, &Super{wb: wb})).wbCards(w, httptest.NewRequest(http.MethodGet, "/api/wb/cards"+query, nil))
 		readCards(t, wb, "")
 		return web.take()
 	}

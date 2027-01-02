@@ -78,10 +78,11 @@ func terminalTailKey(machine, kind, session string) (string, bool) {
 }
 
 func (s *Server) saveTerminalTail(key, text, reason string, lines int, at time.Time) error {
-	if s.sup == nil || key == "" || text == "" {
+	curSup := s.currentSuper()
+	if curSup == nil || key == "" || text == "" {
 		return nil
 	}
-	_, err := s.sup.db.Exec(`INSERT INTO terminal_tails(session_key,text,captured_at,reason,lines)
+	_, err := curSup.db.Exec(`INSERT INTO terminal_tails(session_key,text,captured_at,reason,lines)
 		VALUES (?,?,?,?,?)
 		ON CONFLICT(session_key) DO UPDATE SET text=excluded.text, captured_at=excluded.captured_at,
 			reason=excluded.reason, lines=excluded.lines`,
@@ -90,12 +91,13 @@ func (s *Server) saveTerminalTail(key, text, reason string, lines int, at time.T
 }
 
 func (s *Server) loadTerminalTail(key string) (*terminalTail, error) {
-	if s.sup == nil || key == "" {
+	curSup := s.currentSuper()
+	if curSup == nil || key == "" {
 		return nil, nil
 	}
 	var t terminalTail
 	var capturedMS int64
-	err := s.sup.db.QueryRow(
+	err := curSup.db.QueryRow(
 		`SELECT text,captured_at,reason,lines FROM terminal_tails WHERE session_key=?`, key,
 	).Scan(&t.Text, &capturedMS, &t.Reason, &t.Lines)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -117,8 +119,9 @@ type terminalTailMeta struct {
 // terminalTailMetas returns lightweight tail metadata for the given session
 // keys so history list responses never carry the tail text itself.
 func (s *Server) terminalTailMetas(keys []string) map[string]terminalTailMeta {
+	curSup := s.currentSuper()
 	out := map[string]terminalTailMeta{}
-	if s.sup == nil || len(keys) == 0 {
+	if curSup == nil || len(keys) == 0 {
 		return out
 	}
 	placeholders := strings.Repeat("?,", len(keys)-1) + "?"
@@ -126,7 +129,7 @@ func (s *Server) terminalTailMetas(keys []string) map[string]terminalTailMeta {
 	for i, k := range keys {
 		args[i] = k
 	}
-	rows, err := s.sup.db.Query(
+	rows, err := curSup.db.Query(
 		`SELECT session_key,captured_at,reason,lines FROM terminal_tails WHERE session_key IN (`+placeholders+`)`,
 		args...,
 	)
@@ -149,10 +152,11 @@ func (s *Server) terminalTailMetas(keys []string) map[string]terminalTailMeta {
 }
 
 func (s *Server) deleteTerminalTail(key string) {
-	if s.sup == nil || key == "" {
+	curSup := s.currentSuper()
+	if curSup == nil || key == "" {
 		return
 	}
-	if _, err := s.sup.db.Exec(`DELETE FROM terminal_tails WHERE session_key=?`, key); err != nil {
+	if _, err := curSup.db.Exec(`DELETE FROM terminal_tails WHERE session_key=?`, key); err != nil {
 		log.Printf("delete terminal tail: %v", err)
 	}
 }
@@ -163,7 +167,8 @@ func (s *Server) deleteTerminalTail(key string) {
 // session_lifecycle table is matched by a subquery, so only the capped
 // ended_sessions buffer (maxEnded) contributes bound parameters.
 func (s *Server) pruneTerminalTails(ended []*Ended) {
-	if s.sup == nil {
+	curSup := s.currentSuper()
+	if curSup == nil {
 		return
 	}
 	cutoff := time.Now().Add(-terminalTailPruneGrace).UnixMilli()
@@ -183,7 +188,7 @@ func (s *Server) pruneTerminalTails(ended []*Ended) {
 		query += ` AND session_key NOT IN (` + strings.Join(placeholders, ",") + `)`
 		args = append(args, endedKeys...)
 	}
-	if _, err := s.sup.db.Exec(query, args...); err != nil {
+	if _, err := curSup.db.Exec(query, args...); err != nil {
 		log.Printf("prune terminal tails: %v", err)
 	}
 }
@@ -192,7 +197,7 @@ func (s *Server) pruneTerminalTails(ended []*Ended) {
 // ("s-…") or an ended_sessions record id.
 func (s *Server) terminalTailForHistoryID(id string) (*terminalTail, error) {
 	var key string
-	err := s.sup.db.QueryRow(`SELECT key FROM session_lifecycle WHERE id=?`, id).Scan(&key)
+	err := s.currentSuper().db.QueryRow(`SELECT key FROM session_lifecycle WHERE id=?`, id).Scan(&key)
 	if err == nil {
 		return s.loadTerminalTail(key)
 	}

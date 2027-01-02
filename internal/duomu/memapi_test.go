@@ -29,7 +29,7 @@ func TestSuperMemoryTasks(t *testing.T) {
 		}
 	}
 	resp := httptest.NewRecorder()
-	(&Server{sup: sp}).superMemory(resp, httptest.NewRequest("GET", "/api/super/memory?area=tasks", nil))
+	(withTestSuper(&Server{}, sp)).superMemory(resp, httptest.NewRequest("GET", "/api/super/memory?area=tasks", nil))
 	var out struct {
 		Files []memFile `json:"files"`
 	}
@@ -83,7 +83,7 @@ func TestSuperMemoryClosedTasks(t *testing.T) {
 func getClosedTasks(t *testing.T, sp *Super) []closedTaskFile {
 	t.Helper()
 	resp := httptest.NewRecorder()
-	(&Server{sup: sp}).superMemory(resp, httptest.NewRequest(http.MethodGet, "/api/super/memory?area=closed-tasks", nil))
+	(withTestSuper(&Server{}, sp)).superMemory(resp, httptest.NewRequest(http.MethodGet, "/api/super/memory?area=closed-tasks", nil))
 	if resp.Code != http.StatusOK || resp.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("closed tasks status = %d, headers = %v, body = %s", resp.Code, resp.Header(), resp.Body)
 	}

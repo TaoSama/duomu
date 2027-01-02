@@ -131,12 +131,7 @@ func TestSeenPanesReconnectEndToEndStateAndTitles(t *testing.T) {
 		return m
 	}
 
-	s := &Server{
-		herdr: herdr,
-		home:  dir,
-		sup:   &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-		seen:  seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }},
-	}
+	s := withTestSuper(&Server{herdr: herdr, home: dir, seen: seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }}}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 
 	waitTitlesSince := func(since time.Time) {
 		t.Helper()

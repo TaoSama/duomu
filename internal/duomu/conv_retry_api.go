@@ -167,14 +167,14 @@ func writeConvRetryError(w http.ResponseWriter, code int, msg string) {
 // sendUnsentConvAnswer sends the answer the request already has instead of
 // running it again. The failure card stays until the answer is queued.
 func (s *Server) sendUnsentConvAnswer(w http.ResponseWriter, r *http.Request, worker *Worker, trig *Trigger, answer string) {
-	sp := s.sup
+	sp := s.currentSuper()
 	snapshot := Worker{}
 	if worker != nil {
 		sp.mu.Lock()
 		snapshot = *worker
 		sp.mu.Unlock()
 	}
-	_, err := s.ext.sendOutMessage(trig.Thread, answer, extproto.KindAnswer, runInfo{}, trig.ID, nil, func() runInfo {
+	_, err := s.currentExt().sendOutMessage(trig.Thread, answer, extproto.KindAnswer, runInfo{}, trig.ID, nil, func() runInfo {
 		return sp.workerRunInfo(r.Context(), &snapshot)
 	})
 	switch {
@@ -198,6 +198,7 @@ func (s *Server) sendUnsentConvAnswer(w http.ResponseWriter, r *http.Request, wo
 }
 
 func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var body struct {
 		TriggerID string `json:"trigger_id"`
 		Worker    string `json:"worker,omitempty"`
@@ -214,8 +215,8 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusBadRequest, "trigger_id and channel_id are required")
 		return
 	}
-	sp := s.sup
-	if sp == nil || s.ext == nil {
+	sp := s.currentSuper()
+	if sp == nil || extHost == nil {
 		writeConvRetryError(w, http.StatusServiceUnavailable, "extension host unavailable")
 		return
 	}
@@ -240,7 +241,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = extID
 	topic := topicOf(trig.Thread)
-	conv, ok := s.ext.store.conv(convID)
+	conv, ok := extHost.store.conv(convID)
 	if !ok {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusNotFound, "找不到对应的外部会话")
@@ -257,7 +258,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key, forOwner := conv.convKey(topic), servesOwner(conv, trig)
-	_, convStarting := s.ext.starting.Load(key)
+	_, convStarting := extHost.starting.Load(key)
 	if sp.convRetryInFlight[trig.ID] || convStarting || (trig.Status == "queued" && trig.WaitForConvWorker && (trig.ConvChannel != nil || sp.convRetryBindingActiveLocked(trig))) {
 		sp.mu.Unlock()
 		writeConvRetryError(w, http.StatusConflict, "该请求正在换通道重试中，请稍候")
@@ -563,7 +564,7 @@ func (s *Server) superConvRetryChannel(w http.ResponseWriter, r *http.Request) {
 		writeConvRetryError(w, http.StatusConflict, reason)
 		return
 	}
-	if freshConv, ok := s.ext.store.conv(convID); ok {
+	if freshConv, ok := extHost.store.conv(convID); ok {
 		conv = freshConv
 	}
 	confirmPlan := sp.ownerConfirmRetryPlanLocked(conv, topic, reloaded)

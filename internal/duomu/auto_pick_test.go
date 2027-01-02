@@ -410,7 +410,7 @@ func TestAutoPickReceiptMigrationDeliversUnreadLegacyReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	sp := &Super{db: db}
-	srv := &Server{sup: sp}
+	srv := withTestSuper(&Server{}, sp)
 	rec := httptest.NewRecorder()
 	srv.superAutoPickReceipts(rec, httptest.NewRequest(http.MethodGet, "/api/super/auto-picks?after=10", nil))
 	var page struct {

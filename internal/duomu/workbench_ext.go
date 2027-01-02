@@ -200,12 +200,12 @@ func (t wbExtensionTarget) read(ctx context.Context, m WBModule, purpose string)
 }
 
 func (s *Server) wbRender(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.sup.wb.module(r.PathValue("id"))
+	m, ok := s.currentSuper().wb.module(r.PathValue("id"))
 	if !ok || m.Kind != wbKindExtension {
 		writeJSON(w, 404, map[string]string{"error": "没有这个扩展模块"})
 		return
 	}
-	t := s.ext.wbTarget(m.Extension)
+	t := s.currentExt().wbTarget(m.Extension)
 	w.Header().Set("Cache-Control", "no-store")
 	if t.run == nil {
 		writeJSON(w, 200, map[string]string{"state": t.State})

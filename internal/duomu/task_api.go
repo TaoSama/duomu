@@ -7,7 +7,7 @@ import (
 )
 
 func (s *Server) superTaskList(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": s.sup.taskFollowups()})
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": s.currentSuper().taskFollowups()})
 }
 
 func (s *Server) superTask(w http.ResponseWriter, r *http.Request) {
@@ -43,16 +43,17 @@ func (s *Server) superTaskRemind(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeTaskUpdate(w http.ResponseWriter, r *http.Request, update TaskUpdate) {
+	curSup := s.currentSuper()
 	actionScope := s.promiseActionScope(r)
 	s.captureTaskDelivery(r.Context(), &update)
 	s.captureClosingTaskProjects(r.Context(), &update)
-	task, err := s.sup.updateTask(update)
+	task, err := curSup.updateTask(update)
 	switch {
 	case err == nil:
 		if promiseTaskCommitted(update.Action, task) {
-			s.sup.recordPromiseAction(actionScope, promiseActionTask)
+			curSup.recordPromiseAction(actionScope, promiseActionTask)
 		}
-		s.sup.triggerRouterSync()
+		curSup.triggerRouterSync()
 		writeJSON(w, http.StatusOK, task)
 	case errors.Is(err, errTaskConflict):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})

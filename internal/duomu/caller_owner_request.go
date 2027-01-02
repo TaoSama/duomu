@@ -36,7 +36,7 @@ func (sp *Super) ownerFeishuRequestLocked(w *Worker) *Trigger {
 // ownerFeishuScope is the caller's scope when it works on such a request.
 func (s *Server) ownerFeishuScope(r *http.Request) (extCallerScope, bool) {
 	bc, isBound, valid := s.boundCaller(r)
-	if !isBound || !valid || bc.Kind != "worker" || s.sup == nil {
+	if !isBound || !valid || bc.Kind != "worker" || s.currentSuper() == nil {
 		return extCallerScope{}, false
 	}
 	sc := s.resolveCallerScope(r, "")

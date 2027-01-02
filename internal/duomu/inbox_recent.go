@@ -88,11 +88,12 @@ func (s *Server) inboxRecent(ctx context.Context, c *InboxConv, stored []InboxMs
 // prefetch reads for a page that has not opened the conversation: the answer
 // is the same, but the list and the read state stay as they were.
 func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem, before, lang string, prefetch bool) (result inboxRecentResult) {
+	extHost := s.currentExt()
 	result = inboxRecentResult{msgs: stored}
-	if m := s.ext.manifest(c.Ext); m == nil || !m.has(capInboxRecent) || c.Kind == "doc" {
+	if m := extHost.manifest(c.Ext); m == nil || !m.has(capInboxRecent) || c.Kind == "doc" {
 		return result
 	}
-	run := s.ext.run(c.Ext)
+	run := extHost.run(c.Ext)
 	if run == nil || !run.running() {
 		result.unavailable = true
 		if run != nil {
@@ -105,7 +106,7 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	var recent extproto.InboxRecentResult
 	started := time.Now()
 	var readErr error
-	line, ahead := s.ext.preloadLine(c.Ext), 0
+	line, ahead := extHost.preloadLine(c.Ext), 0
 	if !prefetch {
 		ahead = line.ahead(c.ID)
 	}
@@ -146,7 +147,7 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	result.rateLimited = recent.RateLimited
 	unopened := prefetch && !c.On // nothing of it is written down here either
 	if prefetch && c.On {
-		now, ok := s.ext.store.conv(c.ID)
+		now, ok := extHost.store.conv(c.ID)
 		unopened = !ok || !now.On
 	}
 	if recent.ProcessingMS > 0 && recent.ProcessingMS <= result.connector.Seconds()*1000 {
@@ -179,7 +180,7 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		// A legacy connector can ignore the cursor and return the newest page.
 		if recent.History != nil && recent.History.Next != before {
 			result.history = recent.History
-			result.msgs = mergeInboxRecent(*c, nil, recent.Messages, nil, s.ext.footer())
+			result.msgs = mergeInboxRecent(*c, nil, recent.Messages, nil, extHost.footer())
 		}
 		return result
 	}
@@ -193,7 +194,7 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		s.inboxEmojiURLs(*c, recent.Lark)
 		result.lark = recent.Lark
 	}
-	result.msgs = mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())
+	result.msgs = mergeInboxRecent(*c, stored, recent.Messages, outs, extHost.footer())
 	if req.Lang != "" {
 		result.localized = true
 		if recent.Chat != nil {
@@ -208,6 +209,7 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 const inboxRecallText = "撤回了一条消息"
 
 func (s *Server) syncRecentMessageViews(c *InboxConv, messages []extproto.Message, canonical bool) {
+	extHost := s.currentExt()
 	var recalledIDs []string
 	for _, m := range messages {
 		if m.ID == "" || m.ChatID != c.Chat {
@@ -216,13 +218,13 @@ func (s *Server) syncRecentMessageViews(c *InboxConv, messages []extproto.Messag
 		if m.View != nil && m.View.Kind == "recalled" {
 			recalledIDs = append(recalledIDs, m.ID)
 		} else if canonical && m.Updated && (m.View != nil || m.Text != "") {
-			s.ext.store.updateMsgView(c.ID, m.ID, m.Text, m.View)
+			extHost.store.updateMsgView(c.ID, m.ID, m.Text, m.View)
 		}
 	}
 	if len(recalledIDs) > 0 {
 		// Persist only the tombstone + redacted placeholder. The connector owns
 		// the original and formats the recalled message for the browser's locale.
-		if err := s.ext.store.recordObservedRecalls(context.Background(), c.ID, recalledIDs, time.Now()); err != nil {
+		if err := extHost.store.recordObservedRecalls(context.Background(), c.ID, recalledIDs, time.Now()); err != nil {
 			log.Printf("ext: record observed recalls %s: %v", c.ID, err)
 		}
 	}
@@ -233,13 +235,14 @@ func (s *Server) syncRecentMessageViews(c *InboxConv, messages []extproto.Messag
 // a time for a conversation: what a skipped one would change, the next opening
 // finds still different.
 func (s *Server) syncSourceInboxRecent(ctx context.Context, run *extRun, line *preloadLine, c InboxConv, stored []InboxMsg, outs map[string]*OutboxItem, req extproto.InboxRecentRequest, shown []extproto.Message) {
-	if _, busy := s.ext.sourceReads.LoadOrStore(c.ID, true); busy {
+	extHost := s.currentExt()
+	if _, busy := extHost.sourceReads.LoadOrStore(c.ID, true); busy {
 		return
 	}
 	stored = slices.Clone(stored) // the page's answer is merged into the other
 	req.Lang = ""
 	go func() {
-		defer s.ext.sourceReads.Delete(c.ID)
+		defer extHost.sourceReads.Delete(c.ID)
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inboxOpenWait)
 		defer cancel()
 		var source extproto.InboxRecentResult
@@ -254,7 +257,7 @@ func (s *Server) syncSourceInboxRecent(ctx context.Context, run *extRun, line *p
 		retainRecentRecalls(c.Chat, source.Messages, shown)
 		s.syncRecentMessageViews(&c, source.Messages, true)
 		if req.Before == "" && len(source.Messages) > 0 {
-			merged := mergeInboxRecent(c, stored, source.Messages, outs, s.ext.footer())
+			merged := mergeInboxRecent(c, stored, source.Messages, outs, extHost.footer())
 			s.syncRecentInboxList(&c, source.Messages, merged)
 		}
 	}()
@@ -277,7 +280,7 @@ func (s *Server) needsSourceInboxRecent(c InboxConv, stored []InboxMsg, outs map
 		if m.ID == "" || m.ChatID != c.Chat {
 			continue
 		}
-		if m.Updated && (m.View == nil || m.View.Kind != "recalled") && s.ext.store.msgViewDiffers(c.ID, m.ID, m.Text, m.View) {
+		if m.Updated && (m.View == nil || m.View.Kind != "recalled") && s.currentExt().store.msgViewDiffers(c.ID, m.ID, m.Text, m.View) {
 			return true
 		}
 		if older {
@@ -317,6 +320,7 @@ func retainRecentRecalls(chat string, source, localized []extproto.Message) {
 }
 
 func (s *Server) syncRecentInboxList(c *InboxConv, messages []extproto.Message, merged []InboxMsg) {
+	extHost := s.currentExt()
 	s.repairInboxPreview(c, messages, false)
 	if len(merged) == 0 {
 		return
@@ -336,8 +340,8 @@ func (s *Server) syncRecentInboxList(c *InboxConv, messages []extproto.Message, 
 		// At the same timestamp, only repair topic metadata for the preview
 		// already on the list. Native message timestamps have second precision.
 		if at.After(c.LastAt) || c.LatestTopic == nil && topic != nil && preview == c.Preview {
-			s.ext.store.noteLatestTopic(c.ID, at, preview, topic)
-			if cur, ok := s.ext.store.conv(c.ID); ok {
+			extHost.store.noteLatestTopic(c.ID, at, preview, topic)
+			if cur, ok := extHost.store.conv(c.ID); ok {
 				c.LastAt, c.Preview, c.LatestTopic = cur.LastAt, cur.Preview, cur.LatestTopic
 			}
 		}
@@ -411,7 +415,7 @@ func (s *Server) repairInboxPreview(c *InboxConv, messages []extproto.Message, r
 		if preview == c.Preview {
 			return
 		}
-		current, ok := s.ext.store.update(c.ID, func(current *InboxConv) {
+		current, ok := s.currentExt().store.update(c.ID, func(current *InboxConv) {
 			if current.LastAt.Equal(c.LastAt) && current.Preview == c.Preview {
 				current.Preview = preview
 			}
@@ -616,6 +620,7 @@ func cloneInboxNodes(nodes []extproto.MessageNode) []extproto.MessageNode {
 }
 
 func (s *Server) inboxAction(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var body struct {
 		ID        string            `json:"id"`
 		MessageID string            `json:"message_id"`
@@ -628,13 +633,13 @@ func (s *Server) inboxAction(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	c, ok := s.ext.store.conv(body.ID)
+	c, ok := extHost.store.conv(body.ID)
 	if !ok || (body.Kind != "card" && body.Kind != "calendar") || body.MessageID == "" || body.ActionID == "" ||
 		!hmac.Equal([]byte(body.Sig), []byte(s.inboxActionSig(body.ID, body.MessageID, body.Kind, body.ActionID))) {
 		writeJSON(w, 403, map[string]any{"error": "无效的卡片操作"})
 		return
 	}
-	run := s.ext.run(c.Ext)
+	run := extHost.run(c.Ext)
 	if run == nil || !run.man.has(capInboxRecent) || !run.running() {
 		writeJSON(w, 503, map[string]any{"error": "扩展暂不可用"})
 		return
@@ -658,7 +663,7 @@ func (s *Server) inboxAction(w http.ResponseWriter, r *http.Request) {
 	if res.Message != nil && res.Message.ID != "" {
 		m := res.Message
 		if c.On {
-			s.ext.store.updateMsgView(c.ID, m.ID, m.Text, m.View)
+			extHost.store.updateMsgView(c.ID, m.ID, m.Text, m.View)
 		}
 		mine := m.Owner != nil && *m.Owner
 		im := InboxMsg{
@@ -672,16 +677,17 @@ func (s *Server) inboxAction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) inboxMedia(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	q := r.URL.Query()
 	id, mid, key, kind := q.Get("id"), q.Get("message"), q.Get("key"), q.Get("kind")
-	c, ok := s.ext.store.conv(id)
+	c, ok := extHost.store.conv(id)
 	validKind := kind == "image" || kind == "file" || kind == "video" || kind == "audio"
 	if !ok || !validKind || !inboxMediaKey.MatchString(key) ||
 		!hmac.Equal([]byte(q.Get("sig")), []byte(s.inboxMediaSig(id, mid, key, kind))) {
 		http.NotFound(w, r)
 		return
 	}
-	run := s.ext.run(c.Ext)
+	run := extHost.run(c.Ext)
 	f, mem, hintMIME, status, errMsg := s.inboxMediaOpen(r.Context(), c, run, mid, key, kind)
 	if status != http.StatusOK {
 		http.Error(w, errMsg, status)

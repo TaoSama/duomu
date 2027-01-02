@@ -138,7 +138,7 @@ func (sp *Super) commandFamiliesLocked() []string {
 
 // superCommandFamilies lists the granted families.
 func (s *Server) superCommandFamilies(w http.ResponseWriter, r *http.Request) {
-	families := s.sup.commandFamilies()
+	families := s.currentSuper().commandFamilies()
 	if families == nil {
 		families = []string{} // render [] rather than null
 	}
@@ -155,7 +155,7 @@ func (s *Server) superCommandFamilyDelete(w http.ResponseWriter, r *http.Request
 	if !decode(w, r, &body) {
 		return
 	}
-	if err := s.sup.revokeCommandFamily(body.Key); err != nil {
+	if err := s.currentSuper().revokeCommandFamily(body.Key); err != nil {
 		if errors.Is(err, ErrInvalidCommandFamilyKey) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return

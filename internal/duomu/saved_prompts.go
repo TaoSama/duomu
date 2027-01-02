@@ -95,7 +95,7 @@ func normalizeSavedPrompt(title, text string) (savedPrompt, error) {
 }
 
 func (s *Server) superSavedPromptsGet(w http.ResponseWriter, r *http.Request) {
-	items, err := s.sup.loadSavedPrompts()
+	items, err := s.currentSuper().loadSavedPrompts()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -129,7 +129,7 @@ func (s *Server) superSavedPrompts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	status, payload := func() (int, map[string]any) {
 		defer sp.mu.Unlock()

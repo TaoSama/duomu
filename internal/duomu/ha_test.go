@@ -1952,8 +1952,8 @@ func TestHAR2ProductionExtHostReloadAndNodeTunnelFenceRace(t *testing.T) {
 			t.Fatalf("newSuper(%s): %v", name, err)
 		}
 		srv.setSuper(sup)
-		srv.ext = newExtHost(srv, sup, dir)
-		sup.wb.ext = srv.ext
+		srv.setExt(newExtHost(srv, sup, dir))
+		sup.wb.ext = srv.currentExt()
 		srv.auths = newAuth(sup.db, master)
 		ha := newHAManager(srv, sup.db, dir, opts)
 		srv.ha = ha
@@ -1963,9 +1963,9 @@ func TestHAR2ProductionExtHostReloadAndNodeTunnelFenceRace(t *testing.T) {
 		t.Cleanup(func() {
 			srv.stopActiveRuntime()
 			ts.Close()
-			if srv.sup != nil && srv.sup.db != nil {
-				waitSearchBackfillEnd(t, srv.sup) // a snapshot may have replaced the Super opened above
-				_ = srv.sup.db.Close()
+			if srv.currentSuper() != nil && srv.currentSuper().db != nil {
+				waitSearchBackfillEnd(t, srv.currentSuper()) // a snapshot may have replaced the Super opened above
+				_ = srv.currentSuper().db.Close()
 			}
 		})
 		srv.publicURLs = []string{ts.URL}
@@ -1980,12 +1980,12 @@ func TestHAR2ProductionExtHostReloadAndNodeTunnelFenceRace(t *testing.T) {
 	})
 
 	// Enable workbench feature in primary's extHost (persisted in ext_settings kv).
-	pSrv.ext.mu.Lock()
-	pSrv.ext.sets[featureWorkbench] = ExtSetting{ID: featureWorkbench, Enabled: true}
-	pSrv.ext.saveSetsLocked()
-	pSrv.ext.mu.Unlock()
+	pSrv.currentExt().mu.Lock()
+	pSrv.currentExt().sets[featureWorkbench] = ExtSetting{ID: featureWorkbench, Enabled: true}
+	pSrv.currentExt().saveSetsLocked()
+	pSrv.currentExt().mu.Unlock()
 
-	if sSrv.ext.featureOn(featureWorkbench) {
+	if sSrv.currentExt().featureOn(featureWorkbench) {
 		t.Fatalf("standby should initially have featureWorkbench disabled")
 	}
 
@@ -2004,7 +2004,7 @@ func TestHAR2ProductionExtHostReloadAndNodeTunnelFenceRace(t *testing.T) {
 	}
 
 	// P1-1: Promoted standby's extHost in-memory sets MUST reflect enabled featureWorkbench!
-	if !sSrv.ext.featureOn(featureWorkbench) {
+	if !sSrv.currentExt().featureOn(featureWorkbench) {
 		t.Fatalf("promoted standby extHost.sets was NOT reloaded from restored SQLite DB (featureWorkbench still disabled)")
 	}
 

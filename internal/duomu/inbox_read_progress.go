@@ -223,9 +223,10 @@ func (c *InboxConv) advanceCommentRead(pos extproto.InboxPosition) bool {
 }
 
 func (s *Server) observeInboxRead(c InboxConv, next *extproto.InboxReadBoundary) InboxConv {
-	updated, found, err := s.ext.store.changeConv(c.ID, func(current *InboxConv) error {
+	extHost := s.currentExt()
+	updated, found, err := extHost.store.changeConv(c.ID, func(current *InboxConv) error {
 		// A reused recent window is not a fresh reconciliation of push counts.
-		if sameInboxReadBoundary(current.ReadSource, next) || !s.ext.store.observeMarkReadLocked(current, next, nil) {
+		if sameInboxReadBoundary(current.ReadSource, next) || !extHost.store.observeMarkReadLocked(current, next, nil) {
 			return errInboxReadUnchanged
 		}
 		return nil
@@ -263,6 +264,7 @@ func (s *Server) signInboxPosition(c InboxConv, m *InboxMsg, source *extproto.In
 
 // inboxReadThrough acknowledges a signed position and optionally mirrors it to Feishu.
 func (s *Server) inboxReadThrough(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var body struct {
 		ID        string                 `json:"id"`
 		MessageID string                 `json:"message_id"`
@@ -274,9 +276,9 @@ func (s *Server) inboxReadThrough(w http.ResponseWriter, r *http.Request) {
 	}
 	pos := body.Position
 	seenIDs := sanitizeLarkReadIDs(body.SeenIDs)
-	wantReadBack := s.ext.readBackEnabled(larkxID)
+	wantReadBack := extHost.readBackEnabled(larkxID)
 	shouldSend := false
-	c, found, err := s.ext.store.changeConv(body.ID, func(c *InboxConv) error {
+	c, found, err := extHost.store.changeConv(body.ID, func(c *InboxConv) error {
 		if c.Ext != larkxID || c.ReadSource == nil || pos.Proof == "" || !hmac.Equal([]byte(pos.Proof), []byte(s.inboxReadProof(*c, body.MessageID, pos))) {
 			return errInboxReadProof
 		}
@@ -325,6 +327,7 @@ func (s *Server) inboxReadThrough(w http.ResponseWriter, r *http.Request) {
 // advancing local unread or Feishu's maxPosition. Separate from read-through
 // so an older Hub returns 404 instead of misinterpreting bottom messages as read-all.
 func (s *Server) inboxReadSeen(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var body struct {
 		ID        string                 `json:"id"`
 		MessageID string                 `json:"message_id"`
@@ -340,9 +343,9 @@ func (s *Server) inboxReadSeen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pos := body.Position
-	wantReadBack := s.ext.readBackEnabled(larkxID)
+	wantReadBack := extHost.readBackEnabled(larkxID)
 	shouldSend := false
-	c, found, err := s.ext.store.changeConv(body.ID, func(c *InboxConv) error {
+	c, found, err := extHost.store.changeConv(body.ID, func(c *InboxConv) error {
 		if c.Ext != larkxID || c.ReadSource == nil || pos.Stream != "m" || c.ReadSource.Stream != "m" ||
 			pos.Proof == "" || !hmac.Equal([]byte(pos.Proof), []byte(s.inboxReadProof(*c, body.MessageID, pos))) {
 			return errInboxReadProof
@@ -373,14 +376,15 @@ func (s *Server) inboxReadSeen(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) dispatchReadThrough(c InboxConv) {
-	if !s.ext.readBackEnabled(c.Ext) {
-		s.ext.store.clearPendingReadThroughExt(c.Ext)
+	extHost := s.currentExt()
+	if !extHost.readBackEnabled(c.Ext) {
+		extHost.store.clearPendingReadThroughExt(c.Ext)
 		return
 	}
 	if c.PendingReadThrough == nil {
 		return
 	}
-	if run := s.ext.readBackRun(c.Ext); run != nil {
+	if run := extHost.readBackRun(c.Ext); run != nil {
 		go run.markReadThrough(c)
 	}
 }
@@ -388,6 +392,7 @@ func (s *Server) dispatchReadThrough(c InboxConv) {
 // applyInboxReplyRead records read progress strictly for messages visible on
 // screen and/or directly replied to, never marking unseen messages as read.
 func (s *Server) applyInboxReplyRead(c InboxConv, replyTo, replyMode, readMsgID string, readPos *extproto.InboxPosition, readSeenIDs []string) {
+	extHost := s.currentExt()
 	if c.Ext != larkxID || c.ReadSource == nil || c.ReadSource.Stream != "m" || c.ReadSource.Account == "" {
 		return
 	}
@@ -399,9 +404,9 @@ func (s *Server) applyInboxReplyRead(c InboxConv, replyTo, replyMode, readMsgID 
 		ids = append(ids, replyTo)
 	}
 	seenIDs := sanitizeLarkReadIDs(ids)
-	wantReadBack := s.ext.readBackEnabled(c.Ext)
+	wantReadBack := extHost.readBackEnabled(c.Ext)
 	shouldSend := false
-	updated, found, err := s.ext.store.changeConv(c.ID, func(cur *InboxConv) error {
+	updated, found, err := extHost.store.changeConv(c.ID, func(cur *InboxConv) error {
 		if cur.Ext != larkxID || cur.ReadSource == nil || cur.ReadSource.Stream != "m" || cur.ReadSource.Account == "" {
 			return errInboxReadUnchanged
 		}

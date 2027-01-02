@@ -90,7 +90,7 @@ func TestDBMaintenanceAsyncReentrancyRecurringTimersAndKVPersist(t *testing.T) {
 	}
 	srv := &Server{token: "maint-async-tok", home: dir}
 	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}, searchHashes: map[string]string{}}
-	srv.sup = sp
+	srv.setSuper(sp)
 
 	lowPeak := time.Date(2026, 12, 10, 3, 15, 0, 0, time.Local)
 	old45d := lowPeak.Add(-45 * 24 * time.Hour)
@@ -203,7 +203,7 @@ func TestDBMaintenancePruneVacuumWALAndHealth(t *testing.T) {
 	}
 	srv := &Server{token: "maint-tok", home: dir}
 	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}, searchHashes: map[string]string{}}
-	srv.sup = sp
+	srv.setSuper(sp)
 
 	now := time.Date(2026, 12, 10, 4, 0, 0, 0, time.UTC)
 	old20d := now.Add(-20 * 24 * time.Hour)

@@ -569,9 +569,9 @@ func TestConvRetryAfterRestartPreservesGuardAndBlocksDuplicate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv1.sup = sp1
+	srv1.setSuper(sp1)
 	h1 := newExtHost(srv1, sp1, dir)
-	srv1.ext = h1
+	srv1.setExt(h1)
 
 	c, r := seedDedicatedLarkConv(t, sp1, h1, "oc_restart_guard", larkOwner)
 	h1.store.update(c.ID, func(x *InboxConv) {
@@ -604,10 +604,10 @@ func TestConvRetryAfterRestartPreservesGuardAndBlocksDuplicate(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sp2.db.Close() })
-	srv2.sup = sp2
+	srv2.setSuper(sp2)
 	h2 := newExtHost(srv2, sp2, dir)
 	t.Cleanup(func() { _ = h2.store.db.Close() })
-	srv2.ext = h2
+	srv2.setExt(h2)
 
 	c2, ok := h2.store.conv(c.ID)
 	if !ok {
@@ -826,9 +826,9 @@ func TestConvRetryEndToEndDeliveryAllPaths(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		srv1.sup = sp1
+		srv1.setSuper(sp1)
 		h1 := newExtHost(srv1, sp1, dir)
-		srv1.ext = h1
+		srv1.setExt(h1)
 
 		c, r := seedDedicatedLarkConv(t, sp1, h1, "oc_e2e_restart", larkOwner)
 		const wantMsg = "重启后只投给绑定的新会话一次"
@@ -890,10 +890,10 @@ func TestConvRetryEndToEndDeliveryAllPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = sp2.db.Close() })
-		srv2.sup = sp2
+		srv2.setSuper(sp2)
 		h2 := newExtHost(srv2, sp2, dir)
 		t.Cleanup(func() { _ = h2.store.db.Close() })
-		srv2.ext = h2
+		srv2.setExt(h2)
 
 		// 4. Replaying the same POST after Hub restart MUST return 409,
 		// MUST NOT stop boundPaneID, and MUST keep live == 1!
@@ -1222,9 +1222,9 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		srv1.sup = sp1
+		srv1.setSuper(sp1)
 		h1 := newExtHost(srv1, sp1, dir)
-		srv1.ext = h1
+		srv1.setExt(h1)
 
 		c, r := seedDedicatedLarkConv(t, sp1, h1, "oc_upgrade_provable", larkOwner)
 		const wantMsg = "升级重启前已发起换通道重试的原问题"
@@ -1269,10 +1269,10 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = sp2.db.Close() })
-		srv2.sup = sp2
+		srv2.setSuper(sp2)
 		h2 := newExtHost(srv2, sp2, dir)
 		t.Cleanup(func() { _ = h2.store.db.Close() })
-		srv2.ext = h2
+		srv2.setExt(h2)
 
 		// Run 3 ticks: must backfill ConvRetryWorker and deliver original message ONCE.
 		sp2.tick(t.Context())
@@ -1309,9 +1309,9 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		srv1.sup = sp1
+		srv1.setSuper(sp1)
 		h1 := newExtHost(srv1, sp1, dir)
-		srv1.ext = h1
+		srv1.setExt(h1)
 
 		c, r := seedDedicatedLarkConv(t, sp1, h1, "oc_upgrade_unprovable", larkOwner)
 		const wantMsg = "无法确证时转明确失败再允许重试"
@@ -1355,10 +1355,10 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = sp2.db.Close() })
-		srv2.sup = sp2
+		srv2.setSuper(sp2)
 		h2 := newExtHost(srv2, sp2, dir)
 		t.Cleanup(func() { _ = h2.store.db.Close() })
-		srv2.ext = h2
+		srv2.setExt(h2)
 
 		sp2.tick(t.Context())
 		sp2.tick(t.Context())
@@ -1434,9 +1434,9 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		srv1.sup = sp1
+		srv1.setSuper(sp1)
 		h1 := newExtHost(srv1, sp1, dir)
-		srv1.ext = h1
+		srv1.setExt(h1)
 
 		c, r := seedDedicatedLarkConv(t, sp1, h1, "oc_upgrade_delivered", larkOwner)
 		pane := f.add("wN2", "label", "larkx-delivered-me", "claude", t.TempDir())
@@ -1475,10 +1475,10 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = sp2.db.Close() })
-		srv2.sup = sp2
+		srv2.setSuper(sp2)
 		h2 := newExtHost(srv2, sp2, dir)
 		t.Cleanup(func() { _ = h2.store.db.Close() })
-		srv2.ext = h2
+		srv2.setExt(h2)
 
 		sp2.tick(t.Context())
 		sp2.tick(t.Context())
@@ -1511,9 +1511,9 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		srv1.sup = sp1
+		srv1.setSuper(sp1)
 		h1 := newExtHost(srv1, sp1, dir)
-		srv1.ext = h1
+		srv1.setExt(h1)
 
 		c, r := seedDedicatedLarkConv(t, sp1, h1, "oc_upgrade_answered", larkOwner)
 		pane := f.add("wN3", "label", "larkx-answered-me", "claude", t.TempDir())
@@ -1556,10 +1556,10 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = sp2.db.Close() })
-		srv2.sup = sp2
+		srv2.setSuper(sp2)
 		h2 := newExtHost(srv2, sp2, dir)
 		t.Cleanup(func() { _ = h2.store.db.Close() })
-		srv2.ext = h2
+		srv2.setExt(h2)
 
 		sp2.tick(t.Context())
 		sp2.tick(t.Context())
@@ -1592,9 +1592,9 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		srv1.sup = sp1
+		srv1.setSuper(sp1)
 		h1 := newExtHost(srv1, sp1, dir)
-		srv1.ext = h1
+		srv1.setExt(h1)
 
 		c, r := seedDedicatedLarkConv(t, sp1, h1, "oc_bind_write_fail", larkOwner)
 		const wantMsg = "绑定写库失败重启后可重新点重试"
@@ -1638,10 +1638,10 @@ func TestConvRetryUpgradeFromLegacyUnboundRecord(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = sp2.db.Close() })
-		srv2.sup = sp2
+		srv2.setSuper(sp2)
 		h2 := newExtHost(srv2, sp2, dir)
 		t.Cleanup(func() { _ = h2.store.db.Close() })
-		srv2.ext = h2
+		srv2.setExt(h2)
 
 		// Tick immediately fails explicitly (clearing ConvChannel) instead of stalling 6+ ticks.
 		sp2.tick(t.Context())

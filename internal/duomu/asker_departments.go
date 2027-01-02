@@ -148,16 +148,17 @@ func (s *Server) askerDepartmentsRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) askerDepartmentsView(ctx context.Context) (askerDepartmentsView, error) {
+	curSup := s.currentSuper()
 	var v askerDepartmentsView
 	// Read before the list: if that changes in between, the digest is of none
 	// that the page shows and saving with it is refused.
-	digest, err := askerDepartmentsDigest(s.sup.db)
+	digest, err := askerDepartmentsDigest(curSup.db)
 	if err != nil {
 		return v, err
 	}
 	v.Digest = digest
 	v.Departments = []string{}
-	current, err := loadAskerDepartments(ctx, s.sup.db, askerDepartmentsKey)
+	current, err := loadAskerDepartments(ctx, curSup.db, askerDepartmentsKey)
 	switch {
 	case ctx.Err() != nil:
 		return v, ctx.Err()
@@ -168,7 +169,7 @@ func (s *Server) askerDepartmentsView(ctx context.Context) (askerDepartmentsView
 	default:
 		v.At, v.Count, v.Departments = &current.At, len(current.Departments), current.names()
 	}
-	proposed, err := loadAskerDepartments(ctx, s.sup.db, askerDepartmentsProposedKey)
+	proposed, err := loadAskerDepartments(ctx, curSup.db, askerDepartmentsProposedKey)
 	if err != nil || len(proposed.Departments) == 0 {
 		return v, err
 	}
@@ -200,6 +201,7 @@ func (s *Server) getAskerDepartments(w http.ResponseWriter, r *http.Request) {
 // proposeAskerDepartments is open to agents: it changes nothing for anyone who
 // asks, and what it tells is only how the caller's own list compares.
 func (s *Server) proposeAskerDepartments(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	var in askerDepartmentList
 	if !decode(w, r, &in) {
 		return
@@ -208,13 +210,13 @@ func (s *Server) proposeAskerDepartments(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 		return
 	}
-	in.At = s.sup.now().UTC()
+	in.At = curSup.now().UTC()
 	slices.SortFunc(in.Departments, func(a, b askerDepartment) int { return strings.Compare(a.Name, b.Name) })
 	if err := s.saveAskerDepartmentsProposal(in); err != nil {
 		queuedWriteError(w, err)
 		return
 	}
-	current, err := loadAskerDepartments(r.Context(), s.sup.db, askerDepartmentsKey)
+	current, err := loadAskerDepartments(r.Context(), curSup.db, askerDepartmentsKey)
 	if err != nil {
 		current = askerDepartmentList{} // damaged counts as none; the page says so
 	}

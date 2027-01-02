@@ -47,7 +47,7 @@ func (tr fsCompleteTestTree) mkdir(t *testing.T, rel string) {
 }
 
 func fsTestServer(tr fsCompleteTestTree) *Server {
-	return &Server{home: tr.base, sup: &Super{dir: tr.base}}
+	return withTestSuper(&Server{home: tr.base}, &Super{dir: tr.base})
 }
 
 func fsGet(t *testing.T, s *Server, rawQuery string) (int, fsCompleteResponse, http.Header) {
@@ -277,7 +277,7 @@ func TestFsCompleteRootBehindSymlink(t *testing.T) {
 	if err := os.Symlink(real, linkAnchor); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{home: linkHome, sup: &Super{dir: linkHome}}
+	s := withTestSuper(&Server{home: linkHome}, &Super{dir: linkHome})
 
 	code, out, _ := fsGet(t, s, "")
 	if code != 200 {

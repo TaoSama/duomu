@@ -178,12 +178,7 @@ func newNodeSeqHarness(t *testing.T) *nodeSeqHarness {
 		t.Fatal("watch stream did not open")
 	}
 
-	h.hub = &Server{
-		herdr: hubHerdr,
-		home:  dir,
-		sup:   &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-		seen:  seenPanes{now: func() time.Time { h.mu.Lock(); defer h.mu.Unlock(); return h.now }},
-	}
+	h.hub = withTestSuper(&Server{herdr: hubHerdr, home: dir, seen: seenPanes{now: func() time.Time { h.mu.Lock(); defer h.mu.Unlock(); return h.now }}}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 	return h
 }
 

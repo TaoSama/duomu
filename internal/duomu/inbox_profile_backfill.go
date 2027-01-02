@@ -76,7 +76,7 @@ func (s *Server) applyRecentChat(c *InboxConv, chat *extproto.InboxRecentChat) {
 	if c == nil || chat == nil || (chat.Name == "" && chat.Avatar == "") {
 		return
 	}
-	updated, changed, err := s.ext.store.backfillConvProfile(c.ID, chat.Name, chat.Avatar)
+	updated, changed, err := s.currentExt().store.backfillConvProfile(c.ID, chat.Name, chat.Avatar)
 	if err != nil {
 		log.Printf("ext %s: save chat profile from recent: %v", c.Ext, err)
 		return
@@ -109,7 +109,7 @@ func (s *Server) backfillInboxIdentities(c InboxConv, stored []InboxMsg, outs ma
 		if !wasRequested {
 			continue
 		}
-		if err := s.ext.store.backfillMsgIdentity(c.ID, target.rowID, m.SenderName, m.SenderAvatar); err != nil {
+		if err := s.currentExt().store.backfillMsgIdentity(c.ID, target.rowID, m.SenderName, m.SenderAvatar); err != nil {
 			log.Printf("ext %s: backfill message identity %s: %v", c.Ext, m.ID, err)
 		}
 	}
@@ -207,7 +207,7 @@ func (st *extStore) backfillConvProfile(id, name, avatar string) (InboxConv, boo
 	if avatar != "" {
 		c.Avatar = avatar
 	}
-	if err := putInboxConv(st.db, &c); err != nil {
+	if err := st.putConvTxLocked(st.db, &c); err != nil {
 		return InboxConv{}, false, err
 	}
 	st.convs[c.ID] = &c

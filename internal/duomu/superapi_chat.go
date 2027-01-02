@@ -50,7 +50,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	clientID := clip(body.ClientID, 80)
 	ack, err := sp.clientAckLocked(clientID)
@@ -181,7 +181,7 @@ func (s *Server) superTyping(w http.ResponseWriter, r *http.Request) {
 	if id == "" {
 		id = strings.TrimSpace(body.ClientID)
 	}
-	s.sup.SetWebTypingFor(id, body.Active || body.Uploading)
+	s.currentSuper().SetWebTypingFor(id, body.Active || body.Uploading)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -260,6 +260,8 @@ func (sp *Super) sayWithOptionsLocked(text, reID, topic, note, clientID string, 
 }
 
 func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
+	extHost := s.currentExt()
 	var body struct {
 		Text             string     `json:"text"`
 		Thread           string     `json:"thread"`
@@ -294,7 +296,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	draftRouter := valid && bc.Kind == "router"
 	if !isBound {
 		_, device := s.identity(r)
-		draftRouter = device != nil && device.Kind == "machine" && s.sup.isLegacyMachineRouter(r.Context(), device.ID, requestPane(r))
+		draftRouter = device != nil && device.Kind == "machine" && curSup.isLegacyMachineRouter(r.Context(), device.ID, requestPane(r))
 	}
 	if draftRouter {
 		if thread := s.draftRouterThread(); thread != "" && (body.Thread != thread || body.To != "" || body.Re != "") {
@@ -317,7 +319,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		s.wbAskReply(w, ref, strings.TrimSpace(body.Text))
 		return
 	}
-	private, err := s.sup.wbAskPublicRef(ref)
+	private, err := curSup.wbAskPublicRef(ref)
 	if err != nil {
 		writeJSON(w, 500, map[string]any{"error": "无法核对回复引用"})
 		return
@@ -341,11 +343,11 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.To != "" {
-		if s.ext == nil {
+		if extHost == nil {
 			writeJSON(w, 400, map[string]any{"error": "extensions run on the hub"})
 			return
 		}
-		c, ok := s.ext.homeConv(r.Context(), body.To)
+		c, ok := extHost.homeConv(r.Context(), body.To)
 		if !ok {
 			writeJSON(w, 400, map[string]any{"error": "no chat of " + body.To + " with the human yet (is the extension on and signed in?)"})
 			return
@@ -355,8 +357,8 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	if !s.ownerMayAddress(w, r, body.Thread) || !s.memberTurnMayUse(w, r, body.Thread) {
 		return
 	}
-	if draftID, ok := strings.CutPrefix(body.Thread, draftThreadPrefix); ok && s.ext != nil {
-		accepted, err := s.ext.settleDraft(draftID, body.Text, "")
+	if draftID, ok := strings.CutPrefix(body.Thread, draftThreadPrefix); ok && extHost != nil {
+		accepted, err := extHost.settleDraft(draftID, body.Text, "")
 		if errors.Is(err, errDraftResultConflict) {
 			writeJSON(w, 409, map[string]any{"error": err.Error()})
 			return
@@ -376,7 +378,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 404, map[string]any{"error": "draft not found or already finished"})
 			return
 		}
-		s.sup.triggerRouterSync()
+		curSup.triggerRouterSync()
 		writeJSON(w, 200, map[string]any{"ok": true, "draft": draftID})
 		return
 	}
@@ -433,7 +435,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			larkRequest = owned.OwnerRequest
 		}
 	}
-	wakePlan, err := prepareReplyWakePlan(body.Thread, body.WakeTimeout, body.WakeFrom, body.WakeKeywords, body.WakeRegex, body.WakeNote, body.WakeTarget, body.WakeThread, s.sup.now())
+	wakePlan, err := prepareReplyWakePlan(body.Thread, body.WakeTimeout, body.WakeFrom, body.WakeKeywords, body.WakeRegex, body.WakeNote, body.WakeTarget, body.WakeThread, curSup.now())
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
@@ -441,21 +443,21 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	if wakePlan != nil {
 		wakePlan.larkRequest = larkRequest
 	}
-	if wakePlan != nil && s.ext == nil {
+	if wakePlan != nil && extHost == nil {
 		writeJSON(w, 400, map[string]any{"error": "extensions run on the hub"})
 		return
 	}
-	if ext, _, ok := channelOf(body.Thread); ok && s.ext != nil {
-		kind := s.ext.replyKind(body.Thread, body.To != "", body.Progress)
+	if ext, _, ok := channelOf(body.Thread); ok && extHost != nil {
+		kind := extHost.replyKind(body.Thread, body.To != "", body.Progress)
 		if ext == larkBotID && (kind == extproto.KindAnswer || kind == extproto.KindProgress) && ref == "" {
 			writeJSON(w, 400, map[string]any{"error": "请用 --re 指定这条回复对应的事件编号"})
 			return
 		}
-		sent, wakeTimer, err := s.ext.sendOutMessageWithWake(body.Thread, body.Text, kind, runInfo{}, ref, body.Files, func() runInfo {
-			return s.sup.routerReplyRunInfo(r.Context())
+		sent, wakeTimer, err := extHost.sendOutMessageWithWake(body.Thread, body.Text, kind, runInfo{}, ref, body.Files, func() runInfo {
+			return curSup.routerReplyRunInfo(r.Context())
 		}, wakePlan, wakeOwner, replySettleWait)
 		if err != nil {
-			s.sup.settleTimerRunOnReply(ref, body.Thread, timerRunStatusFailed, "", err.Error())
+			curSup.settleTimerRunOnReply(ref, body.Thread, timerRunStatusFailed, "", err.Error())
 			status := 400
 			var commitErr outboxCommitError
 			if errors.As(err, &commitErr) {
@@ -468,15 +470,15 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if sent != nil && (sent.State == extproto.DeliveryFailed || sent.State == extproto.DeliveryExpired) {
-			s.sup.settleTimerRunOnReply(ref, body.Thread, timerRunStatusFailed, "", orStr(sent.Reason, "渠道发送失败"))
+			curSup.settleTimerRunOnReply(ref, body.Thread, timerRunStatusFailed, "", orStr(sent.Reason, "渠道发送失败"))
 		} else {
-			s.sup.settleTimerRunOnReply(ref, body.Thread, timerRunStatusOK, body.Text, "")
+			curSup.settleTimerRunOnReply(ref, body.Thread, timerRunStatusOK, body.Text, "")
 		}
 		status, resp := replyOutcome(sent)
 		if wakeTimer != nil {
 			resp["wake_timer"] = wakeTimer.ID
 		}
-		s.sup.triggerRouterSync()
+		curSup.triggerRouterSync()
 		writeJSON(w, status, resp)
 		return
 	}
@@ -527,7 +529,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	} else {
 		pane = ""
 	}
-	e, warn, err := s.sup.replyWithAutoPick(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin, cwd, body.Topic, autoPick, pane)
+	e, warn, err := curSup.replyWithAutoPick(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin, cwd, body.Topic, autoPick, pane)
 	var badWatchReq watchDraftBadRequestError
 	if errors.As(err, &badWatchReq) {
 		writeJSON(w, 400, map[string]string{"error": badWatchReq.Error()})
@@ -541,20 +543,21 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		queuedWriteError(w, err)
 		return
 	}
-	s.sup.settleTimerRunOnReply(ref, body.Thread, timerRunStatusOK, body.Text, "")
+	curSup.settleTimerRunOnReply(ref, body.Thread, timerRunStatusOK, body.Text, "")
 	if len(e.Options) > 0 || e.Check {
-		s.sup.recordPromiseAction(actionScope, promiseActionAsk)
+		curSup.recordPromiseAction(actionScope, promiseActionAsk)
 	}
 	res := map[string]any{"ok": true, "entry": e.ID}
 	if warn != "" {
 		res["warning"] = warn
 	}
-	s.sup.triggerRouterSync()
+	curSup.triggerRouterSync()
 	writeJSON(w, 200, res)
 }
 
 func (s *Server) recordAutoPickHardReject(err error, action *string, fileCount, evidenceCount int) {
-	if s == nil || s.sup == nil || s.sup.db == nil {
+	curSup := s.currentSuper()
+	if s == nil || curSup == nil || s.currentSuper().db == nil {
 		return
 	}
 	act := ""
@@ -567,8 +570,8 @@ func (s *Server) recordAutoPickHardReject(err error, action *string, fileCount, 
 		"files":          fmt.Sprint(fileCount),
 		"evidence_files": fmt.Sprint(evidenceCount),
 	}
-	if logErr := s.sup.recordActivityLog(ActivityLogInput{
-		At:       s.sup.now(),
+	if logErr := curSup.recordActivityLog(ActivityLogInput{
+		At:       curSup.now(),
 		Category: "auto",
 		Kind:     "auto-pick-rejected-hard",
 		Machine:  "hub",
@@ -618,7 +621,7 @@ func (s *Server) superDismiss(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if syncTaskIndex {
-		s.sup.triggerRouterSync()
+		s.currentSuper().triggerRouterSync()
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
@@ -637,7 +640,7 @@ func (s *Server) superPin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "id is required"})
 		return
 	}
-	skipped, err := s.sup.PinWithSource(id, body.Pinned, body.Source)
+	skipped, err := s.currentSuper().PinWithSource(id, body.Pinned, body.Source)
 	if err != nil {
 		writeJSON(w, 404, map[string]any{"error": err.Error()})
 		return

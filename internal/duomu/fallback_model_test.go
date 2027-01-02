@@ -19,7 +19,7 @@ func fallbackModelHub(t *testing.T) (*Super, <-chan []string) {
 	t.Helper()
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
-	sp.s.sup = sp
+	sp.s.setSuper(sp)
 	starts := make(chan []string, 4)
 	sp.s.herdr.local.conn.dial = func(ctx context.Context) (net.Conn, error) {
 		conn, err := f.dial(ctx)

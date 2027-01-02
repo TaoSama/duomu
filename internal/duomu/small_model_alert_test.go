@@ -488,7 +488,7 @@ func TestSmallModelAlertMuteDeleteAndKBUnparseable(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/super/resource-alert/mute",
 		strings.NewReader(`{"machine_id":"hub","kind":"small_model_fail"}`))
-	(&Server{sup: sp}).superMuteResourceAlert(rec, req)
+	(withTestSuper(&Server{}, sp)).superMuteResourceAlert(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("mute status = %d body %s", rec.Code, rec.Body.String())
 	}
@@ -662,7 +662,7 @@ func TestSmallModelAlertRemoteNodeKBOwnerOutcomes(t *testing.T) {
 		t.Fatalf("node ModelOutcomes = %d, want 3", len(view.ModelOutcomes))
 	}
 
-	placement := &kbPlacement{host: &Server{sup: sp}}
+	placement := &kbPlacement{host: withTestSuper(&Server{}, sp)}
 	*cur = base.Add(2 * time.Minute)
 	placement.observeRemoteModelOutcomes(view)
 	// Re-delivering the same view before ack must be a no-op.

@@ -15,7 +15,7 @@ func (s *Server) leaderDecisionSay(w http.ResponseWriter, r *http.Request, entry
 	if entry == "" {
 		return false
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	e, _ := sp.entryLocked(entry)
 	if e == nil || e.Tone != "leader-decision" {

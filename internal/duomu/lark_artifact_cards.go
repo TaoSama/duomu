@@ -62,7 +62,7 @@ func (s *Server) superLarkArtifactCards(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	unavailable := larkReadError(http.StatusServiceUnavailable, "飞书链接预览暂不可用")
-	run := s.ext.run(larkxID)
+	run := s.currentExt().run(larkxID)
 	if run == nil || !run.running() || !run.man.has(capLarkLinkCards) {
 		writeLarkArtifactReadError(w, unavailable)
 		return

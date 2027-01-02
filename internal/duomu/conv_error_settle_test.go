@@ -315,7 +315,7 @@ func TestExitedWorkerFailureNeedsWorkUnderWay(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			sp, _, srv := newConvRetryTestEnv(t)
-			srv.sup = sp
+			srv.setSuper(sp)
 			w := &Worker{Name: "task", Kind: "agy", Thread: mainThread, PaneID: "w1:p1", CompletionSeq: 1, CreatedAt: time.Now().Add(-time.Hour)}
 			tc.set(w)
 			tick := func(live map[string]liveAgent) {
@@ -390,7 +390,7 @@ func TestPageCloseIsNoFailure(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			sp, _, srv := newConvRetryTestEnv(t)
-			srv.sup = sp
+			srv.setSuper(sp)
 			w := &Worker{Name: "task", Kind: "agy", Thread: mainThread, Status: "working", PaneID: "w1:p1@box", WorkspaceID: "w1@box"}
 			sp.mu.Lock()
 			sp.st.Workers[w.Name] = w

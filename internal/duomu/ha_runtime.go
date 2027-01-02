@@ -287,16 +287,26 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 	// backfill's post-switch writes; preserve via VACUUM INTO on a separate
 	// connection instead so the switch still succeeds without losing the copy.
 	var preSwapDB *sql.DB
-	if s.sup != nil && s.sup.db != nil {
-		preSwapDB = s.sup.db
+	if curSup := s.currentSuper(); curSup != nil && curSup.db != nil {
+		preSwapDB = curSup.db
 	} else {
 		s.ha.mu.RLock()
 		preSwapDB = s.ha.db
 		s.ha.mu.RUnlock()
 	}
+	requirePreSwapDB := preSwapDB != nil
+	if requirePreSwapDB {
+		fi, statErr := os.Lstat(dbPath)
+		if statErr != nil {
+			return fmt.Errorf("pre-swap herd.db unavailable: %w", statErr)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return fmt.Errorf("refusing non-regular pre-swap database %q", dbPath)
+		}
+	}
 	if !backfillIdle {
 		vCtx, vCancel := context.WithTimeout(ctx, 10*time.Second)
-		preSwapPrevDir, preSwapBackupPath, err = preservePreSwapDBVacuum(vCtx, realDir, dbPath)
+		preSwapPrevDir, preSwapBackupPath, err = preservePreSwapDBVacuum(vCtx, realDir, dbPath, requirePreSwapDB)
 		vCancel()
 		if err != nil {
 			return fmt.Errorf("preserve pre-swap herd.db: %w", err)
@@ -324,11 +334,19 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		}
 	}
 	watch.lap("router")
+
+	// Retire old generation timers/caches right before closing the pre-swap DB.
+	s.retireSubUsageHub()
+	oldSup := s.currentSuper()
+	if oldSup != nil {
+		oldSup.endLifetime()
+	}
+
 	// Close existing SQLite connections cleanly before swapping herd.db.
 	var closedDBs = map[any]bool{}
-	if s.sup != nil && s.sup.db != nil {
-		_ = s.sup.db.Close()
-		closedDBs[s.sup.db] = true
+	if oldSup != nil && oldSup.db != nil {
+		_ = oldSup.db.Close()
+		closedDBs[oldSup.db] = true
 	}
 	s.ha.mu.Lock()
 	oldHADB := s.ha.db
@@ -348,7 +366,7 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		prevDir, backupPath := preSwapPrevDir, preSwapBackupPath
 		if backupPath == "" {
 			var preserveErr error
-			prevDir, backupPath, preserveErr = preservePreSwapDB(realDir, dst, src)
+			prevDir, backupPath, preserveErr = preservePreSwapDB(realDir, dst, src, requirePreSwapDB)
 			if preserveErr != nil {
 				return fmt.Errorf("preserve pre-swap herd.db: %w", preserveErr)
 			}
@@ -362,6 +380,8 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 				if os.SameFile(oldFI, newFI) {
 					return errors.New("incoming snapshot shares inode with live herd.db")
 				}
+			} else if os.IsNotExist(statErr) && requirePreSwapDB {
+				return fmt.Errorf("pre-swap database %q is missing: %w", dst, statErr)
 			} else if !os.IsNotExist(statErr) {
 				return statErr
 			}
@@ -417,43 +437,80 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 	watch.lap("check_copy")
 	defer watch.lap("load")
 
-	if oldSup := s.sup; oldSup != nil {
+	if oldSup != nil {
 		newSup, err := newSuper(s, realDir)
 		if err != nil {
 			return fmt.Errorf("reload super from snapshot: %w", err)
 		}
-		s.setSuper(newSup)
-		oldSup.endLifetime()
-		s.resetUpgradeTracker()
-		s.resetDBBackedCaches()
-		oldSup.releaseHubLiveLock()
-		if p := s.kbPlacement; p != nil {
-			if err := p.reloadHAPlacement(newSup); err != nil {
-				return fmt.Errorf("reload knowledge-base placement: %w", err)
+		var newExt *extHost
+		cleanupFailed := func() {
+			if newExt != nil {
+				stopCtx, stopCancel := context.WithTimeout(ctx, activeRuntimeStopWait)
+				newExt.stopForSwap(stopCtx)
+				stopCancel()
 			}
+			newSup.endLifetime()
+			if newSup.db != nil {
+				_ = newSup.db.Close()
+			}
+			newSup.releaseHubLiveLock()
 		}
 		if oldExt != nil {
 			extHome := oldExt.home
 			if extHome == "" {
 				extHome = realDir
 			}
-			newExt := newExtHost(s, newSup, extHome)
-			s.setExt(newExt)
-			newSup.wb.ext = newExt
-			newSup.reconcileStaleConvErrors()
+			newExt, err = newExtHostWithErr(s, newSup, extHome)
+			if err != nil {
+				cleanupFailed()
+				return fmt.Errorf("reload ext host from snapshot: %w", err)
+			}
+			newSup.bindExt(newExt)
 		}
-		s.ha.mu.Lock()
-		s.ha.db = newSup.db
-		s.ha.mu.Unlock()
+		if p := s.kbPlacement; p != nil {
+			if err := p.reloadHAPlacement(newSup); err != nil {
+				cleanupFailed()
+				return fmt.Errorf("reload knowledge-base placement: %w", err)
+			}
+		}
 		if s.auths != nil {
 			if err := s.auths.reloadFromDB(newSup.db); err != nil {
+				cleanupFailed()
 				return fmt.Errorf("reload auths: %w", err)
 			}
 		}
+		var reloadWarnings []string
 		if s.herdr != nil {
-			loadAgentNames(newSup.db, s.herdr)
-			loadAgentRuns(newSup.db, s.herdr)
+			nameWarns, err := loadAgentNamesWithErr(newSup.db, s.herdr)
+			if err != nil {
+				cleanupFailed()
+				return fmt.Errorf("reload agent names: %w", err)
+			}
+			reloadWarnings = append(reloadWarnings, nameWarns...)
+			runWarns, err := loadAgentRunsWithErr(newSup.db, s.herdr)
+			if err != nil {
+				cleanupFailed()
+				return fmt.Errorf("reload agent runs: %w", err)
+			}
+			reloadWarnings = append(reloadWarnings, runWarns...)
 		}
+		if newExt != nil {
+			reloadWarnings = append(reloadWarnings, newExt.reloadWarnings()...)
+		}
+		sort.Strings(reloadWarnings)
+		// Everything loaded cleanly: reset lazy caches and publish (newSup, newExt)
+		// atomically as one generation so readers never observe a half-swapped pair.
+		s.resetUpgradeTracker()
+		s.resetDBBackedCaches()
+		if newExt != nil {
+			newSup.reconcileStaleConvErrors()
+		}
+		s.setGen(newSup, newExt)
+		oldSup.releaseHubLiveLock()
+		s.ha.mu.Lock()
+		s.ha.db = newSup.db
+		s.ha.reloadWarnings = reloadWarnings
+		s.ha.mu.Unlock()
 		return nil
 	}
 
@@ -483,9 +540,12 @@ const (
 // <realDir>/ha-prev-db/ before the incoming snapshot replaces herd.db on a new
 // inode. It hardlinks when possible (O(1), same permissions) and falls back to
 // an atomic copy preserving permissions if hardlinking is unsupported.
-func preservePreSwapDB(realDir, dbPath, incomingPath string) (prevDir, backupPath string, err error) {
+func preservePreSwapDB(realDir, dbPath, incomingPath string, requireExisting bool) (prevDir, backupPath string, err error) {
 	oldFI, err := os.Lstat(dbPath)
 	if os.IsNotExist(err) {
+		if requireExisting {
+			return "", "", fmt.Errorf("pre-swap database %q is missing: %w", dbPath, err)
+		}
 		return "", "", nil
 	}
 	if err != nil {
@@ -516,8 +576,12 @@ func preservePreSwapDB(realDir, dbPath, incomingPath string) (prevDir, backupPat
 	name := "herd-" + stamp + ".db"
 	backupPath = filepath.Join(prevDir, name)
 	for seq := 1; ; seq++ {
-		if _, statErr := os.Lstat(backupPath); os.IsNotExist(statErr) {
+		_, statErr := os.Lstat(backupPath)
+		if os.IsNotExist(statErr) {
 			break
+		}
+		if statErr != nil {
+			return "", "", statErr
 		}
 		name = fmt.Sprintf("herd-%s-%d.db", stamp, seq)
 		backupPath = filepath.Join(prevDir, name)
@@ -542,9 +606,12 @@ func preservePreSwapDB(realDir, dbPath, incomingPath string) (prevDir, backupPat
 // Used when a stuck search backfill holds oldSup.db's connection so we cannot
 // checkpoint/hardlink the live inode without blocking or exposing the backup
 // to post-switch backfill commits.
-func preservePreSwapDBVacuum(ctx context.Context, realDir, dbPath string) (prevDir, backupPath string, err error) {
+func preservePreSwapDBVacuum(ctx context.Context, realDir, dbPath string, requireExisting bool) (prevDir, backupPath string, err error) {
 	oldFI, err := os.Lstat(dbPath)
 	if os.IsNotExist(err) {
+		if requireExisting {
+			return "", "", fmt.Errorf("pre-swap database %q is missing: %w", dbPath, err)
+		}
 		return "", "", nil
 	}
 	if err != nil {
@@ -561,8 +628,12 @@ func preservePreSwapDBVacuum(ctx context.Context, realDir, dbPath string) (prevD
 	name := "herd-" + stamp + ".db"
 	backupPath = filepath.Join(prevDir, name)
 	for seq := 1; ; seq++ {
-		if _, statErr := os.Lstat(backupPath); os.IsNotExist(statErr) {
+		_, statErr := os.Lstat(backupPath)
+		if os.IsNotExist(statErr) {
 			break
+		}
+		if statErr != nil {
+			return "", "", statErr
 		}
 		name = fmt.Sprintf("herd-%s-%d.db", stamp, seq)
 		backupPath = filepath.Join(prevDir, name)
@@ -643,6 +714,18 @@ func prunePreSwapDBs(prevDir string, keep int) {
 	}
 }
 
+func (s *Server) retireSubUsageHub() {
+	if s == nil {
+		return
+	}
+	s.subUsageMu.Lock()
+	if s.subUsageAgg != nil {
+		s.subUsageAgg.retired.Store(true)
+		s.subUsageAgg = nil
+	}
+	s.subUsageMu.Unlock()
+}
+
 // resetDBBackedCaches clears lazy DB-backed caches and short-TTL projections on
 // Server so post-swap reads and writes reload cleanly from the new database.
 func (s *Server) resetDBBackedCaches() {
@@ -654,12 +737,7 @@ func (s *Server) resetDBBackedCaches() {
 	s.marks.m = nil
 	s.marks.Unlock()
 
-	s.subUsageMu.Lock()
-	if s.subUsageAgg != nil {
-		s.subUsageAgg.retired.Store(true)
-		s.subUsageAgg = nil
-	}
-	s.subUsageMu.Unlock()
+	s.retireSubUsageHub()
 
 	s.larkPerm.mu.Lock()
 	s.larkPerm.mem = nil

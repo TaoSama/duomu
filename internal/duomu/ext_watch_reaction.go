@@ -145,10 +145,10 @@ func mergeReactionWatchScope(dst *extproto.ReactionWatchScope, f WatchFilter) {
 }
 
 func (sp *Super) notifyWatchSettingsChanged() {
-	if sp == nil || sp.s == nil || sp.s.ext == nil {
+	if sp == nil || sp.s == nil || sp.extHost() == nil {
 		return
 	}
-	sp.s.ext.pushSettings()
+	sp.extHost().pushSettings()
 }
 
 func watchRuleUsesReactionCount(r *ExtWatchRule) bool {
@@ -250,8 +250,8 @@ func formatReactionMatchSummary(key string, cfg WatchSemanticConfig, m reactionC
 }
 
 type reactionRuleCandidate struct {
-	rule      ExtWatchRule
-	result    IngressSemanticResult
+	rule   ExtWatchRule
+	result IngressSemanticResult
 }
 
 // dispatchReactionEvent evaluates active reaction-count rules asynchronously so
@@ -371,7 +371,7 @@ func (sp *Super) sendWatchReaction(r watchReaction) {
 }
 
 func (s *Server) reactLarkMessage(convID, messageID, key string) error {
-	c, ok := s.ext.store.conv(convID)
+	c, ok := s.currentExt().store.conv(convID)
 	if !ok {
 		return errReactConvMissing
 	}

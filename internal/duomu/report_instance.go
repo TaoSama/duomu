@@ -191,7 +191,7 @@ func (s *Server) superReportV2(w http.ResponseWriter, r *http.Request) {
 	}
 	req := reportRequest{Protocol: reportV2Protocol, Principal: body.InstanceID, AuthPrincipal: principal, BoundInstanceID: boundInstanceID,
 		InstanceID: body.InstanceID, RequestID: body.ReportID, Worker: body.Worker, Text: body.Text, Re: body.Re, Outcome: strings.TrimSpace(body.Outcome)}
-	receipt, replayed, err := s.sup.submitReport(r.Context(), req)
+	receipt, replayed, err := s.currentSuper().submitReport(r.Context(), req)
 	if err != nil {
 		reportV2HTTPError(w, err)
 		return

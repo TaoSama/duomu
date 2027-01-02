@@ -259,8 +259,38 @@ func (m *haManager) prepareLiveCopy(ctx context.Context, c *haLiveCopy) (err err
 	if _, err := c.catchUp(ctx, client, copied); err != nil {
 		return err
 	}
+	m.preCheckpointLocalDB(ctx)
 	m.installLiveCopy(c)
 	return nil
+}
+
+// preCheckpointLocalDB runs a best-effort non-blocking PASSIVE checkpoint on
+// this Hub's local herd.db before writes stop on the peer, so the final
+// TRUNCATE checkpoint during DB swap has minimal dirty WAL/pages left to flush.
+func (m *haManager) preCheckpointLocalDB(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	var db *sql.DB
+	if m.srv != nil {
+		if sup := m.srv.currentSuper(); sup != nil {
+			if !sup.searchBackfillIdle() {
+				return
+			}
+			db = sup.db
+		}
+	}
+	if db == nil {
+		m.mu.RLock()
+		db = m.db
+		m.mu.RUnlock()
+	}
+	if db == nil {
+		return
+	}
+	preCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, _ = walCheckpointCtx(preCtx, db, "PASSIVE")
 }
 
 // finishLive adds what was written since prepareLive, after the peer has stopped.

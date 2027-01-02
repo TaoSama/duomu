@@ -20,7 +20,7 @@ func isOwnAIRequest(c InboxConv, t *Trigger) bool {
 // backup that is not resting could take it over.
 func (sp *Super) ownAITurn(w *Worker, request *Trigger) (own, fresh bool) {
 	_, convID, _ := channelOf(w.Thread)
-	c, ok := sp.s.ext.store.conv(convID)
+	c, ok := sp.extHost().store.conv(convID)
 	if !ok || !isOwnAIRequest(c, request) {
 		return false, false
 	}

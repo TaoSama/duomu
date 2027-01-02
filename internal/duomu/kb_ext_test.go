@@ -93,7 +93,7 @@ func assertKBExtMirror(t *testing.T, h *extHost, enabled bool) {
 
 func TestKBExtensionSwitchSharedWithLegacySettings(t *testing.T) {
 	sp, call := newKBTestEnv(t)
-	sp.s.ext = newExtHost(sp.s, sp, sp.dir)
+	sp.s.setExt(newExtHost(sp.s, sp, sp.dir))
 	const legacyPath = "/api/super/kb/settings"
 	const extPath = "/api/ext/kb"
 	check := func(method, path string, body any, status int) string {
@@ -106,9 +106,9 @@ func TestKBExtensionSwitchSharedWithLegacySettings(t *testing.T) {
 	}
 
 	check("POST", legacyPath, kbSettings{Enabled: true, AutoFade: false, Version: 0}, http.StatusOK)
-	assertKBExtMirror(t, sp.s.ext, true)
+	assertKBExtMirror(t, sp.s.currentExt(), true)
 	check("POST", extPath, map[string]any{"enabled": false}, http.StatusOK)
-	assertKBExtMirror(t, sp.s.ext, false)
+	assertKBExtMirror(t, sp.s.currentExt(), false)
 	check("POST", legacyPath, kbSettings{Enabled: true, Version: 1}, http.StatusConflict)
 	check("POST", extPath, map[string]any{"enabled": false}, http.StatusOK)
 	if got := sp.kb.currentSettings(); got.Enabled || got.AutoFade || got.Version != 2 {
@@ -125,7 +125,7 @@ func TestKBExtensionSwitchSharedWithLegacySettings(t *testing.T) {
 	if err != nil || got != sp.kb.currentSettings() || got.Enabled || got.Version != 2 {
 		t.Fatalf("KB settings did not roll back: %+v, %v", got, err)
 	}
-	assertKBExtMirror(t, sp.s.ext, false)
+	assertKBExtMirror(t, sp.s.currentExt(), false)
 	if _, err := sp.db.Exec("DROP TRIGGER reject_extensions"); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestKBExtensionSwitchSharedWithLegacySettings(t *testing.T) {
 		t.Fatalf("missing migration conflict: %s", body)
 	}
 	check("POST", legacyPath, kbSettings{Enabled: true, Version: 2}, http.StatusConflict)
-	assertKBExtMirror(t, sp.s.ext, false)
+	assertKBExtMirror(t, sp.s.currentExt(), false)
 	if sp.kb.currentSettings().Version != 2 {
 		t.Fatal("rejected toggle advanced the version")
 	}

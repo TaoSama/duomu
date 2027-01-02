@@ -69,7 +69,7 @@ func TestKBGroupReadEmbeddedSheets(t *testing.T) {
 				r.mark("")
 			}
 			*r.body = docXML("正文", tc.tag)
-			h := r.sp.s.ext
+			h := r.sp.s.currentExt()
 			h.mu.Lock()
 			h.cat[larkxID] = fakeManifest(larkxID, "receive")
 			cfg := h.sets[larkxID]

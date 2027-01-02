@@ -277,6 +277,8 @@ func inboxFilesSummary(files []sendFile) string {
 
 // inboxReply handles POST /api/inbox/reply: direct human reply or confirmed AI draft.
 func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
+	extHost := s.currentExt()
 	var body struct {
 		ID          string           `json:"id"`
 		Text        string           `json:"text"`
@@ -295,7 +297,7 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	c, ok := s.ext.store.conv(body.ID)
+	c, ok := extHost.store.conv(body.ID)
 	if !ok {
 		writeJSON(w, 404, map[string]any{"error": "找不到这个会话"})
 		return
@@ -305,13 +307,13 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "回复内容和附件不能都为空"})
 		return
 	}
-	sendAs, sendMedia, noFooter := s.ext.convSendCaps(c)
+	sendAs, sendMedia, noFooter := extHost.convSendCaps(c)
 	if sendAs == "" || sendAs == "none" {
 		writeJSON(w, 400, map[string]any{"error": "这个扩展不支持直接发送消息"})
 		return
 	}
 	if len(body.Files) > 0 && sendMedia == "none" {
-		label := extLabelOrID(s.ext.manifest(c.Ext), c.Ext)
+		label := extLabelOrID(extHost.manifest(c.Ext), c.Ext)
 		writeJSON(w, 400, map[string]any{"error": label + "扩展目前只发文字，暂不支持直接发送图片或文件"})
 		return
 	}
@@ -332,7 +334,7 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 	if c.Ext == larkxID && (sendMedia == "images" || sendMedia == "all") {
 		// Feishu's image whitelist and empty-file rules only bind larkx;
 		// other extensions with sendMedia "all" keep their own validation.
-		if err := s.ext.validateLarkMedia(files, sendMedia == "all"); err != nil {
+		if err := extHost.validateLarkMedia(files, sendMedia == "all"); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -343,7 +345,7 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "以本人身份只支持直接发送文字"})
 			return
 		}
-		personal = s.ext.personalRoute(c)
+		personal = extHost.personalRoute(c)
 		if personal == nil {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "飞书本人私聊不可用，可重新连接或选择以机器人发送"})
 			return
@@ -376,7 +378,7 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 		}
 		sup.mu.Unlock()
 	}
-	watchNoAIFooter = s.sup.resolveWatchNoAIFooter(watchRuleID, watchNoAIFooter)
+	watchNoAIFooter = curSup.resolveWatchNoAIFooter(watchRuleID, watchNoAIFooter)
 	aiFooter := false
 	if !noFooter {
 		if body.AIFooter != nil {
@@ -402,9 +404,9 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 	if draft.Ref == "" { // the message carries no draft, so this is a plain reply
 		draft.Entry = ""
 	}
-	o, err := s.ext.sendInboxReplyInternal(c, text, aiFooter, s.sup.routerRunInfo(), files, replyTo, body.ReplyMode, personal, watchRuleID, watchMsgKey, draft, useVisibleReplyRead)
+	o, err := extHost.sendInboxReplyInternal(c, text, aiFooter, curSup.routerRunInfo(), files, replyTo, body.ReplyMode, personal, watchRuleID, watchMsgKey, draft, useVisibleReplyRead)
 	if err != nil {
-		s.sup.settleDraftSend(body.ReminderEntryID, draft.Ref, draftSend{State: draftFailed, Error: err.Error()}) // refused before anything was queued
+		curSup.settleDraftSend(body.ReminderEntryID, draft.Ref, draftSend{State: draftFailed, Error: err.Error()}) // refused before anything was queued
 		status := http.StatusConflict
 		if errors.Is(err, errLarkCredential) {
 			status = http.StatusBadRequest
@@ -412,17 +414,17 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	s.ext.settleDraftOut(o)
+	extHost.settleDraftOut(o)
 	if useVisibleReplyRead {
 		hasReadSnap := body.ReadPosition != nil || body.ReadSeenIDs != nil || body.ReadMessageID != ""
 		if !hasReadSnap {
-			if plan, ok := s.ext.store.markConvRead(c.ID); ok && plan.had && !plan.pending.at.IsZero() {
-				s.ext.store.finishPendingReconcile(plan.conv.ID, plan.pending.at)
+			if plan, ok := extHost.store.markConvRead(c.ID); ok && plan.had && !plan.pending.at.IsZero() {
+				extHost.store.finishPendingReconcile(plan.conv.ID, plan.pending.at)
 			}
 		}
 		s.applyInboxReplyRead(c, replyTo, body.ReplyMode, body.ReadMessageID, body.ReadPosition, body.ReadSeenIDs)
 	}
-	updated, _ := s.ext.store.conv(c.ID)
+	updated, _ := extHost.store.conv(c.ID)
 	if o.State == extproto.DeliveryFailed || o.State == extproto.DeliveryExpired {
 		msg := o.Reason
 		if msg == "" {

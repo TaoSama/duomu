@@ -16,7 +16,7 @@ import (
 
 func TestAutoArchiveDelayAndUndo(t *testing.T) {
 	s := lifecycleFixture(t)
-	s.sup.st = defaultState()
+	s.currentSuper().st = defaultState()
 	c := autoArchiveCandidate{
 		Key: "|claude|sample", Kind: "claude", Session: "sample", Cwd: "/project",
 	}
@@ -42,10 +42,10 @@ func TestAutoArchiveDelayAndUndo(t *testing.T) {
 	if len(read("archived")) != 0 {
 		t.Fatal("the default-off setting archived a session")
 	}
-	if err := s.sup.db.QueryRow(`SELECT count(*) FROM session_auto_archive`).Scan(&c.Verified); err != nil || c.Verified != 0 {
+	if err := s.currentSuper().db.QueryRow(`SELECT count(*) FROM session_auto_archive`).Scan(&c.Verified); err != nil || c.Verified != 0 {
 		t.Fatalf("default-off setting started a timer: %d %v", c.Verified, err)
 	}
-	s.sup.st.Settings.AutoArchive = true
+	s.currentSuper().st.Settings.AutoArchive = true
 	apply(stopped, safe)
 	c.Verified = stopped.UnixMilli()
 	apply(stopped.Add(24*time.Hour-time.Second), safe)
@@ -97,14 +97,14 @@ func TestAutoArchiveDelayAndUndo(t *testing.T) {
 
 func TestAutoArchiveClosedTaskWaitsForStopAndDelay(t *testing.T) {
 	s := lifecycleFixture(t)
-	s.sup.st = defaultState()
+	s.currentSuper().st = defaultState()
 	base := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 	stopped := base.Add(2 * time.Hour)
 	w := &Worker{Name: "worker", Kind: "claude", Session: "sample", CreatedAt: base}
-	s.sup.st.Workers = map[string]*Worker{w.Name: w}
+	s.currentSuper().st.Workers = map[string]*Worker{w.Name: w}
 	task := &TaskFollowup{Worker: w.Name, WorkerCreated: w.CreatedAt, ClosedAt: base.Add(time.Hour)}
-	s.sup.st.TaskFollowups = map[string]*TaskFollowup{"tasks/sample.md": task}
-	s.sup.st.Settings = Settings{AutoArchive: true, AutoArchiveHours: 1}
+	s.currentSuper().st.TaskFollowups = map[string]*TaskFollowup{"tasks/sample.md": task}
+	s.currentSuper().st.Settings = Settings{AutoArchive: true, AutoArchiveHours: 1}
 	var after string
 	if err := s.scanAutoArchives(t.Context(), &after, stopped); err != nil {
 		t.Fatal(err)
@@ -345,16 +345,16 @@ func TestAutoArchiveProbeChecksCodexDesktopTurn(t *testing.T) {
 
 func TestAutoArchiveRemoteEvidenceKeepsItsTimerAndTranslatesClock(t *testing.T) {
 	s := lifecycleFixture(t)
-	s.sup.st = defaultState()
-	s.sup.st.Settings.AutoArchive = true
-	s.sup.st.Settings.AutoArchiveHours = 1
+	s.currentSuper().st = defaultState()
+	s.currentSuper().st.Settings.AutoArchive = true
+	s.currentSuper().st.Settings.AutoArchiveHours = 1
 	s.herdr = newHerdr("", "test", s.home)
 	now := time.Now()
 	stop := now.Add(-2 * time.Hour)
 	const id, machine = "remote-session", "node"
 	key := sessionKey(machine, "codex", id)
 	s.recordStopped(&Ended{Kind: "codex", Machine: machine, Session: id, Ended: stop})
-	if _, err := s.sup.db.Exec(`INSERT INTO session_auto_archive(key,stopped,verified) VALUES(?,?,?)`, key, stop.UnixMilli(), stop.UnixMilli()); err != nil {
+	if _, err := s.currentSuper().db.Exec(`INSERT INTO session_auto_archive(key,stopped,verified) VALUES(?,?,?)`, key, stop.UnixMilli(), stop.UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	var after string
@@ -362,7 +362,7 @@ func TestAutoArchiveRemoteEvidenceKeepsItsTimerAndTranslatesClock(t *testing.T) 
 		t.Fatal(err)
 	}
 	var verified int64
-	if err := s.sup.db.QueryRow(`SELECT verified FROM session_auto_archive WHERE key=?`, key).Scan(&verified); err != nil || verified != stop.UnixMilli() {
+	if err := s.currentSuper().db.QueryRow(`SELECT verified FROM session_auto_archive WHERE key=?`, key).Scan(&verified); err != nil || verified != stop.UnixMilli() {
 		t.Fatalf("offline timer changed: %d %v", verified, err)
 	}
 	nodeNow := now.Add(-3 * time.Hour)
@@ -378,10 +378,10 @@ func TestAutoArchiveRemoteEvidenceKeepsItsTimerAndTranslatesClock(t *testing.T) 
 		t.Fatal(err)
 	}
 	var archived int64
-	if err := s.sup.db.QueryRow(`SELECT archived FROM session_lifecycle WHERE key=?`, key).Scan(&archived); err != nil || archived != 0 {
+	if err := s.currentSuper().db.QueryRow(`SELECT archived FROM session_lifecycle WHERE key=?`, key).Scan(&archived); err != nil || archived != 0 {
 		t.Fatalf("recent activity on skewed node was archived: %d %v", archived, err)
 	}
-	if err := s.sup.db.QueryRow(`SELECT verified FROM session_auto_archive WHERE key=?`, key).Scan(&verified); err != nil || verified < now.Add(-6*time.Minute).UnixMilli() {
+	if err := s.currentSuper().db.QueryRow(`SELECT verified FROM session_auto_archive WHERE key=?`, key).Scan(&verified); err != nil || verified < now.Add(-6*time.Minute).UnixMilli() {
 		t.Fatalf("node activity wasn't translated to Hub clock: %d %v", verified, err)
 	}
 }

@@ -79,11 +79,11 @@ func newExtTestHubOn(t *testing.T, srv *Server) (*Super, *extHost, string) {
 	st.Settings.DreamAt = "off"
 	sp := &Super{s: srv, db: db, dir: dir, bin: "collie", st: st, subs: map[chan struct{}]bool{}, unanswered: map[string]time.Time{}}
 	sp.tickAgentPolls.wait = tickListWait
-	srv.sup = sp
+	srv.setSuper(sp)
 	t.Cleanup(sp.routerFilesWG.Wait) // saving settings writes them in the background
 	h := newExtHost(srv, sp, dir)
 	h.cat = map[string]*ExtManifest{"fake": fakeManifest("fake", "archive"), "fakew": fakeManifest("fakew", "receive"), "fakea": fakeManifest("fakea", "actions")}
-	srv.ext = h
+	srv.setExt(h)
 	ctx, cancel := context.WithCancel(context.Background())
 	ran := make(chan struct{})
 	// Separate steps, last one first: a step that gives up must not skip the others.

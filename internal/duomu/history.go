@@ -344,6 +344,7 @@ func (s *Server) listHistory(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteHistory(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	id := r.PathValue("id")
 	history.Lock()
 	s.loadHistory()
@@ -361,7 +362,7 @@ func (s *Server) deleteHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return
 	}
-	if s.sup == nil || s.sup.db == nil {
+	if curSup == nil || s.currentSuper().db == nil {
 		history.list = next
 		history.Unlock()
 		writeJSON(w, 200, map[string]any{"ok": true})
@@ -374,7 +375,7 @@ func (s *Server) deleteHistory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "删除历史记录失败，请重试"})
 		return
 	}
-	tx, err := s.sup.db.BeginTx(r.Context(), nil)
+	tx, err := curSup.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		history.Unlock()
 		log.Printf("delete history begin tx: %v", err)

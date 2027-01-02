@@ -285,7 +285,7 @@ func TestSmallModelAlertEndsWhenTheModelIsNoLongerUsed(t *testing.T) {
 			bind(f, "bak")
 		}, true, "bak"},
 		"switched off": {func(f *recoveryFixture) {
-			if _, err := f.sp.s.ext.configure(featureSmallModel, func(x *ExtSetting) { x.Enabled = false }); err != nil {
+			if _, err := f.sp.s.currentExt().configure(featureSmallModel, func(x *ExtSetting) { x.Enabled = false }); err != nil {
 				f.t.Fatal(err)
 			}
 		}, false, "bak"},
@@ -425,7 +425,7 @@ func TestKBRouteLengthensCooldownOnceForConcurrentJobs(t *testing.T) {
 func TestSmallModelFixedReplyIsSentOnceAfterSwitching(t *testing.T) {
 	f := newRecoveryFixture(t)
 	f.sp.nowFn, f.sm.failoverNow = time.Now, time.Now // sending waits on a clock that moves
-	h := f.sp.s.ext
+	h := f.sp.s.currentExt()
 	startExt(t, h, "fake")
 	if _, err := h.configure("fake", func(x *ExtSetting) { x.NoWrites = false }); err != nil {
 		t.Fatal(err)
@@ -624,7 +624,7 @@ func TestSmallModelTunnelAlertEnds(t *testing.T) {
 			f.sp.watches[0].Filter = WatchFilter{Keywords: []string{"x"}}
 			f.sp.mu.Unlock()
 		}, true},
-		"moved to another computer": {func(f *recoveryFixture) { setSmallModelTestRuntime(f.sp.s.ext, larkxID, "new", true, true) }, false},
+		"moved to another computer": {func(f *recoveryFixture) { setSmallModelTestRuntime(f.sp.s.currentExt(), larkxID, "new", true, true) }, false},
 		"no rule uses a model": {func(f *recoveryFixture) {
 			f.sp.mu.Lock()
 			f.sp.watches[0].Enabled = false
@@ -633,7 +633,7 @@ func TestSmallModelTunnelAlertEnds(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newRecoveryFixture(t)
-			setSmallModelTestRuntime(f.sp.s.ext, larkxID, "old", true, true)
+			setSmallModelTestRuntime(f.sp.s.currentExt(), larkxID, "old", true, true)
 			fail := func() {
 				for range smallModelAlertConsecutiveFailures {
 					f.sp.observeSmallModelOutcome(smallModelOutcome{providerID: f.ids["prim"], model: "prim", machine: "old", caller: "飞书规则「分流」",

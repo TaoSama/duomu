@@ -62,7 +62,8 @@ func TestExtIconServed(t *testing.T) {
 	for _, m := range cat {
 		h.cat[m.ID] = m
 	}
-	srv := &Server{ext: h}
+	srv := &Server{}
+	srv.setExt(h)
 	for _, m := range cat {
 		r := httptest.NewRequest("GET", m.IconURL, nil)
 		r.SetPathValue("id", m.ID)

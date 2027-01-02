@@ -151,9 +151,9 @@ func TestExtDedicatedRequestSurvivesRestartBeforeWorkerLaunch(t *testing.T) {
 	}
 	srv := &Server{herdr: newHerdr("", "test", dir)}
 	restarted := &Super{s: srv, db: sp.db, st: st}
-	srv.ext = &extHost{s: srv, sp: restarted, store: newExtStore(sp.db),
+	srv.setExt(&extHost{s: srv, sp: restarted, store: newExtStore(sp.db),
 		sets: map[string]ExtSetting{"fakew": {Machine: "unconnected"}},
-	}
+	})
 
 	restarted.mu.Lock()
 	early := restarted.routeExtensionLocked(st.Triggers[0], nil, nil, false)
@@ -162,7 +162,7 @@ func TestExtDedicatedRequestSurvivesRestartBeforeWorkerLaunch(t *testing.T) {
 		t.Fatal("dedicated request was routable before its worker came up")
 	}
 	waitFor(t, "the offline worker launch to defer", func() bool {
-		_, busy := srv.ext.starting.Load("fakew:c1")
+		_, busy := srv.currentExt().starting.Load("fakew:c1")
 		return !busy
 	})
 
@@ -417,10 +417,10 @@ func TestExtReceiveSurvivesHubRestartWindow(t *testing.T) {
 		}
 		srv := &Server{herdr: newHerdr("", "hub", dir), home: dir}
 		sp := &Super{s: srv, db: db, dir: dir, bin: "collie", st: st, subs: map[chan struct{}]bool{}}
-		srv.sup = sp
+		srv.setSuper(sp)
 		h := newExtHost(srv, sp, dir)
 		h.cat = map[string]*ExtManifest{"faker": man}
-		srv.ext = h
+		srv.setExt(h)
 		srv.herdr.attach(&Machine{
 			ID: "node1", Name: "node1", Online: true,
 			ext: func(ctx context.Context) (net.Conn, error) {

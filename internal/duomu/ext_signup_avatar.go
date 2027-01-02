@@ -157,7 +157,7 @@ func (s *Server) signupAvatarURL(token string) string {
 var sharedIPv4 = netip.MustParsePrefix("100.64.0.0/10")
 
 func (s *Server) extLoginWithAvatar(w http.ResponseWriter, r *http.Request) {
-	m := s.ext.manifest(r.PathValue("id"))
+	m := s.currentExt().manifest(r.PathValue("id"))
 	if m == nil || !m.has(capSignupAvatar) {
 		writeJSON(w, 409, map[string]string{"error": "当前扩展版本不支持扫码前上传头像"})
 		return
@@ -237,7 +237,7 @@ func croppedSignupAvatar(b []byte) ([]byte, error) {
 
 func (s *Server) extCancelLoginAvatar(w http.ResponseWriter, r *http.Request) {
 	id, bot := r.PathValue("id"), r.URL.Query().Get("bot_id")
-	if target := (extBotTarget{BotID: bot}); !target.validFor(s.ext.manifest(id)) {
+	if target := (extBotTarget{BotID: bot}); !target.validFor(s.currentExt().manifest(id)) {
 		writeJSON(w, 400, map[string]string{"error": "无效的机器人"})
 		return
 	}

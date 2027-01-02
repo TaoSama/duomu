@@ -72,12 +72,13 @@ func (s *Server) watchAutoArchive(ctx context.Context) {
 }
 
 func (s *Server) scanAutoArchives(ctx context.Context, after *string, now time.Time) error {
-	settings := s.sup.settings()
+	curSup := s.currentSuper()
+	settings := curSup.settings()
 	if !settings.AutoArchive {
 		*after = ""
 		return nil
 	}
-	rows, err := s.sup.db.QueryContext(ctx, `
+	rows, err := curSup.db.QueryContext(ctx, `
 		SELECT l.key,l.machine,l.kind,l.session,l.cwd,l.stopped,l.version,COALESCE(a.verified,0)
 		FROM session_lifecycle l
 		LEFT JOIN session_auto_archive a ON a.key=l.key AND a.stopped=l.stopped
@@ -158,7 +159,7 @@ func (s *Server) applyAutoArchiveCheck(ctx context.Context, c autoArchiveCandida
 	}
 	mark := s.marks.m[c.Key]
 	protected := mark != nil && (mark.Unread || mark.Pinned)
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if !sp.st.Settings.AutoArchive {

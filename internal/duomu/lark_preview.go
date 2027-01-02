@@ -260,21 +260,22 @@ func clipOutboundBody(body string, maxRunes int) (string, bool) {
 // uniquely; unknown or ambiguous IDs stay visible as-is, and a reply keeps its
 // reply labeling and message id.
 func (s *Server) enrichOutboundPreview(p *OutboundPreview) {
-	if s.ext == nil || p == nil {
+	extHost := s.currentExt()
+	if extHost == nil || p == nil {
 		return
 	}
 	if p.TargetKind == "reply" {
-		convID, ok := s.ext.store.msgConv(p.TargetID)
+		convID, ok := extHost.store.msgConv(p.TargetID)
 		if !ok {
 			return
 		}
-		if c, ok := s.ext.store.conv(convID); ok && c.Ext == outboundLarkExtension {
+		if c, ok := extHost.store.conv(convID); ok && c.Ext == outboundLarkExtension {
 			p.TargetName = c.Name
 		}
 		return
 	}
 	var match *InboxConv
-	for _, c := range s.ext.store.list(outboundLarkExtension) {
+	for _, c := range extHost.store.list(outboundLarkExtension) {
 		if c.Chat != p.TargetID {
 			continue
 		}

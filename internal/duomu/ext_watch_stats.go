@@ -324,7 +324,7 @@ func (s *Server) superWatchHits(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	hits, err := s.sup.listWatchHits(id, verdict, window, limit)
+	hits, err := s.currentSuper().listWatchHits(id, verdict, window, limit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return

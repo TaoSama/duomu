@@ -329,7 +329,7 @@ func TestDetachedCodexStopSkipsInterruptWhenSupersededDuringProbe(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sup = sp
+	s.setSuper(sp)
 
 	oldW := &Worker{
 		Name:        "cx-detached",

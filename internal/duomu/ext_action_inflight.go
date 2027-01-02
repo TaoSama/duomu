@@ -3,6 +3,7 @@ package duomu
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -997,6 +998,12 @@ func (h *extHost) saveActionEchoHoldDB(held *heldActionEcho) error {
 	if h == nil || h.store == nil || h.store.db == nil {
 		return nil
 	}
+	h.actionEchoMu.Lock()
+	_, bad := h.unreadableActionEchoHolds[held.id]
+	h.actionEchoMu.Unlock()
+	if bad {
+		return fmt.Errorf("ext_action_echo_holds row %q is unreadable on disk; refusing overwrite", held.id)
+	}
 	rec := persistedActionEchoHold{
 		Ext:       held.ext,
 		Conv:      held.conv,
@@ -1023,6 +1030,13 @@ func (h *extHost) saveActionEchoHoldDB(held *heldActionEcho) error {
 
 func (h *extHost) deleteActionEchoHoldDB(holdKey string) {
 	if h == nil || h.store == nil || h.store.db == nil || holdKey == "" {
+		return
+	}
+	h.actionEchoMu.Lock()
+	_, bad := h.unreadableActionEchoHolds[holdKey]
+	h.actionEchoMu.Unlock()
+	if bad {
+		log.Printf("ext: refusing to delete unreadable action echo hold %q", holdKey)
 		return
 	}
 	if _, err := h.store.db.Exec(`DELETE FROM ext_action_echo_holds WHERE id = ?`, holdKey); err != nil {
@@ -1052,15 +1066,21 @@ func (h *extHost) stopActionEchoTimers() {
 // recoverActionEchoHolds replays any incoming messages that were durably held
 // when a previous process exited or restarted, ensuring no user message is lost.
 func (h *extHost) recoverActionEchoHolds() {
+	if err := h.recoverActionEchoHoldsWithMode(false); err != nil {
+		log.Printf("ext: recover action echo holds: %v", err)
+	}
+}
+
+func (h *extHost) recoverActionEchoHoldsWithMode(strictDecode bool) error {
 	if h == nil || h.sp == nil || h.store == nil || h.store.db == nil {
-		return
+		return nil
 	}
 	rows, err := h.store.db.Query(`SELECT id, data FROM ext_action_echo_holds ORDER BY rowid`)
 	if err != nil {
-		if err != sql.ErrNoRows {
-			log.Printf("ext: query action echo holds: %v", err)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
 		}
-		return
+		return fmt.Errorf("query ext_action_echo_holds: %w", err)
 	}
 	type rawHold struct {
 		id   string
@@ -1069,26 +1089,49 @@ func (h *extHost) recoverActionEchoHolds() {
 	var pending []rawHold
 	for rows.Next() {
 		var r rawHold
-		if err := rows.Scan(&r.id, &r.data); err == nil {
-			pending = append(pending, r)
+		if err := rows.Scan(&r.id, &r.data); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan ext_action_echo_holds: %w", err)
 		}
+		pending = append(pending, r)
 	}
 	if err := rows.Err(); err != nil {
-		log.Printf("ext: scan action echo holds: %v", err)
+		_ = rows.Close()
+		return fmt.Errorf("iterate ext_action_echo_holds: %w", err)
 	}
 	_ = rows.Close()
 
+	// Validate all persisted holds before releasing any side effects when strict.
+	decoded := make([]struct {
+		id  string
+		rec persistedActionEchoHold
+	}, 0, len(pending))
 	for _, r := range pending {
 		var rec persistedActionEchoHold
 		if err := json.Unmarshal([]byte(r.data), &rec); err != nil {
-			log.Printf("ext: decode action echo hold %s: %v", r.id, err)
-			h.deleteActionEchoHoldDB(r.id)
+			log.Printf("ext: unreadable ext_action_echo_holds row %q (preserving on disk): %v", r.id, err)
+			h.actionEchoMu.Lock()
+			if h.unreadableActionEchoHolds == nil {
+				h.unreadableActionEchoHolds = map[string]string{}
+			}
+			h.unreadableActionEchoHolds[r.id] = err.Error()
+			h.actionEchoMu.Unlock()
+			if strictDecode {
+				return fmt.Errorf("decode ext_action_echo_holds row %q: %w", r.id, err)
+			}
 			continue
 		}
+		decoded = append(decoded, struct {
+			id  string
+			rec persistedActionEchoHold
+		}{id: r.id, rec: rec})
+	}
+	for _, item := range decoded {
+		rec := item.rec
 		rec.In.rawImages = rec.RawImages
 		rec.In.rawFiles = rec.RawFiles
 		if err := h.releaseHeldActionEcho(&heldActionEcho{
-			id:       r.id,
+			id:       item.id,
 			ext:      rec.Ext,
 			conv:     rec.Conv,
 			comment:  rec.Comment,
@@ -1099,7 +1142,8 @@ func (h *extHost) recoverActionEchoHolds() {
 			docHold:  rec.DocHold,
 			heldAt:   rec.HeldAt,
 		}); err == nil {
-			h.deleteActionEchoHoldDB(r.id)
+			h.deleteActionEchoHoldDB(item.id)
 		}
 	}
+	return nil
 }

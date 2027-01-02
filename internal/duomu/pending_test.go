@@ -29,7 +29,7 @@ func newPendingTestEnv(t *testing.T) (*Super, *sql.DB, func(method, path string,
 	}
 	srv := &Server{token: "test-tok", home: dir, web: fstest.MapFS{}}
 	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}}
-	srv.sup = sp
+	srv.setSuper(sp)
 	t.Cleanup(func() {
 		sp.routerFilesWG.Wait()
 		stopRouterDeletionWatch(sp.routerDir())
@@ -185,7 +185,7 @@ func TestPendingDismissPersistenceAgeAndTrimmedQuote(t *testing.T) {
 	}
 	srv := &Server{token: "tok", home: dir, web: fstest.MapFS{}}
 	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}}
-	srv.sup = sp
+	srv.setSuper(sp)
 
 	// Stale unanswered option older than pendingMaxAge does not surface.
 	sp.mu.Lock()
@@ -218,7 +218,7 @@ func TestPendingDismissPersistenceAgeAndTrimmedQuote(t *testing.T) {
 		t.Fatal(err)
 	}
 	sp2 := &Super{s: srv, db: db, dir: dir, st: reloaded, subs: map[chan struct{}]bool{}}
-	srv.sup = sp2
+	srv.setSuper(sp2)
 
 	snap := srv.superState(t.Context())
 	if len(snap.Pending) != 1 || snap.Pending[0].ID != eKeep.ID {
@@ -341,7 +341,7 @@ func TestReplyCheckPersistencePendingAndFourResolutions(t *testing.T) {
 	}
 	srv2 := &Server{token: "test-tok", home: sp.dir, web: fstest.MapFS{}}
 	sp2 := &Super{s: srv2, db: db, dir: sp.dir, st: reloaded, subs: map[chan struct{}]bool{}}
-	srv2.sup = sp2
+	srv2.setSuper(sp2)
 
 	snap := srv2.superState(t.Context())
 	if len(snap.Pending) != 1 || snap.Pending[0].ID != cKeep.ID || !snap.Pending[0].Check {
@@ -492,7 +492,7 @@ func TestPinPersistenceIdempotencyBeyondWindowAndCap(t *testing.T) {
 	}
 	srv2 := &Server{token: "test-tok", home: sp.dir, web: fstest.MapFS{}}
 	sp2 := &Super{s: srv2, db: db, dir: sp.dir, st: reloaded, subs: map[chan struct{}]bool{}}
-	srv2.sup = sp2
+	srv2.setSuper(sp2)
 
 	snap2 := srv2.superState(t.Context())
 	gotPinIDs2 := []string{}

@@ -541,7 +541,7 @@ func topicColor(name string) int {
 // superTopic reads one topic's main-chat messages, oldest first, including
 // those no longer in memory.
 func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
-	sp := s.sup
+	sp := s.currentSuper()
 	name := cleanTopic(r.URL.Query().Get("name"))
 	if name == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name is required"})

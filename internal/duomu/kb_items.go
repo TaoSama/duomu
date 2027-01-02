@@ -21,25 +21,25 @@ import (
 
 // Batch B5 Feishu doc/minutes items extraction and batch tagging constants.
 const (
-	kbItemsBatchSize       = 40
-	kbItemsMaxCallsPerTick = 3
-	kbItemsModelTimeout    = 3 * time.Minute
-	kbItemsMaxTokens       = 6000
-	kbItemsRetryBase            = 10 * time.Minute
-	kbItemsRetryMax             = 6 * time.Hour
-	kbItemsTagInterval          = 1 * time.Minute
+	kbItemsBatchSize                = 40
+	kbItemsMaxCallsPerTick          = 3
+	kbItemsModelTimeout             = 3 * time.Minute
+	kbItemsMaxTokens                = 6000
+	kbItemsRetryBase                = 10 * time.Minute
+	kbItemsRetryMax                 = 6 * time.Hour
+	kbItemsTagInterval              = 1 * time.Minute
 	kbItemsTitleResolveInterval     = 1 * time.Minute
 	kbItemsTitleResolveBatch        = 20
 	kbItemsTitleResolveWorkers      = 3
 	kbItemsTitleResolveBatchTimeout = 30 * time.Second
 	kbItemsTitleRetryBase           = 5 * time.Minute
 	kbItemsTitleRetryMax            = 24 * time.Hour
-	kbLastItemTagKey            = "kb_last_item_tag_at"
-	kbLastItemTitleResolveKey   = "kb_last_item_title_resolve_at"
-	kbItemTitleRetryKey         = "kb_item_title_retry"
-	kbItemBackfillPending       = -1
-	kbItemNoTag                 = -2
-	kbLinkItem                  = "item"
+	kbLastItemTagKey                = "kb_last_item_tag_at"
+	kbLastItemTitleResolveKey       = "kb_last_item_title_resolve_at"
+	kbItemTitleRetryKey             = "kb_item_title_retry"
+	kbItemBackfillPending           = -1
+	kbItemNoTag                     = -2
+	kbLinkItem                      = "item"
 )
 
 var (
@@ -242,7 +242,7 @@ func kbBuildFeishuTitleArgs(rawURL string) (docType string, args []string, ok bo
 }
 
 func (s *Server) resolveKBFeishuDocTitle(ctx context.Context, rawURL string) (string, error) {
-	if s == nil || (s.ext == nil && s.larkArtifactRun == nil) {
+	if s == nil || (s.currentExt() == nil && s.larkArtifactRun == nil) {
 		return "", nil
 	}
 	docType, args, ok := kbBuildFeishuTitleArgs(rawURL)
@@ -363,7 +363,7 @@ func (in *kbIngest) resolveGenericItemTitlesWith(ctx context.Context, resolveFn 
 	}
 	rows, err := kbQuery(in.engine.db, `SELECT o.object_id, o.title, i.canonical_url
 		FROM kb_objects o JOIN kb_items i ON i.object_id=o.object_id
-		WHERE ` + kbVisibleItemSQL + `
+		WHERE `+kbVisibleItemSQL+`
 		ORDER BY o.updated_at DESC, o.object_id ASC`)
 	if err != nil {
 		return 0, err

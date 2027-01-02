@@ -29,7 +29,7 @@ func newKBTestEnv(t *testing.T) (*Super, func(method, path string, body any) *ht
 	}
 	srv := &Server{token: "test-tok", home: dir, web: fstest.MapFS{}}
 	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}}
-	srv.sup = sp
+	srv.setSuper(sp)
 	engine, err := newKBEngine(sp)
 	if err != nil {
 		t.Fatal(err)

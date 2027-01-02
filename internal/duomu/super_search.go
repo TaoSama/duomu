@@ -1434,12 +1434,13 @@ func (sp *Super) hydrateSearchRows(rows []searchRawRow, terms [][]rune, mem map[
 // live Router or trusted main-chat worker pane; external, restricted, ended,
 // or unrecognized panes are rejected with 403.
 func (s *Server) authorizeSuperSearch(w http.ResponseWriter, r *http.Request) bool {
+	curSup := s.currentSuper()
 	if bc, isBound, valid := s.boundCaller(r); isBound {
 		if !valid {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return false
 		}
-		sp := s.sup
+		sp := curSup
 		if sp == nil {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前会话无权检索历史与记忆"})
 			return false
@@ -1481,7 +1482,7 @@ func (s *Server) authorizeSuperSearch(w http.ResponseWriter, r *http.Request) bo
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "当前会话无权检索历史与记忆"})
 		return false
 	}
-	sp := s.sup
+	sp := curSup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if isWorker {

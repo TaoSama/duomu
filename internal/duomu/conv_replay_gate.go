@@ -201,7 +201,7 @@ func (sp *Super) noteConvAutoSwitched(conv, trigger string) {
 		return
 	}
 	notice := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, At: sp.now(), Tone: "info",
-		Text: "已自动换到 " + t.ConvAutoSwitched + " 答完 · 「" + sp.s.ext.convLabel(conv) + "」"}
+		Text: "已自动换到 " + t.ConvAutoSwitched + " 答完 · 「" + sp.extHost().convLabel(conv) + "」"}
 	if !sp.updateDeliveryLocked([]*Trigger{t}, notice, func(tr *Trigger) { tr.ConvAutoSwitched = "" }) {
 		return
 	}

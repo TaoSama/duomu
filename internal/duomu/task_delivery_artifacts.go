@@ -63,8 +63,8 @@ func newDeliveryArtifacts(s *Server) *deliveryArtifacts {
 	if s.home != "" {
 		data = append(data, filepath.Join(s.home, ".duomu"), filepath.Join(s.home, ".collie"))
 	}
-	if s.sup != nil {
-		data = append(data, s.sup.dir)
+	if s.currentSuper() != nil {
+		data = append(data, s.currentSuper().dir)
 	}
 	roots := []string{s.home, os.TempDir()}
 	for _, dir := range data {

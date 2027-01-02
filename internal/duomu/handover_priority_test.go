@@ -64,7 +64,7 @@ func TestHandoverFirstDeliveryKeepsNewInstructions(t *testing.T) {
 	}
 	task, _ := renderHandoverPrompt(b)
 	const bin = "duomu"
-	sp := s.sup
+	sp := s.currentSuper()
 	w := &Worker{Name: "worker-test", Thread: mainThread, Task: task}
 	tr := sp.Ingest("system", w.Thread, routerName, workerBrief(bin, w), "", w.Name, w.Name)
 	prompt := sp.deliveryPrompt(w.Name, bin, []*Trigger{tr}, larkDelivery{}, false, 0)

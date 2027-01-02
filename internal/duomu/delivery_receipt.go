@@ -12,24 +12,24 @@ import (
 // A receipt records only observed milestones. In particular, accepting input
 // and finding it in the terminal or transcript do not establish that it was read.
 type deliveryReceipt struct {
-	TriggerID  string     `json:"trigger_id,omitempty"`
-	EntryID    string     `json:"entry_id,omitempty"`
-	State      string     `json:"state"`
-	Target     string     `json:"target,omitempty"`
-	Machine    string     `json:"machine"`
-	Name       string     `json:"machine_name,omitempty"`
-	PaneID         string     `json:"pane_id,omitempty"`
-	Reason         string     `json:"reason,omitempty"`
-	RejectClass    string     `json:"reject_class,omitempty"`
-	SummaryEntryID string     `json:"summary_entry_id,omitempty"`
-	Received       *time.Time `json:"received,omitempty"`
-	Started    *time.Time `json:"started,omitempty"`
-	Submitted  *time.Time `json:"submitted,omitempty"`
-	Confirmed  *time.Time `json:"confirmed,omitempty"`
-	Finished   *time.Time `json:"finished,omitempty"`
-	Retry      bool              `json:"retry,omitempty"`
-	RoutedBack bool              `json:"routed_back,omitempty"`
-	Baseline   *deliveryBaseline `json:"baseline,omitempty"`
+	TriggerID      string            `json:"trigger_id,omitempty"`
+	EntryID        string            `json:"entry_id,omitempty"`
+	State          string            `json:"state"`
+	Target         string            `json:"target,omitempty"`
+	Machine        string            `json:"machine"`
+	Name           string            `json:"machine_name,omitempty"`
+	PaneID         string            `json:"pane_id,omitempty"`
+	Reason         string            `json:"reason,omitempty"`
+	RejectClass    string            `json:"reject_class,omitempty"`
+	SummaryEntryID string            `json:"summary_entry_id,omitempty"`
+	Received       *time.Time        `json:"received,omitempty"`
+	Started        *time.Time        `json:"started,omitempty"`
+	Submitted      *time.Time        `json:"submitted,omitempty"`
+	Confirmed      *time.Time        `json:"confirmed,omitempty"`
+	Finished       *time.Time        `json:"finished,omitempty"`
+	Retry          bool              `json:"retry,omitempty"`
+	RoutedBack     bool              `json:"routed_back,omitempty"`
+	Baseline       *deliveryBaseline `json:"baseline,omitempty"`
 }
 
 // Machine-readable reasons a delivery could not be confirmed. Reason is the
@@ -293,7 +293,7 @@ func (s *Server) superReceiptAction(w http.ResponseWriter, req *http.Request) {
 	if !decode(w, req, &body) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	machines := s.receiptMachines()

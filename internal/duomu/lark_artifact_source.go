@@ -148,10 +148,11 @@ func (s *Server) resolveLarkArtifactSource(ctx context.Context, req larkArtifact
 }
 
 func (s *Server) resolveTaskLarkArtifact(ctx context.Context, path, artifactID, shareID string) (larkArtifactRef, error) {
-	if s.sup == nil {
+	curSup := s.currentSuper()
+	if curSup == nil {
 		return larkArtifactRef{}, larkReadError(http.StatusServiceUnavailable, "暂时无法核对任务来源")
 	}
-	task, worker, _, err := s.sup.taskDeliverySnapshot(path)
+	task, worker, _, err := curSup.taskDeliverySnapshot(path)
 	if err != nil {
 		if errors.Is(err, errTaskMissing) {
 			return larkArtifactRef{}, larkReadError(http.StatusNotFound, "找不到任务中的分享位置")
@@ -243,11 +244,12 @@ func larkTextLinks(text string) []string {
 }
 
 func (s *Server) verifyLarkArtifactMessage(conv, id, rawURL string) error {
-	if !strings.HasPrefix(conv, larkxID+":") || s.ext == nil || s.ext.store == nil {
+	extHost := s.currentExt()
+	if !strings.HasPrefix(conv, larkxID+":") || extHost == nil || s.currentExt().store == nil {
 		return larkReadError(http.StatusNotFound, "找不到消息中的分享位置")
 	}
 	var message *InboxMsg
-	err := loadRows(s.ext.store.db, `SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, func(m *InboxMsg) {
+	err := loadRows(extHost.store.db, `SELECT data FROM ext_msgs WHERE conv = ? AND id = ?`, func(m *InboxMsg) {
 		copy := *m
 		message = &copy
 	}, conv, id)
@@ -262,10 +264,11 @@ func (s *Server) verifyLarkArtifactMessage(conv, id, rawURL string) error {
 }
 
 func (s *Server) verifyNativeLarkArtifactMessage(ctx context.Context, req larkArtifactReadRequest, rawURL string) bool {
-	if s.ext == nil || s.ext.store == nil || !strings.HasPrefix(req.Conv, larkxID+":") {
+	extHost := s.currentExt()
+	if extHost == nil || s.currentExt().store == nil || !strings.HasPrefix(req.Conv, larkxID+":") {
 		return false
 	}
-	conv, ok := s.ext.store.conv(req.Conv)
+	conv, ok := extHost.store.conv(req.Conv)
 	if !ok || !larkInboxNumericID.MatchString(conv.Chat) {
 		return false
 	}

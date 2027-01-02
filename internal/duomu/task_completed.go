@@ -30,7 +30,7 @@ func (s *Server) superCompletedTasks(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "provide one local day's from and to as RFC3339 timestamps"})
 		return
 	}
-	tasks := s.sup.completedTaskRowsCtx(r.Context(), from, to, true)
+	tasks := s.currentSuper().completedTaskRowsCtx(r.Context(), from, to, true)
 	if r.Context().Err() != nil {
 		return
 	}

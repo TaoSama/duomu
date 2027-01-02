@@ -44,10 +44,11 @@ func (sp *Super) routerLoginObservationLocked(pane string) routerLoginObservatio
 }
 
 func (s *Server) observeRouterLogin(pane string) routerLoginObservation {
-	if s.sup == nil {
+	curSup := s.currentSuper()
+	if curSup == nil {
 		return routerLoginObservation{}
 	}
-	sp := s.sup
+	sp := curSup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	return sp.routerLoginObservationLocked(pane)
@@ -62,10 +63,11 @@ func (s *Server) readApprovalScreen(ctx context.Context, pane string, observatio
 }
 
 func (s *Server) invalidateRouterLoginForDialogWrite(pane string) {
-	if s.sup == nil {
+	curSup := s.currentSuper()
+	if curSup == nil {
 		return
 	}
-	sp := s.sup
+	sp := curSup
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	sp.clearRouterConfirmedLoginLocked(pane)

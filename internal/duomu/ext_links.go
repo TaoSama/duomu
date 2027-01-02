@@ -71,11 +71,12 @@ func (h *extHost) fileLink(ref string, n int, at time.Time) (string, error) {
 // serveDownload is GET /dl/{ref}/{n}: the file, while its link is good.
 // Anything wrong is a plain 404, saying nothing about what exists.
 func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	ref, q := r.PathValue("ref"), r.URL.Query()
 	n, nerr := strconv.Atoi(r.PathValue("n"))
 	exp, eerr := strconv.ParseInt(q.Get("exp"), 10, 64)
 	sig := q.Get("sig")
-	if s.ext == nil || s.token == "" || !outRefRe.MatchString(ref) || nerr != nil || n < 0 || eerr != nil || !sigRe.MatchString(sig) ||
+	if extHost == nil || s.token == "" || !outRefRe.MatchString(ref) || nerr != nil || n < 0 || eerr != nil || !sigRe.MatchString(sig) ||
 		time.Now().Unix() >= exp {
 		http.NotFound(w, r)
 		return
@@ -85,7 +86,7 @@ func (s *Server) serveDownload(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	o := s.ext.store.out(ref)
+	o := extHost.store.out(ref)
 	if o == nil || n >= len(o.Files) {
 		http.NotFound(w, r)
 		return
@@ -124,7 +125,8 @@ func (h *extHost) replyFilesStageDir() (string, error) {
 // uploads each file here first, streamed, and names it in the reply by the
 // id it gets back.
 func (s *Server) stageReplyFile(w http.ResponseWriter, r *http.Request) {
-	if s.ext == nil {
+	extHost := s.currentExt()
+	if extHost == nil {
 		writeJSON(w, 404, map[string]any{"error": "extensions run on the hub"})
 		return
 	}
@@ -132,12 +134,12 @@ func (s *Server) stageReplyFile(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 413, map[string]any{"error": fmt.Sprintf("文件太大了（最多 %d MB）", replyFileMost>>20)})
 		return
 	}
-	stageDir, err := s.ext.replyFilesStageDir()
+	stageDir, err := extHost.replyFilesStageDir()
 	if err != nil {
 		writeXferUploadError(w, err, nil)
 		return
 	}
-	dir := s.ext.stagedDir()
+	dir := extHost.stagedDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		writeXferUploadError(w, err, nil)
 		return
@@ -166,21 +168,22 @@ func (s *Server) stageReplyFile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) stageReplyFileXfer(w http.ResponseWriter, r *http.Request) {
-	if s.ext == nil {
+	extHost := s.currentExt()
+	if extHost == nil {
 		writeJSON(w, 404, map[string]any{"error": "extensions run on the hub"})
 		return
 	}
 	s.serveXferUpload(w, r, replyFilesXferPath, xferUploadConfig{
 		scope:    "reply-files",
-		stageDir: s.ext.replyFilesStageDir,
+		stageDir: extHost.replyFilesStageDir,
 		limit:    func() int64 { return replyFileMost },
 		stillValid: func(ctx context.Context, meta xferSessionMeta) bool {
 			id, _ := meta.Result["id"].(string)
-			p, ok := s.ext.stagedPath(id)
+			p, ok := extHost.stagedPath(id)
 			return ok && xferPublishedFileValid(ctx, p, meta)
 		},
 		publish: func(partPath string, meta xferSessionMeta, finalSHA string) (map[string]any, error) {
-			dir := s.ext.stagedDir()
+			dir := extHost.stagedDir()
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				return nil, err
 			}

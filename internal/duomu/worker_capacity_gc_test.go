@@ -12,14 +12,14 @@ func capacityGCFixture(t *testing.T) (*Super, *fakeHerdr, func(string, time.Dura
 	t.Helper()
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
-	sp.s.ext = &extHost{s: sp.s, sp: sp, store: newExtStore(sp.db)}
+	sp.s.setExt(&extHost{s: sp.s, sp: sp, store: newExtStore(sp.db)})
 	now := time.Now()
 	sp.nowFn = func() time.Time { return now }
 	return sp, f, func(name string, age time.Duration) *Worker {
 		ws := "ws-" + name
 		pane := f.add(ws, name, name, "claude", sp.s.home)
 		c := InboxConv{ID: convID(larkxID, name), Ext: larkxID, Worker: name, AskAt: now.Add(-age)}
-		sp.s.ext.store.ensureConv(c)
+		sp.s.currentExt().store.ensureConv(c)
 		w := &Worker{Name: name, Kind: "claude", CreatedBy: routerName, Cwd: sp.s.home,
 			Thread: c.thread(), Conv: c.ID, Status: "idle", Session: "session-" + name,
 			PaneID: pane, WorkspaceID: ws, CreatedAt: now.Add(-age)}
@@ -49,13 +49,13 @@ func TestCapacityGCOnlyOldestSafeWorker(t *testing.T) {
 	choice := add("choice", 6*time.Hour)
 	sp.st.Entries = append(sp.st.Entries, &Entry{ID: "e1", Role: "collie", Re: &Quote{Worker: choice.Name}, Options: []string{"A", "B"}})
 	confirm := add("confirmation", 6*time.Hour)
-	sp.s.ext.store.convs[confirm.Conv].Confirms = []ownerConfirm{{ID: "confirm"}}
+	sp.s.currentExt().store.convs[confirm.Conv].Confirms = []ownerConfirm{{ID: "confirm"}}
 	out := add("pending-out", 6*time.Hour)
-	if err := sp.s.ext.store.putOut(&OutboxItem{Ref: "out", Conv: out.Conv, State: outPending, At: sp.now()}); err != nil {
+	if err := sp.s.currentExt().store.putOut(&OutboxItem{Ref: "out", Conv: out.Conv, State: outPending, At: sp.now()}); err != nil {
 		t.Fatal(err)
 	}
 	draft := add("draft", 6*time.Hour)
-	if _, err := sp.s.ext.newDraft(draft.Conv, draft.Name); err != nil {
+	if _, err := sp.s.currentExt().newDraft(draft.Conv, draft.Name); err != nil {
 		t.Fatal(err)
 	}
 	queued := add("queued", 6*time.Hour)

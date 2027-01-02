@@ -220,35 +220,35 @@ type sessionStateSnapshot struct {
 // database gets an indexer of its own, so work that is stuck on the old one
 // holds up neither its locks nor its runs.
 type sessionSearchIndexer struct {
-	sup              *Super // nil on a node, which has only sessionSearchDB
-	mu               sync.Mutex
-	fgActive         atomic.Int32
-	indexing         atomic.Bool
-	initialPassDone  atomic.Bool
-	backfillClean    bool // guarded by mu
-	backfillUpdated  int  // guarded by mu
-	bgStarted        atomic.Bool
-	remotePurgeDone  atomic.Bool
-	pendingBackfill  atomic.Int64
-	runMu            sync.Mutex
-	run              *sessionIndexRun // guarded by runMu
-	deletedMu        sync.Mutex
-	deleted          map[string]time.Time
-	candCacheMu      sync.Mutex
-	candCacheAt      time.Time
-	candCache        []sessionIndexCandidate
-	candIncomplete   map[string]bool
-	diskCacheMu      sync.Mutex
-	diskCacheAt      time.Time
-	diskCache        []sessionIndexCandidate
-	diskIncomplete   map[string]bool
-	statsMu          sync.Mutex
-	statsAt          time.Time
-	statsGen         uint64
-	statsSnap        *sessionStateSnapshot
-	refreshMu        sync.Mutex
-	refreshLastAt    time.Time
-	refreshInFly     bool
+	sup                *Super // nil on a node, which has only sessionSearchDB
+	mu                 sync.Mutex
+	fgActive           atomic.Int32
+	indexing           atomic.Bool
+	initialPassDone    atomic.Bool
+	backfillClean      bool // guarded by mu
+	backfillUpdated    int  // guarded by mu
+	bgStarted          atomic.Bool
+	remotePurgeDone    atomic.Bool
+	pendingBackfill    atomic.Int64
+	runMu              sync.Mutex
+	run                *sessionIndexRun // guarded by runMu
+	deletedMu          sync.Mutex
+	deleted            map[string]time.Time
+	candCacheMu        sync.Mutex
+	candCacheAt        time.Time
+	candCache          []sessionIndexCandidate
+	candIncomplete     map[string]bool
+	diskCacheMu        sync.Mutex
+	diskCacheAt        time.Time
+	diskCache          []sessionIndexCandidate
+	diskIncomplete     map[string]bool
+	statsMu            sync.Mutex
+	statsAt            time.Time
+	statsGen           uint64
+	statsSnap          *sessionStateSnapshot
+	refreshMu          sync.Mutex
+	refreshLastAt      time.Time
+	refreshInFly       bool
 	recoveryMu         sync.Mutex
 	recoveryNodes      map[string]*searchRecoveryNode
 	recoveryLRU        *list.List
@@ -603,10 +603,11 @@ func (idx *sessionSearchIndexer) startLoop(loop func(context.Context)) {
 
 // getSessionIndexer returns the indexer for the database in use.
 func (s *Server) getSessionIndexer() *sessionSearchIndexer {
+	curSup := s.currentSuper()
 	s.restart.mu.Lock() // guards s.sup, see currentSuper
 	defer s.restart.mu.Unlock()
-	if s.sessionIndexer == nil || s.sessionIndexer.sup != s.sup {
-		s.sessionIndexer = newSessionSearchIndexer(s.sup, s.sessionIndexer)
+	if s.sessionIndexer == nil || s.sessionIndexer.sup != curSup {
+		s.sessionIndexer = newSessionSearchIndexer(curSup, s.sessionIndexer)
 	}
 	return s.sessionIndexer
 }
@@ -2327,6 +2328,7 @@ func turnContentFingerprint(role, toolName, slot, body string) string {
 //   - v2 rows (persisted untruncated TurnFP): "<compat>|v2|<msgTS>|<turnFP>"
 //   - v1 rows with msgTS (pre-v2 R2 rows):    "<compat>|v1|<msgTS>"
 //   - v1/legacy rows (no TurnFP, no msgTS):   "<compat>|v1"
+//
 // where "<compat>" is "<cs>|<pos>|<part>|<slot>|<bodyFP>".
 // Per-turn matching always distinguishes distinct v2 keys strictly by full
 // (compat, msgTS, turnFP), and falls back to compat/msgTS matching ONLY for
@@ -2613,7 +2615,7 @@ type sessionSearchQueryPlan struct {
 
 // searchLocalSessionIndex queries this process's local SQLite FTS5 session
 // index (herd.db on Hub or session_search.db on Node). Under data-stays-local,
-// only local sessions (machine == '') are ever indexed or queried locally.
+// only local sessions (machine == ”) are ever indexed or queried locally.
 func (s *Server) searchLocalSessionIndex(
 	ctx context.Context,
 	req sessionSearchRequest,

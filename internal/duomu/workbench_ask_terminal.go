@@ -17,14 +17,15 @@ const (
 )
 
 func (s *Server) privateWorkbenchScrollback(ctx context.Context, id string) bool {
+	curSup := s.currentSuper()
 	if s.privateWorkbenchPane(id) {
 		return true
 	}
-	if s.sup == nil || s.sup.db == nil {
+	if curSup == nil || s.currentSuper().db == nil {
 		return false
 	}
 	var present int
-	err := s.sup.db.QueryRowContext(ctx, `SELECT 1 FROM kv WHERE k=?`, wbAskScrollbackKey+id).Scan(&present)
+	err := curSup.db.QueryRowContext(ctx, `SELECT 1 FROM kv WHERE k=?`, wbAskScrollbackKey+id).Scan(&present)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		log.Printf("check private scrollback: %T", err)
 	}

@@ -10,6 +10,7 @@ func workerFailedTrigger(w *Worker) string {
 }
 
 func (s *Server) snapshotWorkerDefaultAndExtDispatchLocked(st Settings) (*routerFallbackTargetView, map[string]routerFallbackTargetView) {
+	extHost := s.currentExt()
 	if st.WorkerKind == "" {
 		return nil, nil
 	}
@@ -23,11 +24,11 @@ func (s *Server) snapshotWorkerDefaultAndExtDispatchLocked(st Settings) (*router
 		wd.Model = ""
 	}
 	var cd map[string]routerFallbackTargetView
-	if s.ext != nil {
-		if extIDs := s.ext.knownExtIDs(); len(extIDs) > 0 {
+	if extHost != nil {
+		if extIDs := extHost.knownExtIDs(); len(extIDs) > 0 {
 			cd = make(map[string]routerFallbackTargetView, len(extIDs))
 			for _, id := range extIDs {
-				cd[id] = fallbackTargetView(dispatchConvTarget(st, s.ext.convMachineWithSuperLocked(id)))
+				cd[id] = fallbackTargetView(dispatchConvTarget(st, extHost.convMachineWithSuperLocked(id)))
 			}
 		}
 	}
@@ -35,7 +36,8 @@ func (s *Server) snapshotWorkerDefaultAndExtDispatchLocked(st Settings) (*router
 }
 
 func (s *Server) populateConvDispatchSnapshotLocked(v *superView, st Settings) {
-	if s.ext == nil || st.WorkerKind == "" {
+	extHost := s.currentExt()
+	if extHost == nil || st.WorkerKind == "" {
 		return
 	}
 	ensureMap(&v.ConvDispatch)
@@ -47,11 +49,11 @@ func (s *Server) populateConvDispatchSnapshotLocked(v *superView, st Settings) {
 			return
 		}
 		baseID, _, _ := strings.Cut(convKey, "#")
-		conv, ok := s.ext.store.conv(baseID)
+		conv, ok := extHost.store.conv(baseID)
 		if !ok {
 			return
 		}
-		target, _ := s.sup.convDispatchTargetLocked(conv)
+		target, _ := s.currentSuper().convDispatchTargetLocked(conv)
 		view := fallbackTargetView(target)
 		v.ConvDispatch[convKey] = view
 		if baseID != convKey {

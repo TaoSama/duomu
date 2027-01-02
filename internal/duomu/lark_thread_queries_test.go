@@ -77,8 +77,9 @@ func TestLarkThreadListQueryCount(t *testing.T) {
 	db := sql.OpenDB(counter)
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	srv := &Server{token: "test-token", sup: &Super{db: db, st: st}, ext: &extHost{store: newExtStore(db)}}
-	srv.ext.store.convs[conv.ID] = &conv
+	srv := withTestSuper(&Server{token: "test-token"}, &Super{db: db, st: st})
+	srv.setExt(&extHost{store: newExtStore(db)})
+	srv.currentExt().store.convs[conv.ID] = &conv
 	var durations []time.Duration
 	var queryCount int
 	for i := 0; i < 20; i++ {

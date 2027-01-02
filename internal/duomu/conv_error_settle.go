@@ -56,7 +56,7 @@ func (sp *Super) overtakeConvErrors(o *OutboxItem) {
 // since been canceled or expired, which never reaches the failed session. Ones
 // carried out may still owe the chat a reply.
 func (sp *Super) settleConvErrorsLocked(now time.Time) {
-	if sp.s == nil || sp.s.ext == nil || sp.s.ext.store == nil || now.Sub(sp.convErrorsSettledAt) < convErrorSettleEvery {
+	if sp.s == nil || sp.extHost() == nil || sp.extHost().store == nil || now.Sub(sp.convErrorsSettledAt) < convErrorSettleEvery {
 		return
 	}
 	sp.convErrorsSettledAt = now
@@ -73,7 +73,7 @@ func (sp *Super) settleConvErrorsLocked(now time.Time) {
 			continue
 		}
 		base, topic, _ := strings.Cut(w.Conv, "#")
-		if conv, ok := sp.s.ext.store.conv(base); ok && sp.ownerConfirmRetryPlanLocked(conv, topic, t).calledOff() {
+		if conv, ok := sp.extHost().store.conv(base); ok && sp.ownerConfirmRetryPlanLocked(conv, topic, t).calledOff() {
 			sp.clearConvTriggerFailureLocked(w.Conv, t.ID)
 		}
 	}

@@ -134,6 +134,7 @@ type HAFailoverState struct {
 	Error            string    `json:"error,omitempty"`
 	StandbyRole      string    `json:"standby_role,omitempty"` // when uncertain: "standby", "primary" or "" for no answer
 	Actions          []string  `json:"actions,omitempty"`
+	ReloadWarnings   []string  `json:"reload_warnings,omitempty"`
 	StartedAt        time.Time `json:"started_at,omitempty"`
 	UpdatedAt        time.Time `json:"updated_at,omitempty"`
 }
@@ -254,6 +255,7 @@ type HAStatusResponse struct {
 	HasArbiter         bool                      `json:"has_arbiter"`
 	Votes              *HAVoteStatus             `json:"votes,omitempty"`
 	SwitchTimings      map[string]HASwitchTiming `json:"switch_timings,omitempty"`
+	ReloadWarnings     []string                  `json:"reload_warnings,omitempty"`
 	Drill              *HADrill                  `json:"drill,omitempty"`
 	PolicySyncPending  bool                      `json:"policy_sync_pending,omitempty"`
 	LagThresholdSec    int                       `json:"lag_threshold_sec,omitempty"`
@@ -307,6 +309,7 @@ type haManager struct {
 	drill                         *HADrill
 	drillStay, drillNodesWait     time.Duration
 	timings                       map[string]HASwitchTiming // of the last switches, by action
+	reloadWarnings                []string                  // quarantined unreadable row keys from last HA reload
 	preparing                     *HAFailoverState          // status only, leaves the lease and recovery state unchanged
 	failover                      HAFailoverState
 	role                          string // "primary" | "standby" | "fenced"
@@ -913,8 +916,8 @@ func (m *haManager) workingMachinesSnapshot() []HAMachineLatency {
 
 	now := m.srv.restartNow()
 	routerMachine := ""
-	if m.srv.sup != nil {
-		routerMachine = m.srv.sup.routerOn()
+	if m.srv.currentSuper() != nil {
+		routerMachine = m.srv.currentSuper().routerOn()
 	}
 	var out []HAMachineLatency
 	for _, d := range m.srv.auths.list() {
@@ -1004,6 +1007,18 @@ func resolveSafeSubpath(root, rel string) (string, error) {
 }
 
 // Status returns the full aggregated HA state for the Web UI and CLI.
+func (m *haManager) lastReloadWarnings() []string {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(m.reloadWarnings) == 0 {
+		return nil
+	}
+	return append([]string(nil), m.reloadWarnings...)
+}
+
 func (m *haManager) Status() HAStatusResponse {
 	machines := m.workingMachinesSnapshot()
 	m.mu.RLock()
@@ -1135,6 +1150,7 @@ func (m *haManager) Status() HAStatusResponse {
 		},
 		WarmStandbys:       warms,
 		SwitchTimings:      m.timings,
+		ReloadWarnings:     append([]string(nil), m.reloadWarnings...),
 		Drill:              m.drillStatusLocked(),
 		ActiveWarmID:       m.cfg.ActiveWarmID,
 		GraceMin:           m.cfg.GraceMin,

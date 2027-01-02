@@ -2,6 +2,7 @@ package duomu
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"net/url"
@@ -43,7 +44,8 @@ type botLoginConfig struct {
 }
 
 func (s *Server) extBotRemove(w http.ResponseWriter, r *http.Request) {
-	run := s.ext.run(r.PathValue("id"))
+	extHost := s.currentExt()
+	run := extHost.run(r.PathValue("id"))
 	if run == nil || !run.running() || !run.man.has(capMultiBot) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "飞书机器人扩展未在运行或需要升级"})
 		return
@@ -58,7 +60,7 @@ func (s *Server) extBotRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	target.Contribution = run.contribution()
 	var profileKey string
-	for _, bot := range s.ext.larkBotStatus().Bots {
+	for _, bot := range extHost.larkBotStatus().Bots {
 		if bot.ID == target.BotID && bot.Binding != nil {
 			profileKey = botAgentKey(bot.ID, bot.Binding)
 			break
@@ -73,12 +75,12 @@ func (s *Server) extBotRemove(w http.ResponseWriter, r *http.Request) {
 	if profileKey != "" {
 		sup := s.currentSuper()
 		sup.mu.Lock()
-		if err := s.ext.store.deleteKV(profileKey); err != nil {
+		if err := extHost.store.deleteKV(profileKey); err != nil {
 			log.Printf("lark-bot: remove agent settings: %v", err)
 		} else {
-			s.ext.mu.Lock()
-			delete(s.ext.botAgents, profileKey)
-			s.ext.mu.Unlock()
+			extHost.mu.Lock()
+			delete(extHost.botAgents, profileKey)
+			extHost.mu.Unlock()
 		}
 		sup.mu.Unlock()
 	}
@@ -89,19 +91,40 @@ func (s *Server) extBotRemove(w http.ResponseWriter, r *http.Request) {
 const larkBotViewsKey = "lark_bot_views"
 
 func (h *extHost) loadLarkBotViews() {
+	if err := h.loadLarkBotViewsWithMode(false); err != nil {
+		log.Printf("lark-bot: read cached bot list: %v", err)
+	}
+}
+
+func (h *extHost) loadLarkBotViewsWithMode(strictDecode bool) error {
 	var views map[string][]extproto.BotStatus
-	if raw := h.store.kv(larkBotViewsKey); raw != "" {
+	unreadable := false
+	raw, err := h.store.readKV(larkBotViewsKey)
+	if err != nil {
+		return fmt.Errorf("read kv %q: %w", larkBotViewsKey, err)
+	}
+	if raw != "" {
 		if err := json.Unmarshal([]byte(raw), &views); err != nil {
-			log.Printf("lark-bot: read cached bot list: %v", err)
+			log.Printf("lark-bot: unreadable kv %q (preserving on disk): %v", larkBotViewsKey, err)
+			if strictDecode {
+				return fmt.Errorf("decode kv %q: %w", larkBotViewsKey, err)
+			}
 			views = nil
+			unreadable = true
 		}
 	}
 	h.mu.Lock()
 	h.larkBotViews = views
+	h.larkBotViewsUnreadable = unreadable
 	h.mu.Unlock()
+	return nil
 }
 
 func (h *extHost) saveLarkBotViewsLocked() {
+	if h.larkBotViewsUnreadable {
+		log.Printf("lark-bot: refusing to overwrite unreadable kv %q", larkBotViewsKey)
+		return
+	}
 	raw, err := json.Marshal(h.larkBotViews)
 	if err != nil {
 		log.Printf("lark-bot: encode cached bot list: %v", err)
@@ -155,16 +178,17 @@ func (h *extHost) projectLarkBotViews(v *extView) {
 }
 
 func (s *Server) extBotAvatar(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	id, bot := r.PathValue("id"), r.PathValue("bot")
-	m := s.ext.manifest(id)
+	m := extHost.manifest(id)
 	if id != larkBotID || m == nil || !m.has(capMultiBot) || !botIDPattern.MatchString(bot) {
 		http.NotFound(w, r)
 		return
 	}
-	status := s.ext.larkBotStatus()
+	status := extHost.larkBotStatus()
 	bots := status.Bots
 	if bots == nil || status.State == extproto.ErrNotReady {
-		bots = s.ext.larkBotDisplayList(s.ext.setting(id).Machine)
+		bots = extHost.larkBotDisplayList(extHost.setting(id).Machine)
 	}
 	for _, b := range bots {
 		if b.ID == bot && b.AvatarURL != "" {

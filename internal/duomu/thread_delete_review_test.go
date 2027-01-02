@@ -238,9 +238,9 @@ func TestDeleteThreadsRejectsOtherLiveLinks(t *testing.T) {
 		}},
 		{"launching external worker", func(_ *testing.T, sp *Super, _ *Worker, _ *Trigger) {
 			conv := &InboxConv{ID: "fixture:room", Ext: "fixture"}
-			sp.s.ext = &extHost{store: newExtStore(sp.db)}
-			sp.s.ext.store.convs[conv.ID] = conv
-			sp.s.ext.starting.Store(conv.convKey("topic"), struct{}{})
+			sp.s.setExt(&extHost{store: newExtStore(sp.db)})
+			sp.s.currentExt().store.convs[conv.ID] = conv
+			sp.s.currentExt().starting.Store(conv.convKey("topic"), struct{}{})
 		}},
 		{"deferred external reply", func(t *testing.T, sp *Super, _ *Worker, event *Trigger) {
 			if err := putOut(sp.db, &OutboxItem{Ref: "deferred", Trigger: event.ID, State: "deferred"}); err != nil {
@@ -274,8 +274,8 @@ func TestDeleteThreadsClearsOnlyAffectedInboxTopicLinks(t *testing.T) {
 			"other":   {Worker: "other-worker", AskMsg: "unrelated"},
 		},
 	}
-	sp.s.ext = &extHost{store: newExtStore(db)}
-	sp.s.ext.store.convs[conv.ID] = conv
+	sp.s.setExt(&extHost{store: newExtStore(db)})
+	sp.s.currentExt().store.convs[conv.ID] = conv
 	thread := conv.threadOf("deleted")
 	sp.Ingest("system", thread, "", "topic event", "", "", "")
 	sp.st.Workers["retired"] = &Worker{Name: "retired", Thread: thread, Ended: true}
@@ -284,7 +284,7 @@ func TestDeleteThreadsClearsOnlyAffectedInboxTopicLinks(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete %s = %d %s", thread, rec.Code, rec.Body)
 	}
-	for _, store := range []*extStore{sp.s.ext.store, newExtStore(db)} {
+	for _, store := range []*extStore{sp.s.currentExt().store, newExtStore(db)} {
 		got, ok := store.conv(conv.ID)
 		if !ok || got.Name != conv.Name || !got.On || got.Topics["deleted"] != nil ||
 			!reflect.DeepEqual(got.askOf("sibling"), ConvAsk{AskMsg: "keep-message", AskBy: "another user"}) ||

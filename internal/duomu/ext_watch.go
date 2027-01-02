@@ -2700,8 +2700,8 @@ func (sp *Super) resolveHeldSelfMentionLocked(triggerID string, takenOver bool) 
 		// Send the owed "working" hint through the single exactly-once flusher.
 		// It re-locks sp.mu, so run it after this method returns; when the
 		// connector is not ready the durable PendingWorking flag stays set.
-		if sp.s != nil && sp.s.ext != nil {
-			go sp.s.ext.flushPendingWorking()
+		if sp.s != nil && sp.extHost() != nil {
+			go sp.extHost().flushPendingWorking()
 		}
 	}
 	return true
@@ -2842,13 +2842,13 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 	// the single-connection pool and deadlock.
 	noWrites := false
 	convSnapshot := map[string]bool(nil)
-	if sp.s != nil && sp.s.ext != nil {
-		set := sp.s.ext.setting(ev.Channel)
+	if sp.s != nil && sp.extHost() != nil {
+		set := sp.extHost().setting(ev.Channel)
 		noWrites = set.NoWrites
 		if ev.Channel == larkxID {
 			// attachWatchOrigin derives the watch thread from ev.ConvID, so the
 			// snapshot key matches channelOf(t.WatchOriginThread) inside the tx.
-			_, exists := sp.s.ext.store.conv(ev.ConvID)
+			_, exists := sp.extHost().store.conv(ev.ConvID)
 			convSnapshot = map[string]bool{ev.ConvID: exists}
 		}
 	}
@@ -2997,12 +2997,12 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 				return
 			}
 			if effectiveMode == watchReplyModeAuto {
-				if sp.s == nil || sp.s.ext == nil {
+				if sp.s == nil || sp.extHost() == nil {
 					sp.mu.Unlock()
 					sp.recordWatchSemanticOutcome(cur.ID, ev.MsgKey, watchVerdictError, "固定回复发送失败：扩展不可用", result.LatencyMs, ev, now)
 					return
 				}
-				out, err := sp.s.ext.prepareFixedWatchReply(*cur, ev, cfg)
+				out, err := sp.extHost().prepareFixedWatchReply(*cur, ev, cfg)
 				switch {
 				case errors.Is(err, errFixedReplyNeedsApproval):
 					effectiveMode = watchReplyModeApproval
@@ -3014,7 +3014,7 @@ func (sp *Super) finishSemanticDecision(rule ExtWatchRule, ev IngressEvent, resu
 				case err != nil:
 					log.Printf("watch %s: fixed auto reply failed for %s: %v", cur.ID, ev.MsgKey, err)
 					sp.mu.Unlock()
-					sp.s.ext.notifyFixedReplyCredential(ev, out, err)
+					sp.extHost().notifyFixedReplyCredential(ev, out, err)
 					sp.recordWatchSemanticOutcome(cur.ID, ev.MsgKey, watchVerdictError, watchFixedReplyFailurePrefix+err.Error(), result.LatencyMs, ev, now)
 					return
 				default:

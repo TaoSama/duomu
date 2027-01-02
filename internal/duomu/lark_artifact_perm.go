@@ -394,13 +394,14 @@ func (s *Server) larkPermMetaForForbidden(ctx context.Context, canonical string)
 }
 
 func (s *Server) larkPermApplied(canonical string) *larkPermApplied {
+	curSup := s.currentSuper()
 	if canonical == "" {
 		return nil
 	}
 	cutoff := time.Now().Add(-larkPermAppliedTTL).Unix()
-	if s.sup != nil && s.sup.db != nil {
+	if curSup != nil && s.currentSuper().db != nil {
 		var rec larkPermApplied
-		err := s.sup.db.QueryRow(
+		err := curSup.db.QueryRow(
 			`SELECT perm, remark, applied_at FROM lark_perm_requests WHERE canonical = ?`, canonical,
 		).Scan(&rec.Perm, &rec.Remark, &rec.AppliedAt)
 		if err != nil {
@@ -410,7 +411,7 @@ func (s *Server) larkPermApplied(canonical string) *larkPermApplied {
 			return nil
 		}
 		if rec.AppliedAt < cutoff {
-			if _, err := s.sup.db.Exec(`DELETE FROM lark_perm_requests WHERE canonical = ?`, canonical); err != nil {
+			if _, err := curSup.db.Exec(`DELETE FROM lark_perm_requests WHERE canonical = ?`, canonical); err != nil {
 				log.Printf("lark perm: expire %s: %v", canonical, err)
 			}
 			return nil
@@ -428,12 +429,13 @@ func (s *Server) larkPermApplied(canonical string) *larkPermApplied {
 }
 
 func (s *Server) saveLarkPermApplied(canonical string, rec larkPermApplied) {
+	curSup := s.currentSuper()
 	if canonical == "" {
 		return
 	}
 	cutoff := time.Now().Add(-larkPermAppliedTTL).Unix()
-	if s.sup != nil && s.sup.db != nil {
-		if _, err := s.sup.db.Exec(
+	if curSup != nil && s.currentSuper().db != nil {
+		if _, err := curSup.db.Exec(
 			`INSERT INTO lark_perm_requests(canonical, perm, remark, applied_at) VALUES(?, ?, ?, ?)
 			 ON CONFLICT(canonical) DO UPDATE SET perm=excluded.perm, remark=excluded.remark, applied_at=excluded.applied_at`,
 			canonical, rec.Perm, rec.Remark, rec.AppliedAt,
@@ -441,10 +443,10 @@ func (s *Server) saveLarkPermApplied(canonical string, rec larkPermApplied) {
 			log.Printf("lark perm: save %s: %v", canonical, err)
 			return
 		}
-		if _, err := s.sup.db.Exec(`DELETE FROM lark_perm_requests WHERE applied_at < ?`, cutoff); err != nil {
+		if _, err := curSup.db.Exec(`DELETE FROM lark_perm_requests WHERE applied_at < ?`, cutoff); err != nil {
 			log.Printf("lark perm: prune expired: %v", err)
 		}
-		if _, err := s.sup.db.Exec(
+		if _, err := curSup.db.Exec(
 			`DELETE FROM lark_perm_requests WHERE canonical NOT IN (
 				SELECT canonical FROM lark_perm_requests ORDER BY applied_at DESC LIMIT ?
 			)`, maxLarkPermStored,
@@ -465,11 +467,12 @@ func (s *Server) saveLarkPermApplied(canonical string, rec larkPermApplied) {
 }
 
 func (s *Server) clearLarkPermApplied(canonical string) {
+	curSup := s.currentSuper()
 	if canonical == "" {
 		return
 	}
-	if s.sup != nil && s.sup.db != nil {
-		if _, err := s.sup.db.Exec(`DELETE FROM lark_perm_requests WHERE canonical = ?`, canonical); err != nil {
+	if curSup != nil && s.currentSuper().db != nil {
+		if _, err := curSup.db.Exec(`DELETE FROM lark_perm_requests WHERE canonical = ?`, canonical); err != nil {
 			log.Printf("lark perm: clear %s: %v", canonical, err)
 		}
 		return

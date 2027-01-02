@@ -84,8 +84,9 @@ type fsScope struct {
 // fsAnchorDir is the main Router session's working directory. The hub keeps
 // its Super; a node has no Super and anchors at its own router folder.
 func (s *Server) fsAnchorDir() string {
-	if s.sup != nil {
-		return s.sup.routerDir()
+	curSup := s.currentSuper()
+	if curSup != nil {
+		return curSup.routerDir()
 	}
 	return nodeRouterDir()
 }

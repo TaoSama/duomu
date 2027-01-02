@@ -40,7 +40,7 @@ func newTestSessionSearchServer(t *testing.T) (*Server, *Super) {
 	if err != nil {
 		t.Fatalf("newSuper: %v", err)
 	}
-	srv.sup = sp
+	srv.setSuper(sp)
 	return srv, sp
 }
 

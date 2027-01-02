@@ -123,7 +123,7 @@ func TestCollieArchivePersistsAndCanBeCleared(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	s := &Server{sup: &Super{db: db}}
+	s := withTestSuper(&Server{}, &Super{db: db})
 	const key = "sample-mac|agy|one"
 	post := func(archived bool) {
 		t.Helper()
@@ -140,7 +140,7 @@ func TestCollieArchivePersistsAndCanBeCleared(t *testing.T) {
 	reload := func() map[string]*sessionMark {
 		t.Helper()
 		w := httptest.NewRecorder()
-		reader := &Server{sup: &Super{db: db}}
+		reader := withTestSuper(&Server{}, &Super{db: db})
 		reader.listMarks(w, httptest.NewRequest("GET", "/api/marks", nil))
 		var response struct{ Marks map[string]*sessionMark }
 		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
@@ -167,7 +167,7 @@ func TestCollieArchiveReportsStorageFailure(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{sup: &Super{db: db}}
+	s := withTestSuper(&Server{}, &Super{db: db})
 	const key = "sample-mac|agy|failed"
 	w := httptest.NewRecorder()
 	s.setMark(w, httptest.NewRequest("POST", "/api/marks", strings.NewReader(`{"key":"`+key+`","collie_archived":true}`)))

@@ -166,11 +166,12 @@ func writeStopped(ctx context.Context, db lifecycleExec, e *Ended) error {
 }
 
 func (s *Server) recordStopped(e *Ended) {
-	if s.sup == nil {
+	curSup := s.currentSuper()
+	if curSup == nil {
 		return
 	}
-	s.sup.forgetCacheSession(e.Machine, e.Session)
-	if err := writeStopped(context.Background(), s.sup.db, e); err != nil {
+	curSup.forgetCacheSession(e.Machine, e.Session)
+	if err := writeStopped(context.Background(), curSup.db, e); err != nil {
 		log.Printf("record stopped session: %v", err)
 		return
 	}
@@ -178,10 +179,11 @@ func (s *Server) recordStopped(e *Ended) {
 }
 
 func (s *Server) recordSessionRunning(kind, machine, session string) {
-	if s.sup == nil {
+	curSup := s.currentSuper()
+	if curSup == nil {
 		return
 	}
-	result, err := s.sup.db.Exec(`UPDATE session_lifecycle SET stopped=0, stop_reason='' WHERE key=? AND stopped>0`, sessionKey(machine, kind, session))
+	result, err := curSup.db.Exec(`UPDATE session_lifecycle SET stopped=0, stop_reason='' WHERE key=? AND stopped>0`, sessionKey(machine, kind, session))
 	if err != nil {
 		log.Printf("record running session: %v", err)
 		return
@@ -263,7 +265,7 @@ func (s *Server) listLifecycle(w http.ResponseWriter, r *http.Request) {
 	if n, err := strconv.Atoi(q.Get("limit")); err == nil {
 		limit = min(200, max(sessionPageSize, n))
 	}
-	rows, err := s.sup.db.QueryContext(r.Context(), `SELECT `+lifecycleColumns+` FROM session_lifecycle WHERE `+where+
+	rows, err := s.currentSuper().db.QueryContext(r.Context(), `SELECT `+lifecycleColumns+` FROM session_lifecycle WHERE `+where+
 		` ORDER BY `+at+` DESC,id DESC LIMIT ?`, append(args, limit+1)...)
 	if err != nil {
 		writeLifecycleError(w, err)
@@ -302,7 +304,7 @@ func (s *Server) listLifecycle(w http.ResponseWriter, r *http.Request) {
 func (s *Server) lifecycleCounts(w http.ResponseWriter, r *http.Request) {
 	kind := r.URL.Query().Get("kind")
 	var stopped, archived, all int
-	err := s.sup.db.QueryRowContext(r.Context(), `SELECT
+	err := s.currentSuper().db.QueryRowContext(r.Context(), `SELECT
 		count(*) FILTER (WHERE stopped>0 AND archived=0 AND native=0 AND (?='' OR kind=?)),
 		count(*) FILTER (WHERE (archived>0 OR native>0) AND (?='' OR kind=?)),
 		count(*) FILTER (WHERE archived>0 OR native>0)
@@ -318,7 +320,7 @@ func (s *Server) lifecycleCounts(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getLifecycle(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	row := s.sup.db.QueryRowContext(r.Context(), `SELECT `+lifecycleColumns+` FROM session_lifecycle WHERE id=?`, id)
+	row := s.currentSuper().db.QueryRowContext(r.Context(), `SELECT `+lifecycleColumns+` FROM session_lifecycle WHERE id=?`, id)
 	entry, err := scanLifecycle(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		if fallback, ok := s.lookupSearchSessionRefLifecycle(r.Context(), id); ok {

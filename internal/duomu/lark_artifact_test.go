@@ -112,7 +112,8 @@ func TestLarkArtifactGateTracksDisableAndUninstall(t *testing.T) {
 	h := &extHost{cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}}
 	h.cat[larkxID] = &ExtManifest{ID: larkxID}
 	h.sets[larkxID] = ExtSetting{ID: larkxID, Enabled: true}
-	s := &Server{ext: h}
+	s := &Server{}
+	s.setExt(h)
 	result := taskDelivery{ExternalArtifacts: []deliveryArtifact{{ID: "lark-test"}}}
 	s.gateLarkArtifacts(&result)
 	if len(result.ExternalArtifacts) != 1 {

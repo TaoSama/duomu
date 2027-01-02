@@ -159,6 +159,7 @@ var errMissingNodeRoute = errors.New("node does not serve this route")
 var errNodeLaunchUnsupported = errors.New("node does not support checked launches")
 
 func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path string, body []byte, legacy http.HandlerFunc) {
+	curSup := s.currentSuper()
 	if path == fileDiffPath {
 		ctx, cancel := context.WithTimeout(r.Context(), fileDiffForwardTimeout)
 		defer cancel()
@@ -185,17 +186,17 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 		return
 	}
 	started := time.Now()
-	supNodeUpgrade := nodeUpgrade && s.sup != nil
+	supNodeUpgrade := nodeUpgrade && curSup != nil
 	nodeUpgradeFinished := false
 	nodeUpgradeSettled := false
 	if nodeUpgrade {
 		s.beginMachineUpgradeForRun(machine, r.URL.Query().Get("tag"), strings.TrimSpace(r.URL.Query().Get("run")))
 		if supNodeUpgrade {
-			s.sup.beginNodeUpgradeRequest(machine)
+			curSup.beginNodeUpgradeRequest(machine)
 		}
 		defer func() {
 			if supNodeUpgrade && !nodeUpgradeFinished {
-				s.sup.finishNodeUpgradeRequest(machine, false, s.sup.now())
+				curSup.finishNodeUpgradeRequest(machine, false, curSup.now())
 			}
 			if !nodeUpgradeSettled {
 				if isNodeConnRestarting(s, machine, s.restartNow()) {
@@ -329,7 +330,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 							s.markMachineUpgradeRestarting(machine, cmp.Or(strings.TrimSpace(up.Version), r.URL.Query().Get("tag")))
 							if supNodeUpgrade {
 								nodeUpgradeFinished = true
-								s.sup.finishNodeUpgradeRequest(machine, true, s.sup.now())
+								curSup.finishNodeUpgradeRequest(machine, true, curSup.now())
 							}
 						} else {
 							s.markMachineUpgradeAlreadyLatest(machine, up.Version)

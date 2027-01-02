@@ -15,11 +15,12 @@ func (h *extHost) larkDocReadBack() bool {
 }
 
 func (s *Server) prepareLarkDocRead(c InboxConv, ifCurrent *inboxReadPosition) (map[string][]string, error) {
+	extHost := s.currentExt()
 	var pending map[string][]string
-	if c.Doc != nil && s.ext.larkDocReadBack() {
+	if c.Doc != nil && extHost.larkDocReadBack() {
 		pending = make(map[string][]string)
 	}
-	if err := s.ext.store.changeLarkDocRead(c.ID, "", ifCurrent, nil, pending); err != nil {
+	if err := extHost.store.changeLarkDocRead(c.ID, "", ifCurrent, nil, pending); err != nil {
 		return nil, err
 	}
 	return pending, nil
@@ -35,7 +36,7 @@ func (s *Server) syncLarkDocFeeds(ctx context.Context, c InboxConv, pending map[
 			err = extproto.Errorf("uncertain", "飞书未确认已读")
 		}
 		if err == nil {
-			err = s.ext.store.changeLarkDocRead(c.ID, "", nil, ids, nil)
+			err = s.currentExt().store.changeLarkDocRead(c.ID, "", nil, ids, nil)
 		}
 		if err != nil {
 			log.Printf("inbox: sync document read %s: %v", c.ID, err)
@@ -56,7 +57,7 @@ func (s *Server) markLarkDocRead(ctx context.Context, c InboxConv, ifCurrent *in
 var errLarkDocReadSync = errors.New("Duomu 已标为已读，飞书已读尚未确认。重新打开文档可重试。")
 
 func (s *Server) writeLarkDocRead(w http.ResponseWriter, r *http.Request, c InboxConv, ifCurrent *inboxReadPosition) {
-	if !s.ext.showLarkDoc(c) {
+	if !s.currentExt().showLarkDoc(c) {
 		docError(w, http.StatusNotFound, "找不到这个文档", "")
 		return
 	}

@@ -286,7 +286,7 @@ func (s *Server) wbSnooze(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &q) {
 		return
 	}
-	v, err := s.sup.setWbSnooze(q)
+	v, err := s.currentSuper().setWbSnooze(q)
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, v)

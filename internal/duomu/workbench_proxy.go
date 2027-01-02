@@ -204,7 +204,7 @@ func (s *Server) wbEnter(w http.ResponseWriter, r *http.Request) {
 		}
 		device = d.Hash
 	}
-	m, jar, err := s.sup.wb.proxyModule(body.ID, "")
+	m, jar, err := s.currentSuper().wb.proxyModule(body.ID, "")
 	if err != nil {
 		fail(w, err)
 		return
@@ -252,7 +252,7 @@ func (s *Server) serveWBProxy(w http.ResponseWriter, r *http.Request, host strin
 	if prefix, suffix, ok := strings.Cut(host, "-"); ok && len(prefix) == wbProxyPrefixLen {
 		id = suffix
 	}
-	m, jar, err := s.sup.wb.proxyModule(id, host)
+	m, jar, err := s.currentSuper().wb.proxyModule(id, host)
 	if err != nil {
 		fail(w, err)
 		return
@@ -382,7 +382,7 @@ func wbOwnRequest(r *http.Request, self string) bool {
 // scripts set, but never ours. A cookie scripts can read is the browser's
 // when it has one: the page may have changed it since.
 func (s *Server) wbRequestCookies(pr *httputil.ProxyRequest, j *wbJar, secure bool) {
-	jar := s.sup.wb.cookiesFor(j, pr.In.URL.Path, secure)
+	jar := s.currentSuper().wb.cookiesFor(j, pr.In.URL.Path, secure)
 	have := map[string]bool{}
 	var parts []string
 	for _, c := range pr.In.Cookies() {
@@ -407,7 +407,7 @@ func (s *Server) wbRequestCookies(pr *httputil.ProxyRequest, j *wbJar, secure bo
 func (s *Server) wbResponseCookies(resp *http.Response, id string, j *wbJar, reqPath string) {
 	set := resp.Cookies()
 	resp.Header.Del("Set-Cookie")
-	if err := s.sup.wb.storeCookies(id, j, reqPath, set); err != nil {
+	if err := s.currentSuper().wb.storeCookies(id, j, reqPath, set); err != nil {
 		log.Printf("workbench jar %s: %v", id, err)
 	}
 	for _, c := range set {

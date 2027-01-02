@@ -152,8 +152,7 @@ func serve() {
 	srv.setSuper(sup)
 	startRouterDeletionWatch(sup.routerDir())
 	defer stopRouterDeletionWatch(sup.routerDir())
-	srv.setExt(newExtHost(srv, sup, dir))
-	sup.wb.ext = srv.currentExt()
+	srv.setGen(sup, newExtHost(srv, sup, dir))
 	sup.reconcileStaleConvErrors()
 	srv.auths = newAuth(sup.db, *token)
 	srv.auths.onRevoke = srv.revokeDevice
@@ -266,7 +265,12 @@ func (srv *Server) shutdownSuper(ephemeral bool) {
 	// Keep the database installed until the last write has completed.
 	srv.haWriteMu.RLock()
 	defer srv.haWriteMu.RUnlock()
-	sup := srv.sup
+	g := srv.currentGen()
+	var sup *Super
+	var ext *extHost
+	if g != nil {
+		sup, ext = g.sup, g.ext
+	}
 	srv.getSessionIndexer().stop()
 	sup.stopSearchBackfill()
 	sup.endLifetime()
@@ -275,7 +279,7 @@ func (srv *Server) shutdownSuper(ephemeral bool) {
 		log.Printf("ephemeral hub: closed %d workspace(s) it started", sup.closeOwnAgents(cctx))
 		cancel()
 	}
-	if ext := srv.currentExt(); ext != nil && ext.store != nil {
+	if ext != nil && ext.store != nil {
 		recallCtx, cancelRecalls := context.WithTimeout(context.Background(), observedRecallPersistTimeout)
 		if err := ext.store.closeRecallWriter(recallCtx); err != nil {
 			log.Printf("ext: flush observed recalls on shutdown: %v", err)
@@ -289,44 +293,117 @@ func (s *Server) isolatedWorkerLiveness(instanceID string) (isolatedWorkerLivene
 	return s.currentSuper().isolatedWorkerLiveness(instanceID)
 }
 
-// Publish the replacement together with its shutdown state. beginRestart may
-// also run inside a business request that already holds haWriteMu for reading.
-func (s *Server) currentSuper() *Super {
-	s.restart.mu.Lock()
-	defer s.restart.mu.Unlock()
-	return s.sup
+// hubGen is one immutable DB-backed runtime generation: a Super and its paired
+// extHost bound to the same SQLite *sql.DB. Published atomically via Server.gen
+// so concurrent HTTP reads observe a consistent generation without taking
+// haWriteMu, and retired generations can never cross into a newer database.
+type hubGen struct {
+	id  uint64
+	sup *Super
+	ext *extHost
 }
 
-func (s *Server) currentExt() *extHost {
+func (s *Server) currentGen() *hubGen {
 	if s == nil {
 		return nil
 	}
-	s.restart.mu.Lock()
-	defer s.restart.mu.Unlock()
-	return s.ext
+	return s.gen.Load()
 }
 
-func (s *Server) setExt(ext *extHost) {
-	s.restart.mu.Lock()
-	s.ext = ext
-	s.restart.mu.Unlock()
+// Publish the replacement together with its shutdown state. beginRestart may
+// also run inside a business request that already holds haWriteMu for reading.
+func (s *Server) currentSuper() *Super {
+	if g := s.currentGen(); g != nil && g.sup != nil {
+		return g.sup
+	}
+	return nil
 }
 
-func (s *Server) setSuper(sup *Super) {
+func (s *Server) currentExt() *extHost {
+	if g := s.currentGen(); g != nil {
+		return g.ext
+	}
+	return nil
+}
+
+// setGen binds sup and ext into one generation and publishes them atomically.
+func (s *Server) setGen(sup *Super, ext *extHost) {
+	if s == nil {
+		return
+	}
+	if sup != nil && ext != nil {
+		sup.bindExt(ext)
+	}
 	s.restart.mu.Lock()
-	if s.restart.closed {
+	if s.restart.closed && sup != nil {
 		sup.beginShutdown()
 	}
-	s.sup = sup
+	var nextID uint64 = 1
+	if prev := s.gen.Load(); prev != nil {
+		nextID = prev.id + 1
+	}
+	s.gen.Store(&hubGen{id: nextID, sup: sup, ext: ext})
 	s.restart.mu.Unlock()
 	if sup != nil {
 		s.seen.attachDB(sup.db)
 		if sup.apns != nil {
 			sup.apns.authCheck = s.deviceActive
 		}
+		if s.herdr != nil {
+			s.herdr.onChange = func() {
+				sup.noteRecoveryTopologyChange()
+			}
+		}
 	}
-	s.herdr.onChange = func() {
-		sup.noteRecoveryTopologyChange()
+}
+
+func (s *Server) setExt(ext *extHost) {
+	if s == nil {
+		return
+	}
+	s.restart.mu.Lock()
+	var sup *Super
+	var nextID uint64 = 1
+	if prev := s.gen.Load(); prev != nil {
+		sup = prev.sup
+		nextID = prev.id + 1
+	}
+	if sup != nil && ext != nil {
+		sup.bindExt(ext)
+	}
+	s.gen.Store(&hubGen{id: nextID, sup: sup, ext: ext})
+	s.restart.mu.Unlock()
+}
+
+func (s *Server) setSuper(sup *Super) {
+	if s == nil {
+		return
+	}
+	s.restart.mu.Lock()
+	if s.restart.closed && sup != nil {
+		sup.beginShutdown()
+	}
+	var ext *extHost
+	var nextID uint64 = 1
+	if prev := s.gen.Load(); prev != nil {
+		ext = prev.ext
+		nextID = prev.id + 1
+	}
+	if sup != nil && ext != nil && sup.ext.Load() == nil && ext.sp == sup {
+		sup.bindExt(ext)
+	}
+	s.gen.Store(&hubGen{id: nextID, sup: sup, ext: ext})
+	s.restart.mu.Unlock()
+	if sup != nil {
+		s.seen.attachDB(sup.db)
+		if sup.apns != nil {
+			sup.apns.authCheck = s.deviceActive
+		}
+		if s.herdr != nil {
+			s.herdr.onChange = func() {
+				sup.noteRecoveryTopologyChange()
+			}
+		}
 	}
 }
 

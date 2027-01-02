@@ -222,7 +222,7 @@ func (s *Server) draftGoesTo(ctx context.Context, e *Entry, direct bool, to draf
 		comment := t.topic
 		if notice, ok := strings.CutPrefix(t.topic, "n-"); ok {
 			comment = ""
-			if n := s.ext.store.larkDocNotice(t.conv.ID, notice); n != nil {
+			if n := s.currentExt().store.larkDocNotice(t.conv.ID, notice); n != nil {
 				comment = n.CommentID
 			}
 		}
@@ -264,7 +264,7 @@ func (s *Server) draftGoesTo(ctx context.Context, e *Entry, direct bool, to draf
 // draftTopicRoot is the first message of the topic the linked message is a
 // comment in, "" when it is none.
 func (s *Server) draftTopicRoot(ctx context.Context, t draftTarget) (string, error) {
-	root, err := lookupMsgRootIDErr(s.ext.store.db, t.conv.ID, t.topic)
+	root, err := lookupMsgRootIDErr(s.currentExt().store.db, t.conv.ID, t.topic)
 	if err != nil || root != "" {
 		return root, err
 	}
@@ -339,8 +339,9 @@ func (s *Server) liveDraft(id string) (*Entry, error) {
 // had not said so yet. It returns the ref of the claimed send, "" for a message
 // without a draft.
 func (s *Server) claimDraft(ctx context.Context, c draftClaim, text string, to draftDest) (string, error) {
+	curSup := s.currentSuper()
 	id := strings.TrimSpace(c.ReminderEntryID)
-	s.sup.doubtAbandonedDraft(id)
+	curSup.doubtAbandonedDraft(id)
 	e, err := s.liveDraft(id)
 	if err != nil {
 		return "", err
@@ -359,7 +360,7 @@ func (s *Server) claimDraft(ctx context.Context, c draftClaim, text string, to d
 		if c.DraftDirect && !c.DraftRepliedSeen {
 			v, _ := s.draftView(id)
 			if !v.Replied && root != "" && s.repliedInTopic(ctx, e, root) {
-				s.sup.noteDraftReplied(id)
+				curSup.noteDraftReplied(id)
 				v.Replied = true
 			}
 			if v.Replied {
@@ -367,7 +368,7 @@ func (s *Server) claimDraft(ctx context.Context, c draftClaim, text string, to d
 			}
 		}
 	}
-	return s.sup.claimDraftSend(c, text)
+	return curSup.claimDraftSend(c, text)
 }
 
 // claimDraftSend takes a draft for one send of text and returns its ref. The
@@ -564,10 +565,11 @@ type draftTarget struct {
 }
 
 func (s *Server) draftTarget(href string) (draftTarget, bool) {
+	extHost := s.currentExt()
 	var t draftTarget
 	var ok bool
-	if t.ext, t.id, t.topic, ok = splitInboxLink(href); ok && s.ext != nil {
-		t.conv, _ = s.ext.store.conv(t.ext + ":" + t.id)
+	if t.ext, t.id, t.topic, ok = splitInboxLink(href); ok && extHost != nil {
+		t.conv, _ = extHost.store.conv(t.ext + ":" + t.id)
 	}
 	return t, ok
 }
@@ -616,7 +618,7 @@ func (s *Server) draftViewWithGitHub(id string, github *gitHubDraftItems) (draft
 	rem := e.InboxReminder
 	v := draftView{ID: e.ID, Rev: rem.Rev, Draft: rem.Draft, Send: rem.Send, Prior: prior}
 	t, ok := s.draftTarget(rem.Href)
-	if !ok || s.ext == nil {
+	if !ok || s.currentExt() == nil {
 		return v, true
 	}
 	v.Channel, v.Topic = t.ext, t.topic
@@ -640,13 +642,14 @@ func (e *Entry) draftSince(c InboxConv) time.Time {
 }
 
 func (s *Server) convDraftView(v *draftView, t draftTarget, e *Entry) {
+	extHost := s.currentExt()
 	c, since, rem := t.conv, e.draftSince(t.conv), e.InboxReminder
-	v.Conv, v.Kind, v.Name, v.Label = c.ID, c.Kind, orStr(c.Name, c.Chat), extLabelOrID(s.ext.manifest(c.Ext), c.Ext)
+	v.Conv, v.Kind, v.Name, v.Label = c.ID, c.Kind, orStr(c.Name, c.Chat), extLabelOrID(extHost.manifest(c.Ext), c.Ext)
 	if c.Kind == "doc" {
-		v.Sendable = c.Ext == larkxID && t.topic != "" && s.ext.showLarkDoc(c)
+		v.Sendable = c.Ext == larkxID && t.topic != "" && extHost.showLarkDoc(c)
 	} else {
-		sendAs, _, _ := s.ext.convSendCaps(c)
-		v.Sendable = sendAs != "none" && s.ext.setting(c.Ext).Enabled
+		sendAs, _, _ := extHost.convSendCaps(c)
+		v.Sendable = sendAs != "none" && extHost.setting(c.Ext).Enabled
 	}
 	if v.Sendable {
 		v.Footer = s.draftFooter(e, c.Ext)
@@ -675,7 +678,7 @@ func (s *Server) convDraftView(v *draftView, t draftTarget, e *Entry) {
 // repliedSince says whether you, or Duomu for you, answered message topic of c
 // after since, whatever came in later. Without a topic any answer counts.
 func (s *Server) repliedSince(c InboxConv, topic string, since time.Time) (bool, error) {
-	db := s.ext.store.db
+	db := s.currentExt().store.db
 	root, err := lookupMsgRootIDErr(db, c.ID, topic)
 	if err != nil {
 		return false, err
@@ -726,10 +729,11 @@ type gitHubDraftItems struct {
 }
 
 func (s *Server) gitHubDraftView(v *draftView, t draftTarget, e *Entry, view *gitHubDraftItems) {
+	extHost := s.currentExt()
 	v.Label, v.Name, v.Replied = "GitHub", t.id, !e.InboxReminder.RepliedAt.IsZero()
 	if !view.loaded {
 		view.loaded = true
-		ch := s.ext.inboxItemChannels(context.Background())[managedGitHubID]
+		ch := extHost.inboxItemChannels(context.Background())[managedGitHubID]
 		if ch.On && len(ch.View) != 0 {
 			if err := json.Unmarshal(ch.View, view); err != nil {
 				log.Printf("draft %s: read GitHub items: %v", v.ID, err)
@@ -743,7 +747,7 @@ func (s *Server) gitHubDraftView(v *draftView, t draftTarget, e *Entry, view *gi
 			continue
 		}
 		v.Conv, v.Name, v.Login = it.ID, ref, view.Login
-		v.Sendable = it.DoneAt == "" && !s.ext.setting(managedGitHubID).NoWrites
+		v.Sendable = it.DoneAt == "" && !extHost.setting(managedGitHubID).NoWrites
 		if it.At.After(e.At) {
 			mine := it.Actor == view.Login
 			v.Replied, v.Newer = v.Replied || mine, !mine
@@ -881,7 +885,7 @@ func (s *Server) checkDraftComment(ctx context.Context, ext string, claim draftC
 			At    time.Time `json:"at"`
 		} `json:"activity"`
 	}
-	out, err := s.ext.Call(ctx, ext, extproto.MInboxItemsDetail, to)
+	out, err := s.currentExt().Call(ctx, ext, extproto.MInboxItemsDetail, to)
 	if err == nil {
 		err = json.Unmarshal(out, &detail)
 	}
@@ -898,7 +902,7 @@ func (s *Server) checkDraftComment(ctx context.Context, ext string, claim draftC
 	if claim.DraftDirect && !claim.DraftRepliedSeen {
 		for _, a := range detail.Activity {
 			if !a.At.Before(since) && strings.EqualFold(a.Actor, to.Login) {
-				s.sup.noteDraftReplied(id)
+				s.currentSuper().noteDraftReplied(id)
 				return errDraftReplied
 			}
 		}
@@ -941,13 +945,14 @@ func draftCallError(id string, err error, confirmed bool, refused func(error) bo
 // settleDraftCall settles the send ref, which carried footer, by what
 // draftCallError made of its answer.
 func (s *Server) settleDraftCall(id, ref, footer string, err error) {
+	curSup := s.currentSuper()
 	switch {
 	case err == nil:
-		s.sup.settleDraftSend(id, ref, draftSend{State: draftSent, Footer: footer})
+		curSup.settleDraftSend(id, ref, draftSend{State: draftSent, Footer: footer})
 	case extproto.IsCode(err, extproto.ErrUncertain):
-		s.sup.settleDraftSend(id, ref, draftSend{State: draftUncertain})
+		curSup.settleDraftSend(id, ref, draftSend{State: draftUncertain})
 	default:
-		s.sup.settleDraftSend(id, ref, draftSend{State: draftFailed, Error: err.Error()})
+		curSup.settleDraftSend(id, ref, draftSend{State: draftFailed, Error: err.Error()})
 	}
 }
 
@@ -962,15 +967,16 @@ type outDraft struct{ Entry, Ref, Footer string }
 // carry now: the source rule's switch, or without a rule the extension's own,
 // and the shared template. "" when it goes without one.
 func (s *Server) draftFooter(e *Entry, ext string) string {
+	curSup := s.currentSuper()
 	rem := e.InboxReminder
-	if rem.WatchRuleID != "" && s.sup.resolveWatchNoAIFooter(rem.WatchRuleID, rem.WatchNoAIFooter) {
+	if rem.WatchRuleID != "" && curSup.resolveWatchNoAIFooter(rem.WatchRuleID, rem.WatchNoAIFooter) {
 		return ""
 	}
 	started := time.Time{}
 	if !rem.Run.StartedAt.IsZero() { // the time spent drafting, however long the draft waited since
-		started = s.sup.now().Add(-e.At.Sub(rem.Run.StartedAt))
+		started = curSup.now().Add(-e.At.Sub(rem.Run.StartedAt))
 	}
-	return s.ext.renderExtFooter(ext, rem.Run, rem.By, started)
+	return s.currentExt().renderExtFooter(ext, rem.Run, rem.By, started)
 }
 
 // directDraftFooter is draftFooter for a send of message id from the chat; the
@@ -986,7 +992,7 @@ func (s *Server) directDraftFooter(id, ext string) string {
 // draftRun supplies the footer and the original Feishu request, even when
 // the dedicated worker left the draft without quoting an event.
 func (s *Server) draftRun(r *http.Request, ref string) (runInfo, string, string) {
-	sp := s.sup
+	sp := s.currentSuper()
 	var t, report *Trigger
 	var writer *Worker
 	bc, bound, _ := s.boundCaller(r)

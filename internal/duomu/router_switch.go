@@ -68,7 +68,7 @@ func (s *Server) superSwitchAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	target := sp.routerSelectionLocked(req)
 	sp.mu.Unlock()
@@ -76,7 +76,7 @@ func (s *Server) superSwitchAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) superRestartWithHandover(w http.ResponseWriter, r *http.Request) {
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	target := sp.routerRestartSelectionLocked()
 	sp.mu.Unlock()
@@ -98,7 +98,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	fail := func(status int, message string) {
 		writeJSON(w, status, map[string]string{"error": message})
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	if err := s.validateRouterSelection(ctx, target); err != nil {
 		fail(http.StatusBadRequest, err.Error())
 		return

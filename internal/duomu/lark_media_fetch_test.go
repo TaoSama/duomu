@@ -583,7 +583,7 @@ func newLarkDeliveryTestHub(t *testing.T) (*fakeHerdr, *Super, *extHost, *fakePa
 	sp := newRouterTestSuper(t, f)
 	t.Setenv("DUOMU_HOME", sp.dir)
 	host := newExtHost(sp.s, sp, sp.dir)
-	sp.s.ext = host
+	sp.s.setExt(host)
 	pane := f.panes[f.add("router", routerLabel, routerName, "claude", sp.routerDir())]
 	pane.sim = true
 	return f, sp, host, pane

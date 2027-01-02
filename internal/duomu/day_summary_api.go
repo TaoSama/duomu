@@ -144,7 +144,7 @@ func (sp *Super) daySummaryHref(href string) string {
 }
 
 func (s *Server) daySummaryDay(w http.ResponseWriter, date string) (daySummaryDay, bool) {
-	at, err := time.ParseInLocation(daySummaryDateLayout, date, s.sup.now().Location())
+	at, err := time.ParseInLocation(daySummaryDateLayout, date, s.currentSuper().now().Location())
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "date must be YYYY-MM-DD"})
 		return daySummaryDay{}, false
@@ -153,7 +153,7 @@ func (s *Server) daySummaryDay(w http.ResponseWriter, date string) (daySummaryDa
 }
 
 func (s *Server) writeDaySummaryView(w http.ResponseWriter, r *http.Request, status int, day daySummaryDay, lang string) {
-	v, err := s.sup.daySummaryView(r.Context(), day, lang)
+	v, err := s.currentSuper().daySummaryView(r.Context(), day, lang)
 	if err != nil {
 		s.failDaySummary(w, err)
 		return
@@ -168,14 +168,15 @@ func (s *Server) failDaySummary(w http.ResponseWriter, err error) {
 }
 
 func (s *Server) wbDaySummary(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	day, ok := s.daySummaryDay(w, r.URL.Query().Get("date"))
 	if !ok {
 		return
 	}
 	lang := daySummaryLangOf(r.URL.Query().Get("lang"))
 	// The language lives in the browser; automatic writes use the last one seen.
-	if s.sup.checkRouterWritable() == nil && s.ext.store.kv(daySummaryLangKV) != lang {
-		s.ext.store.setKV(daySummaryLangKV, lang)
+	if s.currentSuper().checkRouterWritable() == nil && extHost.store.kv(daySummaryLangKV) != lang {
+		extHost.store.setKV(daySummaryLangKV, lang)
 	}
 	s.writeDaySummaryView(w, r, http.StatusOK, day, lang)
 }
@@ -201,7 +202,7 @@ func (s *Server) wbDaySummaryRefresh(w http.ResponseWriter, r *http.Request) {
 	refuse := func(status int, code, reason string) {
 		writeJSON(w, status, map[string]any{"code": code, "error": daySummaryReasons[lang][reason]})
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	if sp.checkRouterWritable() != nil {
 		refuse(http.StatusConflict, "read_only", "read_only")
 		return
@@ -224,7 +225,7 @@ func (s *Server) wbDaySummaryRefresh(w http.ResponseWriter, r *http.Request) {
 		s.writeDaySummaryView(w, r, http.StatusAccepted, day, lang)
 		return
 	}
-	s.ext.store.setKV(daySummaryLangKV, lang)
+	s.currentExt().store.setKV(daySummaryLangKV, lang)
 	items, err := sp.daySummaryItems(r.Context(), day)
 	if err != nil {
 		s.failDaySummary(w, err)
@@ -266,14 +267,14 @@ type daySummaryModelView struct {
 }
 
 func (s *Server) daySummaryModelView() daySummaryModelView {
-	v := daySummaryModelView{daySummaryChoice: s.sup.daySummaryChoice(), State: "ready", Code: s.daySummaryModel().missing, Providers: []daySummaryOption{}}
+	v := daySummaryModelView{daySummaryChoice: s.currentSuper().daySummaryChoice(), State: "ready", Code: s.daySummaryModel().missing, Providers: []daySummaryOption{}}
 	switch {
 	case v.daySummaryChoice == (daySummaryChoice{}):
 		v.State = "unset"
 	case v.Code != "":
 		v.State = "unavailable"
 	}
-	for _, p := range s.ext.smallModel.listProviders() {
+	for _, p := range s.currentExt().smallModel.listProviders() {
 		if p.HasAPIKey && len(p.Models) > 0 {
 			v.Providers = append(v.Providers, daySummaryOption{p.ID, p.Name, p.Models})
 		}
@@ -301,14 +302,14 @@ func (s *Server) wbDaySummarySetModel(w http.ResponseWriter, r *http.Request) {
 	}
 	raw, err := json.Marshal(choice)
 	if err == nil {
-		err = s.ext.store.writeKV(daySummaryModelKV, string(raw))
+		err = s.currentExt().store.writeKV(daySummaryModelKV, string(raw))
 	}
 	if err != nil {
 		log.Printf("day summary: save the chosen model: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "保存失败"})
 		return
 	}
-	s.sup.daySummaryChanged()
+	s.currentSuper().daySummaryChanged()
 	writeJSON(w, http.StatusOK, s.daySummaryModelView())
 }
 
@@ -321,7 +322,7 @@ func (s *Server) wbDaySummaryDismiss(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	row, err := sp.loadDaySummary(r.Context(), day.date)
 	if err != nil {
 		s.failDaySummary(w, err)

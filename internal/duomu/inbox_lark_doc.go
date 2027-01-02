@@ -35,7 +35,7 @@ func docError(w http.ResponseWriter, status int, msg, code string) {
 
 func (s *Server) callLarkDoc(ctx context.Context, c InboxConv, req extproto.LarkDocRequest) (extproto.LarkDocResult, error) {
 	var result extproto.LarkDocResult
-	run := s.ext.run(larkxID)
+	run := s.currentExt().run(larkxID)
 	if run == nil || !run.running() {
 		return result, extproto.Errorf("offline", "飞书文档详情暂不可用")
 	}
@@ -72,7 +72,8 @@ func larkDocURL(raw string) string {
 }
 
 func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c InboxConv) {
-	if !s.ext.showLarkDoc(c) {
+	extHost := s.currentExt()
+	if !extHost.showLarkDoc(c) {
 		docError(w, http.StatusNotFound, "找不到这个文档", "")
 		return
 	}
@@ -86,9 +87,9 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 			}
 			out["read_error"] = err.Error()
 		}
-		c, _ = s.ext.store.conv(c.ID)
+		c, _ = extHost.store.conv(c.ID)
 	}
-	notices := s.ext.store.larkDocNotices(c.ID)
+	notices := extHost.store.larkDocNotices(c.ID)
 	for i := range notices {
 		notices[i].Avatar = s.docAvatarPath(c.ID, notices[i].Avatar)
 	}
@@ -99,7 +100,7 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 	}
 	result := extproto.LarkDocResult{Status: "notifications_only"}
 	detail := map[string]any{
-		"version": 1, "read_back": c.Doc != nil && s.ext.larkDocReadBack(), "no_footer": s.ext.extNoFooter(c.Ext),
+		"version": 1, "read_back": c.Doc != nil && extHost.larkDocReadBack(), "no_footer": s.currentExt().extNoFooter(c.Ext),
 	}
 	if c.Doc != nil {
 		detail["url"], detail["type"] = larkDocURL(c.Doc.URL), c.Doc.Type
@@ -122,7 +123,7 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 	} else if source := legacyLarkDocURL(c.Preview); source != "" {
 		detail["url"] = source
 	}
-	ai, err := s.ext.docAIView(c, result.Target != nil)
+	ai, err := extHost.docAIView(c, result.Target != nil)
 	if err != nil {
 		log.Printf("inbox: read document AI status: %v", err)
 	}
@@ -155,6 +156,8 @@ func larkDocErrorCode(err error) string {
 }
 
 func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
+	extHost := s.currentExt()
 	var body struct {
 		ID         string        `json:"id"`
 		Proof      string        `json:"proof"`
@@ -170,8 +173,8 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	c, ok := s.ext.store.conv(body.ID)
-	if !ok || c.Kind != "doc" || c.Ext != larkxID || !s.ext.showLarkDoc(c) {
+	c, ok := extHost.store.conv(body.ID)
+	if !ok || c.Kind != "doc" || c.Ext != larkxID || !extHost.showLarkDoc(c) {
 		docError(w, http.StatusNotFound, "找不到这个文档", "")
 		return
 	}
@@ -188,7 +191,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 	}
 	var notice *extproto.LarkDocNotice
 	if req.Notice != "" {
-		notice = s.ext.store.larkDocNotice(c.ID, req.Notice)
+		notice = extHost.store.larkDocNotice(c.ID, req.Notice)
 		if notice == nil {
 			docError(w, http.StatusNotFound, "找不到这条文档通知", "")
 			return
@@ -205,9 +208,9 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 				s.writeLarkDocFailure(w, req.Action, err)
 				return
 			}
-			c, _ = s.ext.store.conv(c.ID)
+			c, _ = extHost.store.conv(c.ID)
 		}
-		view, err := s.ext.docAIView(c, true)
+		view, err := extHost.docAIView(c, true)
 		if err != nil {
 			log.Printf("inbox: read document AI status: %v", err)
 			s.writeLarkDocFailure(w, req.Action, err)
@@ -220,7 +223,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 			docError(w, http.StatusBadRequest, "请选择一条文档通知", "")
 			return
 		}
-		if err := s.ext.store.markLarkDoc(c.ID, req.Notice, nil); err != nil {
+		if err := extHost.store.markLarkDoc(c.ID, req.Notice, nil); err != nil {
 			log.Printf("inbox: mark document notice seen: %v", err)
 			docError(w, http.StatusInternalServerError, "未能标为已读", "")
 			return
@@ -228,7 +231,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]int{"read": 1})
 		return
 	case "read":
-		if c.Doc == nil || notice == nil || !notice.Unread || !s.ext.larkDocReadBack() {
+		if c.Doc == nil || notice == nil || !notice.Unread || !extHost.larkDocReadBack() {
 			docError(w, http.StatusConflict, "这条通知无法同步为飞书已读", "")
 			return
 		}
@@ -244,7 +247,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		case body.DraftDirect:
 			footer = s.directDraftFooter(body.ReminderEntryID, c.Ext)
 		case body.AIFooter:
-			footer = s.ext.inboxAIFooter(c, s.sup.routerRunInfo())
+			footer = extHost.inboxAIFooter(c, curSup.routerRunInfo())
 		}
 		if req.Text = docDraftText(req.Text, footer); larkCredentialType(req.Text) != "" {
 			docError(w, http.StatusBadRequest, "回复内容或目标无效", "")
@@ -283,7 +286,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 				docError(w, http.StatusForbidden, errLarkCredential.Error(), "")
 				return
 			}
-		} else if req.Text != text && req.Text != docDraftText(text, s.ext.inboxAIFooter(c, s.sup.routerRunInfo())) {
+		} else if req.Text != text && req.Text != docDraftText(text, extHost.inboxAIFooter(c, curSup.routerRunInfo())) {
 			writeDraftError(w, errDraftChanged)
 			return
 		}
@@ -337,7 +340,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 			docError(w, http.StatusBadGateway, errLarkDocReadSync.Error(), "uncertain")
 			return
 		}
-		if err := s.ext.store.updateLarkDocRead(c.ID, req.Notice, nil, true); err != nil {
+		if err := extHost.store.updateLarkDocRead(c.ID, req.Notice, nil, true); err != nil {
 			log.Printf("inbox: save document read state: %v", err)
 			docError(w, http.StatusInternalServerError, "飞书已读已确认，Duomu 未能保存已读状态", "")
 			return
@@ -412,21 +415,23 @@ func (st *extStore) purgeLarkDocSearch(account string, otherAccounts bool) {
 }
 
 func (s *Server) clearLarkDocSearchOnRevocation(c InboxConv, code string) {
+	extHost := s.currentExt()
 	if c.Doc == nil {
 		return
 	}
 	switch code {
 	case "account_mismatch":
-		s.ext.store.purgeLarkDocSearch(c.Doc.Account, false)
+		extHost.store.purgeLarkDocSearch(c.Doc.Account, false)
 	case "permission":
-		if _, err := s.ext.store.db.Exec(`DELETE FROM ext_msgs WHERE conv=? AND id LIKE 'doc-content:%'`, c.ID); err != nil {
+		if _, err := extHost.store.db.Exec(`DELETE FROM ext_msgs WHERE conv=? AND id LIKE 'doc-content:%'`, c.ID); err != nil {
 			log.Printf("inbox: remove unavailable document search entries: %v", err)
 		}
 	}
 }
 
 func (s *Server) cacheLarkDocSearch(c InboxConv, comments []extproto.LarkDocComment) {
-	run := s.ext.run(larkxID)
+	extHost := s.currentExt()
+	run := extHost.run(larkxID)
 	if c.Doc == nil || run == nil || len(comments) == 0 {
 		return
 	}
@@ -435,7 +440,7 @@ func (s *Server) cacheLarkDocSearch(c InboxConv, comments []extproto.LarkDocComm
 	if run.status.AccountID != c.Doc.Account {
 		return
 	}
-	st := s.ext.store
+	st := extHost.store
 	tx, err := st.db.Begin()
 	if err != nil {
 		log.Printf("inbox: begin document search update: %v", err)

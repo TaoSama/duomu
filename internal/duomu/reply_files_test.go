@@ -56,10 +56,10 @@ func newReplyFilesTestHarness(t *testing.T) *replyFilesTestHarness {
 	s.herdr.attach(machine)
 	s.herdr.detach(machine.ID, machine)
 	s.auths.devices[hashToken("node-token")] = &Device{ID: machine.ID, Kind: "machine"}
-	s.sup = &Super{s: s, db: db, dir: dir, st: st}
+	s.setSuper(&Super{s: s, db: db, dir: dir, st: st})
 	t.Cleanup(func() {
-		s.sup.stopRouterViewProbe()
-		rs := &s.sup.rsync
+		s.currentSuper().stopRouterViewProbe()
+		rs := &s.currentSuper().rsync
 		rs.mu.Lock()
 		rs.again = false
 		rs.stopTimerLocked()
@@ -67,16 +67,16 @@ func newReplyFilesTestHarness(t *testing.T) *replyFilesTestHarness {
 		rs.run.Lock()
 		rs.run.Unlock()
 	})
-	routerToken := launchRouterTokenForTest(t, s.sup, machine.ID)
+	routerToken := launchRouterTokenForTest(t, s.currentSuper(), machine.ID)
 	const remoteRouterCwd = "/work/router"
-	s.sup.rsync.mu.Lock()
-	s.sup.rsync.machine = machine.ID
-	s.sup.rsync.dir = remoteRouterCwd
-	s.sup.rsync.mu.Unlock()
-	s.sup.mu.Lock()
-	routerSession := s.sup.routerLaunchLocked().CallerID
-	routerAgentName := s.sup.routerAgentLocked()
-	s.sup.mu.Unlock()
+	s.currentSuper().rsync.mu.Lock()
+	s.currentSuper().rsync.machine = machine.ID
+	s.currentSuper().rsync.dir = remoteRouterCwd
+	s.currentSuper().rsync.mu.Unlock()
+	s.currentSuper().mu.Lock()
+	routerSession := s.currentSuper().routerLaunchLocked().CallerID
+	routerAgentName := s.currentSuper().routerAgentLocked()
+	s.currentSuper().mu.Unlock()
 	remoteHerdr.ws["router-workspace"] = routerLabel
 	remoteHerdr.panes["router-pane"] = &fakePane{
 		ws:      "router-workspace",
@@ -191,9 +191,9 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 	if len(view.Entries) == 0 || !slices.Equal(view.Entries[0].Files, want) || strings.Contains(rec.Body.String(), "file body kept on disk") {
 		t.Fatalf("unexpected snapshot: %s", rec.Body)
 	}
-	s.sup.mu.Lock()
-	err = s.sup.flushLocked()
-	s.sup.mu.Unlock()
+	s.currentSuper().mu.Lock()
+	err = s.currentSuper().flushLocked()
+	s.currentSuper().mu.Unlock()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +218,7 @@ func TestChatReplyFilesRouterSyncBeforeOnlineReply(t *testing.T) {
 	// Force background routerSync to inspect the newly-online machine before the
 	// router-authenticated reply arrives, invalidating the offline epoch=0 cache
 	// and exercising fanOutSnapshotWithCached("agent.list", "node-1").
-	_ = h.s.sup.syncRouter(context.Background())
+	_ = h.s.currentSuper().syncRouter(context.Background())
 
 	payload, err := json.Marshal(map[string]any{"text": "[Notes](/work/notes.md)", "thread": "chat:other", "cwd": "relative/project"})
 	if err != nil {

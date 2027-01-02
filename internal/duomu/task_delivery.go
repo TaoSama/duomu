@@ -152,7 +152,7 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	sp := s.sup
+	sp := s.currentSuper()
 	task, worker, binding, err := sp.taskDeliverySnapshot(path)
 	if errors.Is(err, errTaskMissing) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "找不到任务"})
@@ -309,7 +309,7 @@ func (s *Server) captureTaskDelivery(ctx context.Context, update *TaskUpdate) {
 	if update.Worker == "" {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	worker := workerDeliveryIdentity(sp.st.Workers[update.Worker])
 	current := sp.st.TaskFollowups[update.Path]

@@ -62,6 +62,8 @@ func larkThreadSender(t *Trigger) string {
 type larkThreadKey struct{ id, conv, root, source string }
 
 func (s *Server) larkThreadSummaries(threads []Thread) map[string]larkThreadSummary {
+	curSup := s.currentSuper()
+	extHost := s.currentExt()
 	out := map[string]larkThreadSummary{}
 	var keys []larkThreadKey
 	for _, th := range threads {
@@ -71,13 +73,13 @@ func (s *Server) larkThreadSummaries(threads []Thread) map[string]larkThreadSumm
 		}
 		keys = append(keys, larkThreadKey{th.ID, convID, topicOf(th.ID), extThreadPrefix + ext})
 	}
-	meta, err := larkThreadMetadata(s.sup.db, keys)
+	meta, err := larkThreadMetadata(curSup.db, keys)
 	if err != nil {
 		log.Printf("lark thread metadata: %v", err)
 	}
 	for _, key := range keys {
-		conv, _ := s.ext.store.conv(key.conv)
-		conv = s.ext.displayConversation(conv)
+		conv, _ := extHost.store.conv(key.conv)
+		conv = extHost.displayConversation(conv)
 		view := larkThreadSummary{Name: cmp.Or(conv.Name, "飞书会话"), IsTopic: key.root != ""}
 		first, root := meta[key.id].first, meta[key.id].root
 		if first != nil && (conv.Kind == chatGroup || view.IsTopic) {
@@ -91,7 +93,7 @@ func (s *Server) larkThreadSummaries(threads []Thread) map[string]larkThreadSumm
 		}
 		out[key.id] = view
 	}
-	latest, err := larkThreadTimes(s.sup.db, keys)
+	latest, err := larkThreadTimes(curSup.db, keys)
 	if err != nil {
 		log.Printf("lark thread latest message: %v", err)
 	}
@@ -221,7 +223,7 @@ func larkThreadTimes(db *sql.DB, keys []larkThreadKey) (map[string]time.Time, er
 
 func (s *Server) larkThreadMessages(key larkThreadKey) ([]larkThreadMessage, error) {
 	var requests []*Trigger
-	if err := loadRows(s.sup.db, `SELECT data FROM triggers WHERE thread = ? AND source = ? ORDER BY n DESC LIMIT ?`,
+	if err := loadRows(s.currentSuper().db, `SELECT data FROM triggers WHERE thread = ? AND source = ? ORDER BY n DESC LIMIT ?`,
 		func(t *Trigger) { requests = append(requests, t) }, key.id, key.source, showThreadPage); err != nil {
 		return nil, err
 	}
@@ -254,7 +256,7 @@ func (s *Server) larkThreadMessages(key larkThreadKey) ([]larkThreadMessage, err
 		AND (NULLIF(json_extract(data, '$.reply_to'), '') IN (?` + strings.Repeat(",?", len(refs)-1) +
 		`) OR json_extract(data, '$.trigger') IN (?` + strings.Repeat(",?", len(ids)-1) + `))
 		ORDER BY at DESC LIMIT ?`
-	err := loadRows(s.ext.store.db, q, func(o *OutboxItem) {
+	err := loadRows(s.currentExt().store.db, q, func(o *OutboxItem) {
 		text := strings.TrimSpace(strings.TrimSuffix(o.Text, "\n\n"+o.Footer))
 		if text == "" {
 			return

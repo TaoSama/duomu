@@ -108,7 +108,7 @@ func TestExtensionAlertRetryRestartAndDisable(t *testing.T) {
 	}
 	// Rebuild both the incident monitor and the dismissal cache from storage.
 	h.sp = &Super{s: h.s, db: h.sp.db, st: defaultState()}
-	h.s.sup = h.sp
+	h.s.setSuper(h.sp)
 	h.alertViews.Store(nil)
 	m = h.loadExtensionAlerts()
 	if len(sample(extInstalling, 9)) != 0 {

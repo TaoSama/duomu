@@ -237,7 +237,7 @@ func (r kbGroupRig) chat(name, kind, title string) {
 // gave it that name.
 func (r kbGroupRig) conv(name, kind, title string, named bool) {
 	c := &InboxConv{ID: "larkx:" + name, Ext: larkxID, Chat: name, Name: title, Named: named, Kind: kind}
-	st := r.sp.s.ext.store
+	st := r.sp.s.currentExt().store
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.convs[c.ID] = c
@@ -262,7 +262,7 @@ func (r kbGroupRig) mark(reason string) {
 	if err != nil {
 		r.Fatal(err)
 	}
-	units, err := kbGroupUnits(r.Context(), r.sp.db, time.Now(), policy, func(ref string) string { return r.sp.s.ext.kbGroupNames()[ref] })
+	units, err := kbGroupUnits(r.Context(), r.sp.db, time.Now(), policy, func(ref string) string { return r.sp.s.currentExt().kbGroupNames()[ref] })
 	if err != nil {
 		r.Fatal(err)
 	}
@@ -376,9 +376,9 @@ func TestKBGroupSearchFailsClosed(t *testing.T) {
 		{name: "unknown sender", change: asks(larkRequest{Actor: larkUnknown, OtherTrigger: true, Sender: kbGroupTestInsider})},
 		{name: "not by the word for others", change: asks(larkRequest{Actor: larkMember, Sender: kbGroupTestInsider})},
 		{name: "department unknown", change: func(r kbGroupRig) {
-			r.sp.s.ext.mu.Lock()
-			defer r.sp.s.ext.mu.Unlock()
-			delete(r.sp.s.ext.runs, larkxID)
+			r.sp.s.currentExt().mu.Lock()
+			defer r.sp.s.currentExt().mu.Unlock()
+			delete(r.sp.s.currentExt().runs, larkxID)
 		}},
 		{name: "a comment in a document", change: asks(larkRequest{Actor: larkMember, OtherTrigger: true, Sender: kbGroupTestInsider, Doc: &larkDocReplyRoute{}})},
 		{name: "nothing being answered", change: func(r kbGroupRig) { r.worker.ConvTrigger = "" }},
@@ -448,14 +448,14 @@ func TestKBGroupSearchOnAnotherComputer(t *testing.T) {
 	node.mu.RLock()
 	remote := &Super{s: sp.s, db: node.engine.db, kb: node.engine}
 	node.mu.RUnlock()
-	sp.s.ext = &extHost{store: &extStore{convs: map[string]*InboxConv{}}}
+	sp.s.setExt(&extHost{store: &extStore{convs: map[string]*InboxConv{}}})
 	r := kbGroupRig{T: t, sp: remote}
 	r.exec(`INSERT INTO kv(k,v) VALUES(?,?)`, kbGroupSettingsKey, `{"block":[{"text":"丙丁","mention":true}]}`)
 	r.chat("open", "group", "周会群")
 	r.project("clean", "压测", [2]string{kbGroupChatID("open"), "压测通过"})
 	r.mark("")
 
-	groups := sp.s.ext.kbGroupNames()
+	groups := sp.s.currentExt().kbGroupNames()
 	reply, err := sp.s.kbGroupLookup(t.Context(), kbGroupQuery{Groups: groups, Query: "压测", Block: []kbGroupBlock{{Text: "丙丁", Mention: true}}})
 	if err != nil || len(reply.Results) != 1 || reply.Results[0].Text != "压测通过" {
 		t.Fatalf("reply = %+v, %v", reply, err)
@@ -540,7 +540,7 @@ func TestKBGroupInspectEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	units, err := kbGroupUnits(r.Context(), r.sp.db, time.Now(), policy, func(ref string) string { return r.sp.s.ext.kbGroupNames()[ref] })
+	units, err := kbGroupUnits(r.Context(), r.sp.db, time.Now(), policy, func(ref string) string { return r.sp.s.currentExt().kbGroupNames()[ref] })
 	if err != nil {
 		t.Fatal(err)
 	}

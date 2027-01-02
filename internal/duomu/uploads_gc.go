@@ -1360,10 +1360,10 @@ func collectSuperUploadRefs(sp *Super, idx *uploadDiskIndex, out map[string]stru
 }
 
 func collectExtDraftUploadRefs(sp *Super, idx *uploadDiskIndex, out map[string]struct{}) {
-	if sp == nil || sp.s == nil || sp.s.ext == nil || idx.len() == 0 {
+	if sp == nil || sp.s == nil || sp.extHost() == nil || idx.len() == 0 {
 		return
 	}
-	h := sp.s.ext
+	h := sp.extHost()
 	h.draftMu.Lock()
 	var texts []string
 	for _, d := range h.drafts {
@@ -2081,6 +2081,7 @@ type uploadsGCRequest struct {
 // still executes a safe read-only dry-run; apply=true with dry_run=true returns
 // 400 Bad Request.
 func (s *Server) superUploadsGC(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	var req uploadsGCRequest
 	if r.Body != nil && r.ContentLength != 0 {
 		if !decode(w, r, &req) {
@@ -2093,7 +2094,7 @@ func (s *Server) superUploadsGC(w http.ResponseWriter, r *http.Request) {
 	}
 	dryRun := !req.Apply
 
-	opts := defaultUploadsGCOpts(s.sup.dir)
+	opts := defaultUploadsGCOpts(curSup.dir)
 	opts.DryRun = dryRun
 	opts.Reason = "api"
 	if g := strings.TrimSpace(req.Grace); g != "" {
@@ -2121,7 +2122,7 @@ func (s *Server) superUploadsGC(w http.ResponseWriter, r *http.Request) {
 		opts.SampleLimit = min(req.SampleLimit, 50)
 	}
 
-	rep, err := s.sup.RunUploadsGC(r.Context(), opts)
+	rep, err := curSup.RunUploadsGC(r.Context(), opts)
 	if err != nil {
 		if errors.Is(err, errUploadsGCRunning) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})

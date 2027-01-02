@@ -244,7 +244,7 @@ func TestAttentionSummaryMetricsAndWindows(t *testing.T) {
 func TestSuperAttentionSummaryHTTP(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	sp := &Super{st: defaultState(), nowFn: func() time.Time { return now }}
-	s := &Server{sup: sp}
+	s := withTestSuper(&Server{}, sp)
 
 	for _, tc := range []struct {
 		name     string

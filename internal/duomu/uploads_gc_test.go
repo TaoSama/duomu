@@ -488,7 +488,7 @@ func TestUploadsGCHTTPAPIAuthAndSafety(t *testing.T) {
 
 	srv := &Server{token: "master-tok", home: dir}
 	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}, searchHashes: map[string]string{}, startedAt: now}
-	srv.sup = sp
+	srv.setSuper(sp)
 	srv.auths = newAuth(db, "master-tok")
 
 	// Machine token must be rejected (403) on /api/super/uploads/gc.

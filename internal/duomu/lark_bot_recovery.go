@@ -22,14 +22,14 @@ func (sp *Super) notifyRouterRecoveryLocked(e *Entry) {
 		sp.notifyBuf = append(sp.notifyBuf, notice{tone: "error", text: e.Text, routerEntry: e.ID, routerUrgent: true})
 		go sp.sendNotificationsNow()
 	}
-	if sp.s != nil && sp.s.ext != nil {
+	if sp.s != nil && sp.extHost() != nil {
 		go func(h *extHost, entryID string) {
 			ctx, cancel := context.WithTimeout(context.Background(), extCallWait)
 			defer cancel()
 			if err := h.queueRouterRecoveryCard(ctx, entryID); err != nil {
 				log.Printf("notify lark router recovery: %v", err)
 			}
-		}(sp.s.ext, e.ID)
+		}(sp.extHost(), e.ID)
 	}
 }
 

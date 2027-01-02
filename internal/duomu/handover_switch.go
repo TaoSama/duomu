@@ -298,6 +298,7 @@ func (s *Server) switchAgentHandover(ctx context.Context, req agentSwitchRequest
 // HTTP request disconnected during the commit phase so the user can see the
 // created pane or failure in activity logs instead of an invisible transition.
 func (s *Server) recordDisconnectedHandover(reqCtx context.Context, src *agentSwitchSource, targetKind, targetMachine string, status int, payload map[string]any, herr *handoverError) {
+	curSup := s.currentSuper()
 	if reqCtx == nil || reqCtx.Err() == nil {
 		return
 	}
@@ -333,8 +334,8 @@ func (s *Server) recordDisconnectedHandover(reqCtx context.Context, src *agentSw
 		}
 		log.Printf("handover: disconnected commit succeeded (%s -> %s on %s, pane=%s)", src.fullID, targetKind, orStr(targetMachine, "hub"), paneID)
 	}
-	if s.sup != nil && s.sup.db != nil {
-		if err := s.sup.recordActivityLog(ActivityLogInput{
+	if curSup != nil && s.currentSuper().db != nil {
+		if err := curSup.recordActivityLog(ActivityLogInput{
 			Category: category,
 			Kind:     "handover_switch",
 			Severity: severity,

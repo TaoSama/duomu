@@ -55,7 +55,7 @@ func TestProjectPathsFromSessionMachine(t *testing.T) {
 	h, machine := remoteNode(t, f, node.NodeRoutes(), true)
 	s := lifecycleFixture(t)
 	s.herdr = h
-	s.sup.st = &State{}
+	s.currentSuper().st = &State{}
 	installTitleCacheForTest(t, "", &titleCache{})
 	installTitleCacheForTest(t, machine.ID, &titleCache{})
 	resetGlobalHistory(t)

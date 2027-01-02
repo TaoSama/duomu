@@ -161,12 +161,12 @@ func (rt smallModelFailoverRuntime) clone() smallModelFailoverRuntime {
 }
 
 type smallModelProbeOutcome struct {
-	status       string
-	latencyMs    int64
-	errSummary   string
-	cooldownEnd  time.Time
-	err          error
-	configEpoch  uint64
+	status      string
+	latencyMs   int64
+	errSummary  string
+	cooldownEnd time.Time
+	err         error
+	configEpoch uint64
 }
 
 type smallModelProbeFlight struct {
@@ -403,23 +403,43 @@ func (sm *smallModelHost) reboundClockRollbackLocked(now time.Time) bool {
 }
 
 func (sm *smallModelHost) loadFailoverLocked() {
+	if err := sm.loadFailoverLockedWithMode(false); err != nil {
+		log.Printf("small-model: load failover: %v", err)
+	}
+}
+
+func (sm *smallModelHost) loadFailoverLockedWithMode(strictDecode bool) error {
 	sm.failoverPolicy = defaultSmallModelFailoverPolicy()
 	sm.failoverRuntime = smallModelFailoverRuntime{}
 	if sm.h == nil || sm.h.store == nil {
-		return
+		return nil
 	}
-	if raw := sm.h.store.kv(smallModelFailoverPolicyKVKey); raw != "" {
+	rawPolicy, err := sm.h.store.readKV(smallModelFailoverPolicyKVKey)
+	if err != nil {
+		return fmt.Errorf("read kv %q: %w", smallModelFailoverPolicyKVKey, err)
+	}
+	if rawPolicy != "" {
 		var p SmallModelFailoverPolicy
-		if err := json.Unmarshal([]byte(raw), &p); err != nil {
-			log.Printf("small-model: load failover policy: %v", err)
+		if err := json.Unmarshal([]byte(rawPolicy), &p); err != nil {
+			log.Printf("small-model: unreadable kv %q: %v", smallModelFailoverPolicyKVKey, err)
+			if strictDecode {
+				return fmt.Errorf("decode kv %q: %w", smallModelFailoverPolicyKVKey, err)
+			}
 		} else {
 			sm.failoverPolicy = p
 		}
 	}
-	if raw := sm.h.store.kv(smallModelFailoverRuntimeKVKey); raw != "" {
+	rawRuntime, err := sm.h.store.readKV(smallModelFailoverRuntimeKVKey)
+	if err != nil {
+		return fmt.Errorf("read kv %q: %w", smallModelFailoverRuntimeKVKey, err)
+	}
+	if rawRuntime != "" {
 		var rt smallModelFailoverRuntime
-		if err := json.Unmarshal([]byte(raw), &rt); err != nil {
-			log.Printf("small-model: load failover runtime: %v", err)
+		if err := json.Unmarshal([]byte(rawRuntime), &rt); err != nil {
+			log.Printf("small-model: unreadable kv %q: %v", smallModelFailoverRuntimeKVKey, err)
+			if strictDecode {
+				return fmt.Errorf("decode kv %q: %w", smallModelFailoverRuntimeKVKey, err)
+			}
 		} else {
 			sm.failoverRuntime = rt
 		}
@@ -433,6 +453,7 @@ func (sm *smallModelHost) loadFailoverLocked() {
 			log.Printf("small-model: persist normalized failover runtime: %v", err)
 		}
 	}
+	return nil
 }
 
 func (sm *smallModelHost) saveFailoverPolicyLocked() error {

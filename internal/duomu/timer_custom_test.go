@@ -141,7 +141,7 @@ func TestTimerMultiClockSpecs(t *testing.T) {
 
 func TestSuperUpdateTimerAPI(t *testing.T) {
 	sp, _, _ := newExtTestHub(t)
-	s := &Server{sup: sp}
+	s := withTestSuper(&Server{}, sp)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/super/timers", s.superTimers)
 	mux.HandleFunc("POST /api/super/timers", s.superAddTimer)
@@ -258,7 +258,7 @@ func TestSuperUpdateTimerAPI(t *testing.T) {
 
 func TestSuperUpdateTimerPartialFieldsAndTimezone(t *testing.T) {
 	sp, _, _ := newExtTestHub(t)
-	s := &Server{sup: sp}
+	s := withTestSuper(&Server{}, sp)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/super/timers", s.superAddTimer)
 	mux.HandleFunc("POST /api/super/timers/{id}", s.superUpdateTimer)

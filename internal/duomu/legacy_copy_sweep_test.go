@@ -43,7 +43,7 @@ func TestDisplayRouterActorAndAliases(t *testing.T) {
 
 func TestSuperTimersNormalizesLegacyAndNewOwners(t *testing.T) {
 	sp, _, _ := newExtTestHub(t)
-	s := &Server{sup: sp}
+	s := withTestSuper(&Server{}, sp)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/super/timers", s.superTimers)
 	mux.HandleFunc("POST /api/super/timers", s.superAddTimer)

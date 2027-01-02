@@ -35,7 +35,7 @@ func installTitleCacheForTest(t *testing.T, machine string, c *titleCache) {
 // 0s:p1(sess) -> 3s:p1("") -> 6s:p1(sess) -> 9s:p1("") -> 12s:p1("")
 func TestProcessEndingsTickEmptySessionIDUsesMissAllowance(t *testing.T) {
 	s := lifecycleFixture(t)
-	s.sup.st = &State{Workers: map[string]*Worker{}}
+	s.currentSuper().st = &State{Workers: map[string]*Worker{}}
 	resetGlobalHistory(t)
 	const machine, session = "node-a", "sess-10"
 	watch := newEndingsWatch()
@@ -83,7 +83,7 @@ func TestProcessEndingsTickEmptySessionIDUsesMissAllowance(t *testing.T) {
 // next observation.
 func TestProcessEndingsTickSameTitleVersionCountsEmptyIDOnce(t *testing.T) {
 	s := lifecycleFixture(t)
-	s.sup.st = &State{Workers: map[string]*Worker{}}
+	s.currentSuper().st = &State{Workers: map[string]*Worker{}}
 	resetGlobalHistory(t)
 	const machine, session = "node-a", "sess-11"
 	watch := newEndingsWatch()

@@ -183,11 +183,7 @@ func newLegacyWatchLoopback(t *testing.T, machineID string) *legacyWatchLoopback
 		<-watchDone
 	})
 
-	h.hub = &Server{
-		herdr: hubHerdr, home: dir,
-		sup:  &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-		seen: seenPanes{now: func() time.Time { return time.Date(2026, 12, 8, 23, 50, 0, 0, time.UTC) }},
-	}
+	h.hub = withTestSuper(&Server{herdr: hubHerdr, home: dir, seen: seenPanes{now: func() time.Time { return time.Date(2026, 12, 8, 23, 50, 0, 0, time.UTC) }}}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 	waitForWatchCache(t, h.mc.snap)
 	return h
 }

@@ -121,12 +121,13 @@ func (s *Server) haCORSOptions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ensureHA() *haManager {
+	curSup := s.currentSuper()
 	if s.ha != nil {
 		return s.ha
 	}
 	dir := s.dataDir
-	if dir == "" && s.sup != nil {
-		dir = s.sup.dir
+	if dir == "" && curSup != nil {
+		dir = curSup.dir
 	}
 	s.ha = newHAManager(s, s.supDB(), dir, HAOptions{})
 	return s.ha
@@ -702,7 +703,11 @@ func (s *Server) haPeerPromote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "role": "primary", "lease": lease, "steps": ha.lastSteps(cmp.Or(body.Action, "promote"))})
+	resp := map[string]any{"ok": true, "role": "primary", "lease": lease, "steps": ha.lastSteps(cmp.Or(body.Action, "promote"))}
+	if warns := ha.lastReloadWarnings(); len(warns) > 0 {
+		resp["reload_warnings"] = warns
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) haPeerPolicy(w http.ResponseWriter, r *http.Request) {

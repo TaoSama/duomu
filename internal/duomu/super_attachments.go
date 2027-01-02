@@ -31,7 +31,7 @@ var uploadPathRe = regexp.MustCompile(`/[^\s"'<>()\[\]` + "`" + `]*?/uploads/[0-
 // ("" = the hub) and returns text with their paths there. A path that can't be
 // copied (e.g. already on machine) stays as it is.
 func (s *Server) localizeUploads(ctx context.Context, machine, text string) string {
-	return s.localizeUploadsFrom(ctx, s.sup.routerOn(), machine, text)
+	return s.localizeUploadsFrom(ctx, s.currentSuper().routerOn(), machine, text)
 }
 
 // localizeUploadsFrom copies the uploads named in text to dst ("" = the hub)

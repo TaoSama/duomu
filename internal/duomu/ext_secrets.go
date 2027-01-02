@@ -70,17 +70,18 @@ func (h *extHost) setConfigSecrets(m *ExtManifest, set map[string]any, clear []s
 
 // extConfigSecret is an x-secret config value of an extension that is on.
 func (s *Server) extConfigSecret(extID, key string) (string, error) {
-	if s.ext == nil {
+	extHost := s.currentExt()
+	if extHost == nil {
 		return "", fmt.Errorf("extensions run on the hub")
 	}
-	m := s.ext.manifest(extID)
-	if m == nil || !s.ext.setting(extID).Enabled {
+	m := extHost.manifest(extID)
+	if m == nil || !extHost.setting(extID).Enabled {
 		return "", fmt.Errorf("extension %s is not on", extID)
 	}
 	if p, ok := m.Configuration.propertyOK(key); !ok || !p.Secret {
 		return "", fmt.Errorf("%s has no secret %q", extID, key)
 	}
-	v, ok := s.ext.configSecrets(extID)[key]
+	v, ok := extHost.configSecrets(extID)[key]
 	if !ok {
 		return "", fmt.Errorf("%s: %s is not set", extID, key)
 	}

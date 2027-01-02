@@ -166,6 +166,7 @@ func (s *Server) qr(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	allMachines := s.herdr.Machines()
 	now := s.restartNow()
 	s.enrichMachinesConnState(allMachines, now)
@@ -174,8 +175,8 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		machines[m.ID] = m
 	}
 	var capInfo map[string]machineCapacityInfo
-	if s.sup != nil {
-		capInfo = s.sup.machineCapacitySnapshot(allMachines)
+	if curSup != nil {
+		capInfo = curSup.machineCapacitySnapshot(allMachines)
 	}
 	type view struct {
 		Device
@@ -296,6 +297,7 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 // revokeDevice cleans up all Hub resources, browser/push subscriptions, and
 // APNs tokens belonging to a deleted or evicted device.
 func (s *Server) revokeDevice(d *Device) {
+	curSup := s.currentSuper()
 	if s == nil || d == nil {
 		return
 	}
@@ -304,9 +306,9 @@ func (s *Server) revokeDevice(d *Device) {
 		if s.herdr != nil {
 			s.herdr.detach(d.ID, nil)
 		}
-		if s.sup != nil {
-			s.sup.forgetMachineAlerts(d.ID)
-			s.sup.revokeMachineCallerTokens(d.ID)
+		if curSup != nil {
+			curSup.forgetMachineAlerts(d.ID)
+			curSup.revokeMachineCallerTokens(d.ID)
 		}
 		if s.auths != nil && s.auths.db != nil {
 			if _, err := s.auths.db.Exec("DELETE FROM kv WHERE k IN (?,?)", diagnosticReportKey(*d), machineReportKey(diskScanKey, *d)); err != nil {
@@ -322,9 +324,9 @@ func (s *Server) revokeDevice(d *Device) {
 	if s.wbGate != nil {
 		s.wbGate.revokeDevice(d.Hash)
 	}
-	if s.sup != nil {
-		s.sup.push.dropDevice(d.ID)
-		s.sup.apns.dropDevice(d.ID)
+	if curSup != nil {
+		curSup.push.dropDevice(d.ID)
+		curSup.apns.dropDevice(d.ID)
 	}
 }
 
@@ -340,11 +342,12 @@ func (h *Herdr) remoteMachineIsCurrent(id string, m *Machine) bool {
 // incident is recorded only when this handle is still the current attachment;
 // a replacement reconnect or an unpair has already superseded it.
 func (s *Server) nodeTunnelClosed(m *Machine, now time.Time) {
+	curSup := s.currentSuper()
 	if s.herdr != nil {
 		s.herdr.detach(m.ID, m)
 	}
-	if s.sup != nil {
-		s.sup.nodeDisconnectedSession(m.ID, m.epoch, now, func() bool {
+	if curSup != nil {
+		curSup.nodeDisconnectedSession(m.ID, m.epoch, now, func() bool {
 			return s.herdr != nil && s.herdr.remoteMachineIsCurrent(m.ID, m)
 		})
 	}
@@ -355,6 +358,8 @@ func (s *Server) nodeTunnelClosed(m *Machine, now time.Time) {
 // "http" its node API (chat, screens, directories, launching), "ext" the
 // extensions that run there (ext_proc.go).
 func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
+	extHost := s.currentExt()
 	if s.ha != nil && !s.ha.AcceptsBusinessWrites() {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 			"error": "hub is standby or fenced; connect to the active primary",
@@ -423,17 +428,17 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 		ID: d.ID, Name: d.Name, OS: getDualHeader(r.Header, "X-Duomu-OS"), Home: getDualHeader(r.Header, "X-Duomu-Home"),
 		RealHome: getDualHeader(r.Header, nodeRealHomeHeader), hubURL: nodeHubURL, dataDir: nodeDataDir, Cores: cores,
 		Bin: getDualHeader(r.Header, "X-Duomu-Bin"), Version: getDualHeader(r.Header, "X-Duomu-Version"), Agents: parseAgentsHeader(getDualHeader(r.Header, "X-Duomu-Agents")), Online: true, Since: time.Now(),
-		Migrated:         getDualHeader(r.Header, "X-Duomu-Migrated") == "1",
-		MigrationError:   strings.TrimSpace(getDualHeader(r.Header, "X-Duomu-Migration-Error")),
-		conn:             &herdrConn{dial: streamDialer(open, nodeStreamHerdr)},
-		ext:              streamDialer(open, nodeStreamExt),
-		snap:             &listSnap{},
-		diagnostics:      getDualHeader(r.Header, nodeDiagnosticsHeader) == "1",
-		xferUploads:      getDualHeader(r.Header, xferUploadsHeader) == "1",
-		diskScan:         getDualHeader(r.Header, nodeDiskScanHeader) == "1",
-		wbPrivate:        getDualHeader(r.Header, nodeWBPrivateHeader) == "1",
-		nativeArchives:   getDualHeader(r.Header, nodeNativeArchivesHeader) == "1",
-		autoArchiveCheck: getDualHeader(r.Header, autoArchiveCheckHeader) == "1",
+		Migrated:              getDualHeader(r.Header, "X-Duomu-Migrated") == "1",
+		MigrationError:        strings.TrimSpace(getDualHeader(r.Header, "X-Duomu-Migration-Error")),
+		conn:                  &herdrConn{dial: streamDialer(open, nodeStreamHerdr)},
+		ext:                   streamDialer(open, nodeStreamExt),
+		snap:                  &listSnap{},
+		diagnostics:           getDualHeader(r.Header, nodeDiagnosticsHeader) == "1",
+		xferUploads:           getDualHeader(r.Header, xferUploadsHeader) == "1",
+		diskScan:              getDualHeader(r.Header, nodeDiskScanHeader) == "1",
+		wbPrivate:             getDualHeader(r.Header, nodeWBPrivateHeader) == "1",
+		nativeArchives:        getDualHeader(r.Header, nodeNativeArchivesHeader) == "1",
+		autoArchiveCheck:      getDualHeader(r.Header, autoArchiveCheckHeader) == "1",
 		sessionSearch:         getDualHeader(r.Header, nodeSessionSearchHeader) == "1",
 		sessionSearchErr:      strings.TrimSpace(getDualHeader(r.Header, nodeSessionSearchErrorHeader)),
 		smallModelLocalImages: getDualHeader(r.Header, nodeSmallModelLocalImagesHeader) == "1",
@@ -469,12 +474,12 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	s.herdr.attach(m)
 	s.haAttachMu.Unlock()
 	s.haWriteMu.RUnlock()
-	if s.sup != nil {
-		s.sup.nodeConnected(m.ID, m.Name, m.epoch, time.Now())
+	if curSup != nil {
+		curSup.nodeConnected(m.ID, m.Name, m.epoch, time.Now())
 	}
 	s.onMachineUpgradeReconcile(m.ID)
-	if s.ext != nil {
-		s.ext.wakeMachine(m.ID)
+	if extHost != nil {
+		extHost.wakeMachine(m.ID)
 	}
 	if m.sessionSearch {
 		go s.drainNodeSearchDeleteOutbox(m.ID)

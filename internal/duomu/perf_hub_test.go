@@ -59,14 +59,14 @@ func TestPerfHub(t *testing.T) {
 	}
 	srv.setSuper(sp)
 	defer func() { sp.releaseHubLiveLock(); sp.db.Close() }()
-	srv.ext = newExtHost(srv, sp, dir)
-	sp.wb.ext = srv.ext
+	srv.setExt(newExtHost(srv, sp, dir))
+	sp.wb.ext = srv.currentExt()
 	srv.auths = newAuth(sp.db, perfHubToken)
 	srv.wbGate = newWBGate()
 	if srv.kbPlacement, err = newKBPlacement(srv, dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := srv.ext.configure(featureWorkbench, func(x *ExtSetting) { x.Enabled = duomuEnv("PERF_WORKBENCH") != "0" }); err != nil {
+	if _, err := srv.currentExt().configure(featureWorkbench, func(x *ExtSetting) { x.Enabled = duomuEnv("PERF_WORKBENCH") != "0" }); err != nil {
 		t.Fatal(err)
 	}
 	seedPerfHub(t, sp, f)
@@ -194,7 +194,7 @@ func seedPerfHub(t *testing.T, sp *Super, f *fakeHerdr) {
 	sp.changed()
 	sp.mu.Unlock()
 
-	st := sp.s.ext.store
+	st := sp.s.currentExt().store
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	tx, err := st.db.Begin()
@@ -234,7 +234,7 @@ func mutatePerfHub(sp *Super, kind, marker string) error {
 	now := time.Now()
 	switch kind {
 	case "inbox":
-		st := sp.s.ext.store
+		st := sp.s.currentExt().store
 		st.mu.Lock()
 		c := st.convs["larkx:sample-chat-0010"]
 		c.LastAt, c.Preview = now, marker

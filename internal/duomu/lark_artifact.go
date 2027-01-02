@@ -150,12 +150,13 @@ func larkKindName(kind string) string {
 }
 
 func (s *Server) larkArtifactsEnabled() bool {
-	if s == nil || s.ext == nil {
+	extHost := s.currentExt()
+	if s == nil || extHost == nil {
 		return false
 	}
-	s.ext.mu.Lock()
-	defer s.ext.mu.Unlock()
-	return s.ext.cat[larkxID] != nil && s.ext.settingLocked(larkxID).Enabled
+	extHost.mu.Lock()
+	defer extHost.mu.Unlock()
+	return extHost.cat[larkxID] != nil && s.currentExt().settingLocked(larkxID).Enabled
 }
 
 func (s *Server) gateLarkArtifacts(result *taskDelivery) {

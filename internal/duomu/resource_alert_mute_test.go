@@ -26,7 +26,7 @@ func postResourceMuteMachine(sp *Super, machineID string) *httptest.ResponseReco
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/super/resource-alert/mute",
 		strings.NewReader(`{"machine_id":"`+machineID+`","kind":"resource_critical"}`))
-	(&Server{sup: sp}).superMuteResourceAlert(rec, req)
+	(withTestSuper(&Server{}, sp)).superMuteResourceAlert(rec, req)
 	return rec
 }
 

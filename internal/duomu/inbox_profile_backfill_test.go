@@ -111,7 +111,8 @@ func TestBackfillOnlyPersistsRequestedIDAndMatchingSender(t *testing.T) {
 	}
 	defer db.Close()
 	st := &extStore{db: db}
-	s := &Server{ext: &extHost{store: st}}
+	s := &Server{}
+	s.setExt(&extHost{store: st})
 	c := InboxConv{ID: "lark-bot:app/oc_g", Chat: "app/oc_g", Ext: larkBotID}
 	stored := []InboxMsg{
 		{ID: "om_known", Conv: c.ID, Sender: "ou_expected", Text: "旧正文"},
@@ -159,7 +160,8 @@ func TestBackfillPrefersNativeRowOverLateOutboxMirror(t *testing.T) {
 	}
 	defer db.Close()
 	st := &extStore{db: db}
-	s := &Server{ext: &extHost{store: st}}
+	s := &Server{}
+	s.setExt(&extHost{store: st})
 	c := InboxConv{ID: "lark-bot:app/oc_g", Chat: "app/oc_g", Ext: larkBotID}
 	stored := []InboxMsg{
 		{ID: "om_native", Conv: c.ID, Sender: "ou_a", Text: "原生行"},

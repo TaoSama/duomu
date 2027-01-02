@@ -106,8 +106,8 @@ func (a *deliveryArtifacts) captureEvidence(ctx context.Context, dir, delivered 
 		return ""
 	}
 	dir = filepath.Join(collieDir(), "delivery-evidence")
-	if a.server.sup != nil {
-		dir = filepath.Join(a.server.sup.dir, "delivery-evidence")
+	if a.server.currentSuper() != nil {
+		dir = filepath.Join(a.server.currentSuper().dir, "delivery-evidence")
 	}
 	dir, err := filepath.Abs(dir)
 	if err != nil {

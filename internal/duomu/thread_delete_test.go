@@ -58,10 +58,10 @@ func TestDeleteThreadsThroughCLI(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO lark_doc_floors(doc,comment,reply,trigger,outref) VALUES ('d','c','r',?,'test-ref')`, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	sp.s.ext = &extHost{store: newExtStore(db)}
-	sp.s.ext.store.convs["other:chat"] = &InboxConv{ID: "other:chat", Worker: "retired", Name: "Keep inbox conversation"}
-	sp.s.ext.store.addMsg(InboxMsg{ID: "out:test-ref", Conv: "other:chat", Ref: "test-ref", At: time.Now()})
-	sp.s.ext.store.addMsg(InboxMsg{ID: "external-message", Conv: "other:chat", Text: "Independent message", At: time.Now()})
+	sp.s.setExt(&extHost{store: newExtStore(db)})
+	sp.s.currentExt().store.convs["other:chat"] = &InboxConv{ID: "other:chat", Worker: "retired", Name: "Keep inbox conversation"}
+	sp.s.currentExt().store.addMsg(InboxMsg{ID: "out:test-ref", Conv: "other:chat", Ref: "test-ref", At: time.Now()})
+	sp.s.currentExt().store.addMsg(InboxMsg{ID: "external-message", Conv: "other:chat", Text: "Independent message", At: time.Now()})
 
 	mux := http.NewServeMux()
 	sp.s.superRoutes(mux)
@@ -97,7 +97,7 @@ func TestDeleteThreadsThroughCLI(t *testing.T) {
 	if snapshot.Code != http.StatusOK || strings.Contains(snapshot.Body.String(), thread) {
 		t.Fatalf("deleted thread still in list: %s", snapshot.Body)
 	}
-	if msgs := sp.s.ext.store.msgs("other:chat", time.Time{}); len(msgs) != 1 || msgs[0].ID != "external-message" {
+	if msgs := sp.s.currentExt().store.msgs("other:chat", time.Time{}); len(msgs) != 1 || msgs[0].ID != "external-message" {
 		t.Fatalf("unexpected inbox messages following deletion: %+v", msgs)
 	}
 	for _, table := range []string{"wb_asks", "wb_ask_replies", "ext_outbox", "lark_doc_floors"} {

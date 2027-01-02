@@ -40,7 +40,7 @@ func (s *Server) saveLeaderSetting(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if b.Version != sp.leaders.settings.Version {
@@ -75,7 +75,7 @@ func (s *Server) leaderSay(w http.ResponseWriter, r *http.Request, text, machine
 	if !s.humanLeaderAction(w, r) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	config, st := sp.leaders.settings, sp.st.Settings
 	sp.mu.Unlock()
@@ -143,7 +143,7 @@ func (s *Server) stopLeader(w http.ResponseWriter, r *http.Request) {
 	if !s.humanLeaderAction(w, r) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	run, ok := sp.leaders.runs[r.PathValue("id")]
 	if !ok {
@@ -173,7 +173,7 @@ func (s *Server) leaderSnapshot(w http.ResponseWriter, r *http.Request) {
 	if !s.humanLeaderAction(w, r) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	id := r.PathValue("id")

@@ -219,7 +219,7 @@ func (s *Server) superFeedback(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "invalid feedback screenshot"})
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	clientID := clip(body.ClientID, 80)
 	ack, err := sp.clientAckLocked(clientID)

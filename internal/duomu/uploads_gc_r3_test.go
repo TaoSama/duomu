@@ -43,7 +43,7 @@ func TestUploadsGCR3P0WhitelistReadableEncodedAndCleanedPaths(t *testing.T) {
 	// Verify the first two paths are actually readable via HEAD /api/file?uploads=1.
 	srv := &Server{token: "r3-tok", home: dir}
 	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}, searchHashes: map[string]string{}, startedAt: now}
-	srv.sup = sp
+	srv.setSuper(sp)
 	srv.auths = newAuth(db, "r3-tok")
 	handler := srv.Routes()
 
@@ -343,7 +343,7 @@ func TestUploadsGCR3P1NormalHeadPreservesMetadataAndUploadsProbeFastPath(t *test
 
 	srv := &Server{token: "r3-head", home: dir}
 	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}, searchHashes: map[string]string{}}
-	srv.sup = sp
+	srv.setSuper(sp)
 	srv.auths = newAuth(db, "r3-head")
 	handler := srv.Routes()
 

@@ -35,7 +35,7 @@ func TestUsageRemoteCacheCursorSurvivesZeroUsageSeqAcrossRestart(t *testing.T) {
 	sp.cacheGuard.owner = func(_ context.Context, _, _ string) (cacheOwner, bool) {
 		return cacheOwner{Role: cacheRoleWorker, Name: "worker-1"}, true
 	}
-	hub.s.sup = sp
+	hub.s.setSuper(sp)
 
 	hub.syncRemote(ctx, "node-b", now)
 	cur := hub.cursor("node-b")

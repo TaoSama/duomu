@@ -1276,7 +1276,8 @@ func TestInboxDraftMergesLocalWhenLiveReturnsEmptyPage(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	now := time.Now().Truncate(time.Second)
 	sp.nowFn = func() time.Time { return now }
-	s := &Server{sup: sp, ext: h}
+	s := withTestSuper(&Server{}, sp)
+	s.setExt(h)
 
 	conv := InboxConv{ID: convID(larkxID, "chat_draft_merge"), Ext: larkxID, Chat: "chat_draft_merge", Name: "草稿合并群", Kind: chatGroup, On: true}
 	seedContextConv(t, h, conv)
@@ -1922,7 +1923,8 @@ func TestInboxDraftMergePreservesStoredEditsAndViewOverStaleLive(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	now := time.Now().Truncate(time.Second)
 	sp.nowFn = func() time.Time { return now }
-	s := &Server{sup: sp, ext: h}
+	s := withTestSuper(&Server{}, sp)
+	s.setExt(h)
 
 	conv := InboxConv{ID: convID(larkxID, "chat_edit_keep"), Ext: larkxID, Chat: "chat_edit_keep", Name: "编辑合并群", Kind: chatGroup, On: true}
 	seedContextConv(t, h, conv)

@@ -990,8 +990,8 @@ func (sp *Super) smallModelUsers() (rules []ExtWatchRule, kb *kbEngine) {
 func (sp *Super) smallModelUsageInfo(providerID, model, fallbackCaller string) smallModelUsageInfo {
 	var info smallModelUsageInfo
 	var prov *SmallModelProvider
-	if sp.s != nil && sp.s.ext != nil && sp.s.ext.smallModel != nil {
-		if p, _, ok := sp.s.ext.smallModel.providerWithSecret(providerID); ok {
+	if sp.s != nil && sp.extHost() != nil && sp.extHost().smallModel != nil {
+		if p, _, ok := sp.extHost().smallModel.providerWithSecret(providerID); ok {
 			prov = &p
 		}
 	}
@@ -1416,7 +1416,7 @@ func (sp *Super) forgetSmallModelProviderAlerts(providerID string) {
 // after the rule, the setting or the switch behind it changed, no call is left
 // that could show it works again.
 func (sp *Super) dropUnusedSmallModelAlerts() bool {
-	if sp == nil || sp.s == nil || sp.s.ext == nil || sp.s.ext.smallModel == nil {
+	if sp == nil || sp.s == nil || sp.extHost() == nil || sp.extHost().smallModel == nil {
 		return false
 	}
 	sp.smallModelAlerts.mu.Lock()
@@ -1450,7 +1450,7 @@ func (sp *Super) dropUnusedSmallModelAlerts() bool {
 // smallModelInUse reports whether anything still calls the model. Previews fall
 // back to the first provider, so they count only when they are what failed.
 func (sp *Super) smallModelInUse(key smallModelAlertKey, caller string) bool {
-	if !sp.s.ext.featureOn(featureSmallModel) {
+	if !sp.extHost().featureOn(featureSmallModel) {
 		return false
 	}
 	if len(sp.smallModelUsageInfo(key.providerID, key.model, "").labels) > 0 {
@@ -1468,10 +1468,10 @@ func (sp *Super) smallModelInUse(key smallModelAlertKey, caller string) bool {
 
 // smallModelMachineInUse reports whether small-model calls still go through the machine.
 func (sp *Super) smallModelMachineInUse(machine, caller string) bool {
-	if !sp.s.ext.featureOn(featureSmallModel) {
+	if !sp.extHost().featureOn(featureSmallModel) {
 		return false
 	}
-	sm := sp.s.ext.smallModel
+	sm := sp.extHost().smallModel
 	rules, kb := sp.smallModelUsers()
 	for _, w := range rules {
 		if parseWatchSemanticConfig(w.Semantic).isDirectFilter() {

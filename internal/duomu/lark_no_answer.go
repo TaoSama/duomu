@@ -17,10 +17,10 @@ func larkReplyRequested(t *Trigger) bool {
 // A failure notice is progress, not a final answer. It has no model footer
 // and leaves the owner free to retry the original request from Duomu.
 func (sp *Super) notifyLarkNoAnswer(request *Trigger) {
-	if !larkChatRequest(request) || sp.s.ext == nil {
+	if !larkChatRequest(request) || sp.extHost() == nil {
 		return
 	}
-	if err := sp.s.ext.sendLarkNoAnswer(request.Thread, request.ID); err != nil {
+	if err := sp.extHost().sendLarkNoAnswer(request.Thread, request.ID); err != nil {
 		log.Printf("lark: queue no-answer notice for %s: %v", request.ID, err)
 	}
 }
@@ -39,7 +39,7 @@ func larkQuotaRequest(t *Trigger) bool {
 }
 
 func (sp *Super) notifyLarkQuota(w, seen *Worker) {
-	if sp.s == nil || sp.s.ext == nil || seen.ConvTrigger == "" || seen.DraftTrigger != "" {
+	if sp.s == nil || sp.extHost() == nil || seen.ConvTrigger == "" || seen.DraftTrigger != "" {
 		return
 	}
 	turn := convTurnBinding{
@@ -53,7 +53,7 @@ func (sp *Super) notifyLarkQuota(w, seen *Worker) {
 	if !current {
 		return
 	}
-	sp.s.ext.sendLarkQuota(seen.Thread, turn.trigger, turn.attempt)
+	sp.extHost().sendLarkQuota(seen.Thread, turn.trigger, turn.attempt)
 }
 
 func (h *extHost) sendLarkQuota(thread, trigger string, attempt uint64) {

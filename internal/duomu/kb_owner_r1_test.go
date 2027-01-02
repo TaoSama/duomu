@@ -327,7 +327,7 @@ func fixtureKBProvider(sp *Super) {
 	host.smallModel = &smallModelHost{h: host, providers: []SmallModelProvider{
 		{ID: "fixture", Models: []string{"summary"}, BaseURL: "https://provider.example", ProxyURL: "http://proxy.example:8080"},
 	}}
-	sp.s.ext = host
+	sp.s.setExt(host)
 }
 
 func TestKBPlacementSaveSynchronizesModelAndRetryRequiresBinding(t *testing.T) {

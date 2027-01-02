@@ -128,7 +128,7 @@ func TestRouterFeatureHelpAndReread(t *testing.T) {
 			sp := newRouterTestSuper(t, newFakeHerdr(t))
 			dir := sp.routerDir()
 			sp.kb = &kbEngine{status: kbStatusOff}
-			sp.s.ext = &extHost{sets: map[string]ExtSetting{}}
+			sp.s.setExt(&extHost{sets: map[string]ExtSetting{}})
 			wantLabel := map[string]string{"kb": "Knowledge base: ", "workbench": "workbench: "}[topic]
 			wantHelp := map[string]string{"kb": "kb search", "workbench": "wb ls"}[topic]
 			for _, enabled := range []bool{false, true, false, false} {
@@ -138,7 +138,7 @@ func TestRouterFeatureHelpAndReread(t *testing.T) {
 						sp.kb.status = kbStatusOn
 					}
 				} else {
-					sp.s.ext.sets[featureWorkbench] = ExtSetting{Enabled: enabled}
+					sp.s.currentExt().sets[featureWorkbench] = ExtSetting{Enabled: enabled}
 				}
 				before, _ := os.ReadFile(filepath.Join(dir, routerReadFile))
 				if err := sp.writeRouterFiles(); err != nil {

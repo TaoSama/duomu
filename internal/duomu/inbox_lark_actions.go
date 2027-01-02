@@ -17,13 +17,13 @@ import (
 const (
 	capLarkInbox             = "lark_inbox"
 	capLarkReadMessageStatus = "read_message_status"
-	larkEmojiKeyMax      = 256
-	larkUrgentUsersMax   = 200
-	larkMembersLimitMax  = 200
-	larkMembersQueryMax  = 128
-	larkRecallUncertain  = "撤回结果不确定，请到飞书确认"
-	larkForwardUncertain = "没有收到转发回执，消息可能已经转发，请到飞书确认"
-	larkUrgentUncertain  = "未收到加急回执，可能已发送，请到飞书确认"
+	larkEmojiKeyMax          = 256
+	larkUrgentUsersMax       = 200
+	larkMembersLimitMax      = 200
+	larkMembersQueryMax      = 128
+	larkRecallUncertain      = "撤回结果不确定，请到飞书确认"
+	larkForwardUncertain     = "没有收到转发回执，消息可能已经转发，请到飞书确认"
+	larkUrgentUncertain      = "未收到加急回执，可能已发送，请到飞书确认"
 )
 
 var larkInboxID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -33,7 +33,7 @@ func (s *Server) larkInboxRun(c InboxConv) *extRun {
 	if c.Ext != larkxID || c.Kind == "doc" || c.Owner {
 		return nil
 	}
-	run := s.ext.run(c.Ext)
+	run := s.currentExt().run(c.Ext)
 	if run == nil || !run.running() || !run.man.has(capLarkInbox) {
 		return nil
 	}
@@ -42,7 +42,7 @@ func (s *Server) larkInboxRun(c InboxConv) *extRun {
 
 func (s *Server) larkInboxMessageID(c InboxConv, id string) string {
 	if ref, ok := strings.CutPrefix(id, "out:"); ok {
-		o := s.ext.store.out(ref)
+		o := s.currentExt().store.out(ref)
 		if o == nil || o.Conv != c.ID || o.State != extproto.DeliverySent {
 			return ""
 		}
@@ -75,6 +75,7 @@ func (s *Server) larkReplyTarget(c InboxConv, id, mode string) (string, error) {
 }
 
 func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var body struct {
 		ID string `json:"id"`
 		extproto.InboxLarkActionRequest
@@ -82,7 +83,7 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	c, ok := s.ext.store.conv(body.ID)
+	c, ok := extHost.store.conv(body.ID)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "找不到这个会话"})
 		return
@@ -116,7 +117,7 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Action == "forward" {
-		dst, ok := s.ext.store.conv(req.Target)
+		dst, ok := extHost.store.conv(req.Target)
 		if !ok || dst.Ext != c.Ext || dst.Owner || dst.Kind == "doc" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无法转发到这个会话"})
 			return
@@ -189,7 +190,7 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Action == "read_message" {
 		w.Header().Set("Cache-Control", "no-store")
-		msgs := mergeInboxRecent(c, []InboxMsg{}, res.Messages, nil, s.ext.footer())
+		msgs := mergeInboxRecent(c, []InboxMsg{}, res.Messages, nil, extHost.footer())
 		for i := range msgs {
 			s.inboxMessageURLs(c.ID, &msgs[i])
 		}
@@ -198,7 +199,7 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Action == "topic" {
 		w.Header().Set("Cache-Control", "no-store")
-		msgs := mergeInboxRecent(c, []InboxMsg{}, res.Messages, nil, s.ext.footer())
+		msgs := mergeInboxRecent(c, []InboxMsg{}, res.Messages, nil, extHost.footer())
 		var commentBoundary *extproto.InboxReadBoundary
 		for _, row := range msgs {
 			if row.CommentBoundary != nil && strings.HasPrefix(row.CommentBoundary.Stream, "r:") &&

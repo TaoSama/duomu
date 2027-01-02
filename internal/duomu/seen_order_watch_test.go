@@ -211,12 +211,7 @@ func TestSeenPanesDelayedWatchFrameCannotRegressLiveSeenRound(t *testing.T) {
 			preRPCGen := mc.snap.minGen
 			mc.snap.mu.Unlock()
 
-			s := &Server{
-				herdr: herdr,
-				home:  dir,
-				sup:   &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-				seen:  seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }},
-			}
+			s := withTestSuper(&Server{herdr: herdr, home: dir, seen: seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }}}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 			herdr.RememberRun("w2:p1@node-a", "gpt-5", "high")
 
 			// 1. Live RPC fallback observes done round 7 while watch conn1 has not delivered yet.
@@ -442,12 +437,7 @@ func TestSeenPanesDelayedLiveRPCCannotRegressNewerWatchSeenRound(t *testing.T) {
 				t.Fatal("watch stream did not open")
 			}
 
-			s := &Server{
-				herdr: herdr,
-				home:  dir,
-				sup:   &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-				seen:  seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }},
-			}
+			s := withTestSuper(&Server{herdr: herdr, home: dir, seen: seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }}}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 
 			// 1. Request A misses watch cache, samples stale live pane.list, and pauses before replying.
 			reqADone := make(chan PaneState, 1)

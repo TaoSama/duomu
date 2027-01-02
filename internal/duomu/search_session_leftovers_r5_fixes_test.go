@@ -21,7 +21,7 @@ import (
 //   - Reloading and re-running the migration stay idempotent and clean.
 func TestSearchLeftoversR5P1_1_UpgradeBackfillRespectsWorkerGeneration(t *testing.T) {
 	hubSrv, _, _ := newR1TestHub(t)
-	sp := hubSrv.sup
+	sp := hubSrv.currentSuper()
 	now := time.Now().UTC().Truncate(time.Second)
 
 	oldDeliveryAt := now.Add(-3 * time.Hour)
@@ -238,7 +238,7 @@ func TestSearchLeftoversR5P1_1_UpgradeBackfillRespectsWorkerGeneration(t *testin
 //     succeeds, both DB and live memory reflect the key together.
 func TestSearchLeftoversR5P1_2_SessionRotationSyncsLiveFilterAndRollback(t *testing.T) {
 	hubSrv, _, _ := newR1TestHub(t)
-	sp := hubSrv.sup
+	sp := hubSrv.currentSuper()
 	now := time.Now()
 
 	const workerName = "wk-rot-ext"

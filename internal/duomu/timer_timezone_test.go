@@ -18,7 +18,7 @@ func TestTimerTimezonePersistsAcrossSQLiteReloadAndDST(t *testing.T) {
 		t.Skipf("America/New_York tzdata unavailable: %v", err)
 	}
 	sp, _, _ := newExtTestHub(t)
-	s := &Server{sup: sp}
+	s := withTestSuper(&Server{}, sp)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/super/timers", s.superAddTimer)
 	mux.HandleFunc("POST /api/super/timers/{id}", s.superUpdateTimer)
@@ -283,7 +283,7 @@ func TestOneShotAtTimerDSTGapAndOverlap(t *testing.T) {
 		t.Skipf("Europe/Berlin tzdata unavailable: %v", err)
 	}
 	sp, _, _ := newExtTestHub(t)
-	s := &Server{sup: sp}
+	s := withTestSuper(&Server{}, sp)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/super/timers", s.superAddTimer)
 	mux.HandleFunc("POST /api/super/timers/{id}", s.superUpdateTimer)

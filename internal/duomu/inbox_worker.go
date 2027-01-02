@@ -152,7 +152,7 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	if !t.WaitForConvWorker {
 		return true
 	}
-	if len(t.Deliveries) > 0 || sp.s == nil || sp.s.ext == nil {
+	if len(t.Deliveries) > 0 || sp.s == nil || sp.extHost() == nil {
 		return false
 	}
 	var takeover uint64
@@ -161,7 +161,7 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	} else if sp.s.ha != nil {
 		return false // no HA snapshot to validate the session against
 	}
-	h := sp.s.ext
+	h := sp.extHost()
 	_, id, _ := channelOf(t.Thread)
 	topic := topicOf(t.Thread)
 	c, ok := h.store.conv(id)

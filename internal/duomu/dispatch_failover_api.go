@@ -244,7 +244,7 @@ func (s *Server) superProbeDispatchFallback(w http.ResponseWriter, r *http.Reque
 	if !decode(w, r, &req) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	saved := cloneSettings(sp.st.Settings)
 	sp.mu.Unlock()

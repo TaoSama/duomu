@@ -40,7 +40,7 @@ func (s *Server) discoverProjectNames() map[string]string {
 			cwdByProj[low] = cwd
 		}
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	for _, c := range sp.projectScopes {
 		if c == nil {
@@ -101,7 +101,7 @@ func (s *Server) discoverProjectNames() map[string]string {
 }
 
 func (s *Server) superProjectScopes(w http.ResponseWriter, r *http.Request) {
-	sp := s.sup
+	sp := s.currentSuper()
 	discovered := s.discoverProjectNames()
 
 	sp.mu.Lock()
@@ -198,6 +198,7 @@ func (s *Server) superProjectScopes(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) superSaveProjectScope(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	var body struct {
 		Key                string `json:"key"`
 		Kind               string `json:"kind"`
@@ -210,7 +211,7 @@ func (s *Server) superSaveProjectScope(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	saved, err := s.sup.SetProjectScopeConfig(ProjectScopeConfig{
+	saved, err := curSup.SetProjectScopeConfig(ProjectScopeConfig{
 		Key:                body.Key,
 		Kind:               body.Kind,
 		Name:               body.Name,
@@ -227,14 +228,14 @@ func (s *Server) superSaveProjectScope(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
-	eff := s.sup.ResolveProjectScopeConfig(saved.Key, saved.Project)
+	eff := curSup.ResolveProjectScopeConfig(saved.Key, saved.Project)
 	resp := map[string]any{
 		"ok":        true,
 		"config":    saved,
 		"effective": eff,
 	}
 	if saved.Kind == "project" {
-		resp["note"] = s.sup.projectNoteStatus(saved.Name)
+		resp["note"] = curSup.projectNoteStatus(saved.Name)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -252,7 +253,7 @@ func (s *Server) superDeleteProjectScope(w http.ResponseWriter, r *http.Request)
 	if key == "" {
 		key = projectScopeKeyFor(body.Kind, body.Name)
 	}
-	deleted, err := s.sup.DeleteProjectScopeConfig(key)
+	deleted, err := s.currentSuper().DeleteProjectScopeConfig(key)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, errInvalidScopeKey) {
@@ -270,7 +271,7 @@ func (s *Server) superProjectScopeNote(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": errInvalidProjectNoteName.Error()})
 		return
 	}
-	text, status, err := s.sup.readProjectNote(project)
+	text, status, err := s.currentSuper().readProjectNote(project)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		httpStatus := http.StatusInternalServerError
 		if errors.Is(err, errInvalidProjectNoteName) {
@@ -294,7 +295,7 @@ func (s *Server) superSaveProjectScopeNote(w http.ResponseWriter, r *http.Reques
 	if !decode(w, r, &body) {
 		return
 	}
-	status, err := s.sup.writeProjectNote(body.Project, body.Text)
+	status, err := s.currentSuper().writeProjectNote(body.Project, body.Text)
 	if err != nil {
 		httpStatus := http.StatusInternalServerError
 		if errors.Is(err, errInvalidProjectNoteName) || errors.Is(err, errUnsafeNoteTarget) {

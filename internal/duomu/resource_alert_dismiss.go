@@ -171,7 +171,7 @@ func (s *Server) superDismissResourceAlert(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "alert id is required"})
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	alerts := sp.resourceAlertViews(sp.now())
 	idx := slices.IndexFunc(alerts, func(alert resourceAlertView) bool {
 		return alert.DismissID == body.ID

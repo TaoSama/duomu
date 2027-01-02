@@ -49,7 +49,7 @@ func setupClearPendingServer(t *testing.T) (*Super, *fakeHerdr, string) {
 	}
 	t.Cleanup(func() { db.Close() })
 	sp.db = db
-	sp.s.ext = newExtHost(sp.s, sp, t.TempDir())
+	sp.s.setExt(newExtHost(sp.s, sp, t.TempDir()))
 	return sp, f, dbPath
 }
 
@@ -57,7 +57,7 @@ func setupClearPendingServer(t *testing.T) (*Super, *fakeHerdr, string) {
 // Feishu items into the main chat pending surface.
 func setLarkPendingSwitches(t *testing.T, sp *Super, chat, doc bool) {
 	t.Helper()
-	if _, err := sp.s.ext.configure(larkxID, func(x *ExtSetting) {
+	if _, err := sp.s.currentExt().configure(larkxID, func(x *ExtSetting) {
 		cfg := make(map[string]any, len(x.Config)+2)
 		for k, v := range x.Config {
 			cfg[k] = v
@@ -117,7 +117,7 @@ func TestClearPendingPartialSelectionAndPersistence(t *testing.T) {
 	sp.workerSettled(ctx, w, true)
 
 	// Two unread external conversations (one checked for clear, one unchecked to keep).
-	seedTestConv(sp.s.ext.store, &InboxConv{
+	seedTestConv(sp.s.currentExt().store, &InboxConv{
 		ID:      "larkx:c1",
 		Ext:     "larkx",
 		Chat:    "c1",
@@ -128,7 +128,7 @@ func TestClearPendingPartialSelectionAndPersistence(t *testing.T) {
 		Unread:  2,
 		AtMe:    true,
 	})
-	seedTestConv(sp.s.ext.store, &InboxConv{
+	seedTestConv(sp.s.currentExt().store, &InboxConv{
 		ID:      "wechat:u2",
 		Ext:     "wechat",
 		Chat:    "u2",
@@ -139,7 +139,7 @@ func TestClearPendingPartialSelectionAndPersistence(t *testing.T) {
 		Unread:  1,
 	})
 	// Muted unread conversation must never appear in inbox_pending.
-	seedTestConv(sp.s.ext.store, &InboxConv{
+	seedTestConv(sp.s.currentExt().store, &InboxConv{
 		ID:     "larkx:muted",
 		Ext:    "larkx",
 		Chat:   "muted",
@@ -198,7 +198,7 @@ func TestClearPendingPartialSelectionAndPersistence(t *testing.T) {
 	f.mu.Unlock()
 
 	// Safety check 2: NEVER queued any outgoing reply in ext outbox.
-	if outs := sp.s.ext.store.outs("1=1"); len(outs) != 0 {
+	if outs := sp.s.currentExt().store.outs("1=1"); len(outs) != 0 {
 		t.Fatalf("SAFETY VIOLATION: outbox has %d items, want 0", len(outs))
 	}
 
@@ -291,7 +291,7 @@ func TestClearPendingSafetySkipsLeaderDecisionAndGoneItems(t *testing.T) {
 	idlePane := f.add("w1", "idle-w", "idle-w", "claude", "/tmp")
 	f.panes[idlePane].status = "idle"
 
-	seedTestConv(sp.s.ext.store, &InboxConv{
+	seedTestConv(sp.s.currentExt().store, &InboxConv{
 		ID:     "larkx:read-already",
 		Ext:    "larkx",
 		Chat:   "read-already",
@@ -414,7 +414,7 @@ func TestRestorePendingRestoresDismissedMutedAndLocalUnread(t *testing.T) {
 	sp.st.Workers[w.Name] = w
 	sp.mu.Unlock()
 
-	seedTestConv(sp.s.ext.store, &InboxConv{
+	seedTestConv(sp.s.currentExt().store, &InboxConv{
 		ID:        "larkx:restore1",
 		Ext:       "larkx",
 		Chat:      "restore1",
@@ -783,7 +783,7 @@ func TestInboxPendingIncomingAndAppReadNotifySuperSubscribers(t *testing.T) {
 	// inbox_pending nor wakes main chat subscribers.
 	drainSub()
 	man := &ExtManifest{ID: "larkx", Name: "飞书"}
-	_, trig, err := sp.s.ext.fileIncoming(man, incomingMsg{
+	_, trig, err := sp.s.currentExt().fileIncoming(man, incomingMsg{
 		Chat:       "c-notify",
 		ChatKind:   "dm",
 		ChatName:   "研发同事",
@@ -806,7 +806,7 @@ func TestInboxPendingIncomingAndAppReadNotifySuperSubscribers(t *testing.T) {
 	expectSilent("incoming Feishu dm while switches off")
 
 	// 2. Other channels stay silent under every switch combination.
-	seedTestConv(sp.s.ext.store, &InboxConv{
+	seedTestConv(sp.s.currentExt().store, &InboxConv{
 		ID: "wechat:w1", Ext: "wechat", Chat: "w1", Name: "微信联系", Kind: "dm",
 		LastAt: now, Unread: 2, AppUnread: 2,
 	})
@@ -821,12 +821,12 @@ func TestInboxPendingIncomingAndAppReadNotifySuperSubscribers(t *testing.T) {
 	}
 	// WeChat still never joins, even with the Feishu chat switch on.
 	drainSub()
-	sp.s.ext.store.appRead("wechat", map[string]extproto.ChatRead{"w1": {Unread: 5}})
+	sp.s.currentExt().store.appRead("wechat", map[string]extproto.ChatRead{"w1": {Unread: 5}})
 	expectSilent("wechat change with Feishu chat switch on")
 
 	// 4. Authoritative appRead clearing unread must notify super subscribers.
 	drainSub()
-	sp.s.ext.store.appRead("larkx", map[string]extproto.ChatRead{
+	sp.s.currentExt().store.appRead("larkx", map[string]extproto.ChatRead{
 		"c-notify": {Unread: 0},
 	})
 	if pend := sp.s.inboxPending(); len(pend) != 0 {
@@ -836,7 +836,7 @@ func TestInboxPendingIncomingAndAppReadNotifySuperSubscribers(t *testing.T) {
 
 	// 5. Authoritative appRead raising unread must notify super subscribers.
 	drainSub()
-	sp.s.ext.store.appRead("larkx", map[string]extproto.ChatRead{
+	sp.s.currentExt().store.appRead("larkx", map[string]extproto.ChatRead{
 		"c-notify": {Unread: 2},
 	})
 	if pend := sp.s.inboxPending(); len(pend) != 1 || pend[0].Unread != 2 {
@@ -845,7 +845,7 @@ func TestInboxPendingIncomingAndAppReadNotifySuperSubscribers(t *testing.T) {
 	expectNotified("appRead new unread")
 
 	// 6. Muted conversation and ordinary group unread changes must not spuriously notify.
-	seedTestConv(sp.s.ext.store, &InboxConv{
+	seedTestConv(sp.s.currentExt().store, &InboxConv{
 		ID:        "larkx:c-muted",
 		Ext:       "larkx",
 		Chat:      "c-muted",
@@ -856,7 +856,7 @@ func TestInboxPendingIncomingAndAppReadNotifySuperSubscribers(t *testing.T) {
 		AppUnread: 1,
 		Muted:     true,
 	})
-	seedTestConv(sp.s.ext.store, &InboxConv{
+	seedTestConv(sp.s.currentExt().store, &InboxConv{
 		ID:        "larkx:c-plain-group",
 		Ext:       "larkx",
 		Chat:      "c-plain-group",
@@ -867,9 +867,9 @@ func TestInboxPendingIncomingAndAppReadNotifySuperSubscribers(t *testing.T) {
 		AppUnread: 1,
 	})
 	drainSub()
-	sp.s.ext.store.appRead("larkx", map[string]extproto.ChatRead{
-		"c-muted":        {Unread: 4},
-		"c-plain-group":  {Unread: 4},
+	sp.s.currentExt().store.appRead("larkx", map[string]extproto.ChatRead{
+		"c-muted":       {Unread: 4},
+		"c-plain-group": {Unread: 4},
 	})
 	expectSilent("muted chat and non-@me group appRead")
 
@@ -882,7 +882,7 @@ func TestInboxPendingIncomingAndAppReadNotifySuperSubscribers(t *testing.T) {
 		t.Fatalf("switches off again: inboxPending = %+v, want empty", pend)
 	}
 	drainSub()
-	sp.s.ext.store.appRead("larkx", map[string]extproto.ChatRead{"c-notify": {Unread: 9}})
+	sp.s.currentExt().store.appRead("larkx", map[string]extproto.ChatRead{"c-notify": {Unread: 9}})
 	expectSilent("Feishu change after switching opt-in off")
 }
 
@@ -891,7 +891,7 @@ func TestRestorePendingInboxAfterReadBackPreservesUnreadInvariant(t *testing.T) 
 		sp, _, _ := setupClearPendingServer(t)
 		now := time.Now().UTC().Truncate(time.Second)
 
-		seedTestConv(sp.s.ext.store, &InboxConv{
+		seedTestConv(sp.s.currentExt().store, &InboxConv{
 			ID:        "larkx:rb1",
 			Ext:       "larkx",
 			Chat:      "rb1",
@@ -919,7 +919,7 @@ func TestRestorePendingInboxAfterReadBackPreservesUnreadInvariant(t *testing.T) 
 		}
 
 		// Simulate authoritative extension read-back syncing AppUnread down to 0.
-		sp.s.ext.store.appRead("larkx", map[string]extproto.ChatRead{
+		sp.s.currentExt().store.appRead("larkx", map[string]extproto.ChatRead{
 			"rb1": {Unread: 0},
 		})
 
@@ -942,7 +942,7 @@ func TestRestorePendingInboxAfterReadBackPreservesUnreadInvariant(t *testing.T) 
 			t.Fatalf("restoreRes = %+v, want ok=true restored=0 skipped=1", restoreRes)
 		}
 
-		c, ok := sp.s.ext.store.conv("larkx:rb1")
+		c, ok := sp.s.currentExt().store.conv("larkx:rb1")
 		if !ok {
 			t.Fatal("conv missing")
 		}
@@ -962,7 +962,7 @@ func TestRestorePendingInboxAfterReadBackPreservesUnreadInvariant(t *testing.T) 
 			Badge:     5,
 			LastBadge: 8,
 		}
-		seedTestConv(sp.s.ext.store, &InboxConv{
+		seedTestConv(sp.s.currentExt().store, &InboxConv{
 			ID:         "larkx:rb-bound",
 			Ext:        "larkx",
 			Chat:       "rb-bound",
@@ -997,7 +997,7 @@ func TestRestorePendingInboxAfterReadBackPreservesUnreadInvariant(t *testing.T) 
 			Skipped  int `json:"skipped"`
 		}
 		json.Unmarshal(raw, &res1)
-		c1, _ := sp.s.ext.store.conv("larkx:rb-bound")
+		c1, _ := sp.s.currentExt().store.conv("larkx:rb-bound")
 		if res1.Restored != 1 || c1.Unread != 3 || c1.ReadBase != 0 || c1.Unread != c1.AppUnread-c1.ReadBase {
 			t.Fatalf("immediate boundary undo failed: res=%+v conv=%+v", res1, c1)
 		}
@@ -1012,7 +1012,7 @@ func TestRestorePendingInboxAfterReadBackPreservesUnreadInvariant(t *testing.T) 
 		var clear2 clearPendingResult
 		json.Unmarshal(raw, &clear2)
 
-		sp.s.ext.store.appRead("larkx", map[string]extproto.ChatRead{
+		sp.s.currentExt().store.appRead("larkx", map[string]extproto.ChatRead{
 			"rb-bound": {
 				Boundary: &extproto.InboxReadBoundary{
 					Account:   "acct-1",
@@ -1035,7 +1035,7 @@ func TestRestorePendingInboxAfterReadBackPreservesUnreadInvariant(t *testing.T) 
 			Skipped  int `json:"skipped"`
 		}
 		json.Unmarshal(raw, &res2)
-		c2, _ := sp.s.ext.store.conv("larkx:rb-bound")
+		c2, _ := sp.s.currentExt().store.conv("larkx:rb-bound")
 		if res2.Restored != 0 || res2.Skipped != 1 || c2.Unread != 0 || c2.AppUnread != 0 || c2.ReadBase != 0 {
 			t.Fatalf("post-readback boundary undo broke invariant: res=%+v conv=%+v", res2, c2)
 		}

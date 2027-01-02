@@ -13,7 +13,7 @@ import (
 func timerAPI(t *testing.T) (func(path string, body any) *httptest.ResponseRecorder, string) {
 	t.Helper()
 	sp, _, _ := newExtTestHub(t)
-	s := &Server{sup: sp}
+	s := withTestSuper(&Server{}, sp)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/super/timers", s.superAddTimer)
 	mux.HandleFunc("POST /api/super/timers/{id}", s.superUpdateTimer)

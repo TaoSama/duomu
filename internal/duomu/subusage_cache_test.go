@@ -30,7 +30,7 @@ func attachUsageHostWithDB(t *testing.T, dir string) (*extHost, func()) {
 		herdr: newHerdr("", "test", dir),
 	}
 	sp := &Super{s: srv, db: db, dir: dir, bin: "collie", st: st, subs: map[chan struct{}]bool{}}
-	srv.sup = sp
+	srv.setSuper(sp)
 	h := newExtHost(srv, sp, dir)
 	cat, err := extCatalog()
 	if err != nil {
@@ -44,7 +44,7 @@ func attachUsageHostWithDB(t *testing.T, dir string) (*extHost, func()) {
 		}
 	}
 	h.mu.Unlock()
-	srv.ext = h
+	srv.setExt(h)
 	if _, err := h.configure(featureUsage, func(x *ExtSetting) { x.Enabled = true }); err != nil {
 		db.Close()
 		t.Fatal(err)

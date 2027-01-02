@@ -551,7 +551,9 @@ func TestReplyFilesXferDisconnectRestartAndLegacyFallback(t *testing.T) {
 	var puts atomic.Int32
 	var active atomic.Pointer[Server]
 	makeHub := func() *Server {
-		return &Server{token: "tok", home: home, dataDir: home, ext: &extHost{home: home}}
+		h := &Server{token: "tok", home: home, dataDir: home}
+		h.setExt(&extHost{home: home})
+		return h
 	}
 	active.Store(makeHub())
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -586,7 +588,8 @@ func TestReplyFilesXferDisconnectRestartAndLegacyFallback(t *testing.T) {
 	// 2. Old Hub without /api/super/reply-files/xfer/: falls back cleanly to legacy POST /api/super/reply-files.
 	oldHome := t.TempDir()
 	bindXferTestHome(t, oldHome)
-	oldHub := &Server{token: "tok", home: oldHome, dataDir: oldHome, ext: &extHost{home: oldHome}}
+	oldHub := &Server{token: "tok", home: oldHome, dataDir: oldHome}
+	oldHub.setExt(&extHost{home: oldHome})
 	oldMux := http.NewServeMux()
 	oldMux.Handle("POST /api/super/reply-files", oldHub.auth(http.HandlerFunc(oldHub.stageReplyFile)))
 	oldTS := httptest.NewServer(oldMux)

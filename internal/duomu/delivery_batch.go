@@ -217,9 +217,9 @@ func (sp *Super) watchDMApprovalDeliveryLocked(t *Trigger) bool {
 	if t.WatchOriginChatKind != "" {
 		return t.WatchOriginChatKind == watchScopeDM
 	}
-	if sp != nil && sp.s != nil && sp.s.ext != nil && sp.s.ext.store != nil && t.WatchOriginThread != "" {
+	if sp != nil && sp.s != nil && sp.extHost() != nil && sp.extHost().store != nil && t.WatchOriginThread != "" {
 		if _, conv, ok := channelOf(t.WatchOriginThread); ok {
-			if c, found := sp.s.ext.store.conv(conv); found {
+			if c, found := sp.extHost().store.conv(conv); found {
 				return c.Kind == watchScopeDM
 			}
 		}

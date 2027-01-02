@@ -76,9 +76,9 @@ type incomingMsg struct {
 	Files                     []string            // saved on the hub
 	Images                    []string            // larkx request images saved on the hub
 	MediaRefs                 []extproto.MediaRef // lazy larkx attachments fetched via connector.inbox.media
-	rawImages            []extproto.Blob // inline images materialized lazily inside fileIncoming
-	rawFiles             []extproto.Blob // inline files materialized lazily inside fileIncoming
-	bypassActionEchoHold bool            // true when replaying a released action-echo hold
+	rawImages                 []extproto.Blob     // inline images materialized lazily inside fileIncoming
+	rawFiles                  []extproto.Blob     // inline files materialized lazily inside fileIncoming
+	bypassActionEchoHold      bool                // true when replaying a released action-echo hold
 }
 
 func (in incomingMsg) hasAttachments() bool {
@@ -153,6 +153,9 @@ func parseAt(s string) time.Time {
 }
 
 func (h *extHost) archived(r *extRun, b extproto.ArchiveBatch, baseline bool) error {
+	if h.isStopped() {
+		return extproto.Errorf(extproto.ErrHubUnavailable, "extension host stopped; retry later")
+	}
 	msgs := append([]extproto.ArchiveMessage(nil), b.Messages...)
 	sort.SliceStable(msgs, func(i, j int) bool { return parseAt(msgs[i].At).Before(parseAt(msgs[j].At)) })
 	for _, m := range msgs {
@@ -168,6 +171,9 @@ func (h *extHost) archived(r *extRun, b extproto.ArchiveBatch, baseline bool) er
 }
 
 func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) error {
+	if h.isStopped() {
+		return extproto.Errorf(extproto.ErrHubUnavailable, "extension host stopped; retry later")
+	}
 	if m.ID == "" || m.ChatID == "" {
 		return extproto.Errorf(extproto.ErrInvalidParams, "a message needs id and chat_id")
 	}
@@ -231,6 +237,9 @@ func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) e
 }
 
 func (h *extHost) receivedReaction(_ context.Context, r *extRun, react extproto.ReactionEvent) error {
+	if h.isStopped() {
+		return extproto.Errorf(extproto.ErrHubUnavailable, "extension host stopped; retry later")
+	}
 	if react.ChatID == "" || react.MessageID == "" || react.Key == "" || react.Count <= 0 {
 		return extproto.Errorf(extproto.ErrInvalidParams, "a reaction event needs chat_id, message_id, key, and positive count")
 	}
@@ -267,7 +276,16 @@ func (h *extHost) receivedReaction(_ context.Context, r *extRun, react extproto.
 		if react.TopicGroup != nil {
 			seed.TopicGroup = *react.TopicGroup
 		}
-		c = h.store.ensureConv(seed)
+		var err error
+		c, err = h.store.ensureConv(seed)
+		if err != nil {
+			var protoErr *extproto.Error
+			if errors.As(err, &protoErr) {
+				return protoErr
+			}
+			log.Printf("ext %s: receive reaction: %v", r.man.ID, err)
+			return extproto.Errorf(extproto.ErrHubUnavailable, "could not store reaction conversation; retry later")
+		}
 	}
 	evConv := c
 	if react.Chat != "" {

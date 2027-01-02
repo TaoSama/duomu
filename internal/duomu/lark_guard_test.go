@@ -812,8 +812,8 @@ func TestLarkRevokeCancelsQueuedScopedDraftImmediately(t *testing.T) {
 		sp.mu.Unlock()
 
 		reopened := reopenDraftHub(t, sp)
-		reopened.s.ext.advanceActionDrafts(d.CreatedAt.Add(time.Second))
-		got, err := reopened.s.ext.lookupDraft(d.ID)
+		reopened.s.currentExt().advanceActionDrafts(d.CreatedAt.Add(time.Second))
+		got, err := reopened.s.currentExt().lookupDraft(d.ID)
 		if err != nil || got == nil {
 			t.Fatalf("lookupDraft after reopen: %+v %v", got, err)
 		}
@@ -822,8 +822,8 @@ func TestLarkRevokeCancelsQueuedScopedDraftImmediately(t *testing.T) {
 		}
 
 		// Once draftTimeout elapses it expires normally rather than claiming auth revocation.
-		reopened.s.ext.advanceActionDrafts(d.CreatedAt.Add(draftTimeout + time.Second))
-		expired, err := reopened.s.ext.lookupDraft(d.ID)
+		reopened.s.currentExt().advanceActionDrafts(d.CreatedAt.Add(draftTimeout + time.Second))
+		expired, err := reopened.s.currentExt().lookupDraft(d.ID)
 		if err != nil || expired == nil || expired.Status != "error" || expired.Error != draftExpired {
 			t.Fatalf("worker-stopped draft after timeout = %+v %v, want error=%q", expired, err, draftExpired)
 		}
@@ -842,8 +842,8 @@ func TestLarkRevokeCancelsQueuedScopedDraftImmediately(t *testing.T) {
 		}
 
 		reopened := reopenDraftHub(t, sp)
-		reopened.s.ext.advanceActionDrafts(d.CreatedAt.Add(time.Second))
-		assertAuthCanceled(t, reopened, reopened.s.ext, d.ID, trig.ID)
+		reopened.s.currentExt().advanceActionDrafts(d.CreatedAt.Add(time.Second))
+		assertAuthCanceled(t, reopened, reopened.s.currentExt(), d.ID, trig.ID)
 	})
 }
 

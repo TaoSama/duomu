@@ -54,14 +54,15 @@ func (m *sessionMarks) clock() time.Time {
 }
 
 func (s *Server) loadMarksLocked(ctx context.Context) error {
+	curSup := s.currentSuper()
 	marks := &s.marks
 	if marks.loaded {
 		return nil
 	}
 	next := map[string]*sessionMark{}
-	if s.sup != nil {
+	if curSup != nil {
 		var raw string
-		err := s.sup.db.QueryRowContext(ctx, `SELECT v FROM kv WHERE k='session_marks'`).Scan(&raw)
+		err := curSup.db.QueryRowContext(ctx, `SELECT v FROM kv WHERE k='session_marks'`).Scan(&raw)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
@@ -93,6 +94,7 @@ var errArchiveVersion = errors.New("归档状态已变化，请刷新后重试")
 
 func (s *Server) saveMarks(ctx context.Context, next map[string]*sessionMark, key string,
 	archived *bool, info *sessionArchive, expected *int64) error {
+	curSup := s.currentSuper()
 	if len(next) > maxMarks {
 		keys := make([]string, 0, len(next))
 		for key, mark := range next {
@@ -105,7 +107,7 @@ func (s *Server) saveMarks(ctx context.Context, next map[string]*sessionMark, ke
 			delete(next, key)
 		}
 	}
-	if s.sup == nil {
+	if curSup == nil {
 		return nil
 	}
 	b, err := json.Marshal(next)
@@ -113,11 +115,11 @@ func (s *Server) saveMarks(ctx context.Context, next map[string]*sessionMark, ke
 		return err
 	}
 	if archived == nil {
-		_, err = s.sup.db.ExecContext(ctx, `INSERT INTO kv(k,v) VALUES('session_marks',?)
+		_, err = curSup.db.ExecContext(ctx, `INSERT INTO kv(k,v) VALUES('session_marks',?)
 			ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b))
 		return err
 	}
-	tx, err := s.sup.db.BeginTx(ctx, nil)
+	tx, err := curSup.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -147,11 +149,12 @@ func (s *Server) saveMarks(ctx context.Context, next map[string]*sessionMark, ke
 }
 
 func (s *Server) marksView(ctx context.Context) (map[string]*sessionMark, error) {
+	curSup := s.currentSuper()
 	next := maps.Clone(s.marks.m)
-	if s.sup == nil {
+	if curSup == nil {
 		return next, nil
 	}
-	rows, err := s.sup.db.QueryContext(ctx, `SELECT key,title,cwd,surface,archived,version FROM session_lifecycle WHERE archived>0`)
+	rows, err := curSup.db.QueryContext(ctx, `SELECT key,title,cwd,surface,archived,version FROM session_lifecycle WHERE archived>0`)
 	if err != nil {
 		return nil, err
 	}
@@ -260,7 +263,7 @@ func (s *Server) setMark(w http.ResponseWriter, r *http.Request) {
 	if body.Title != nil {
 		mark.Title = *body.Title
 	}
-	if s.sup == nil {
+	if s.currentSuper() == nil {
 		if body.Archived != nil {
 			mark.Archived = *body.Archived
 		}

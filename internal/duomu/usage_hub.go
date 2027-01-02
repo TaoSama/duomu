@@ -120,8 +120,8 @@ func (h *usageHub) collectOnce(ctx context.Context) {
 		wg.Wait()
 	}
 
-	if h.s != nil && h.s.sup != nil {
-		h.s.sup.finishCacheGuardPass()
+	if h.s != nil && h.s.currentSuper() != nil {
+		h.s.currentSuper().finishCacheGuardPass()
 	}
 
 	h.mu.Lock()
@@ -168,7 +168,7 @@ func (h *usageHub) syncLocal(ctx context.Context, now time.Time) {
 	// as a fresh incident. Node restarts have a previous instance ID and are
 	// reset and observed normally.
 	if cur.instanceID != "" {
-		h.s.sup.observeCacheCalls(ctx, "", resp.InstanceID, resp.CacheCalls)
+		h.s.currentSuper().observeCacheCalls(ctx, "", resp.InstanceID, resp.CacheCalls)
 	}
 	next := cur
 	if resp.InstanceID != "" {
@@ -213,7 +213,7 @@ func (h *usageHub) syncRemote(ctx context.Context, machineID string, now time.Ti
 		}
 	}
 	if cur.instanceID != "" {
-		h.s.sup.observeCacheCalls(ctx, machineID, resp.InstanceID, resp.CacheCalls)
+		h.s.currentSuper().observeCacheCalls(ctx, machineID, resp.InstanceID, resp.CacheCalls)
 	}
 	h.setCursor(machineID, usageCursor{instanceID: resp.InstanceID, seq: resp.Seq, cacheSeq: resp.CacheSeq})
 }

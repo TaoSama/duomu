@@ -22,7 +22,7 @@ func seedPendingFixture(t *testing.T, sp *Super, now time.Time) {
 		{ID: "wechat:w1", Ext: "wechat", Chat: "w1", Name: "微信联系", Kind: "dm", LastAt: now, Unread: 4, AppUnread: 4},
 	}
 	for _, c := range convs {
-		seedTestConv(sp.s.ext.store, c)
+		seedTestConv(sp.s.currentExt().store, c)
 	}
 }
 
@@ -98,7 +98,7 @@ func TestClearPendingRejectsNonAdmittedChannelsWhenSwitchesOff(t *testing.T) {
 	}
 	// The refused conversations keep their unread state.
 	for _, id := range []string{"larkx:dm1", "wechat:w1"} {
-		c, ok := sp.s.ext.store.conv(id)
+		c, ok := sp.s.currentExt().store.conv(id)
 		if !ok || c.Unread == 0 {
 			t.Fatalf("%s should remain unread after refusal", id)
 		}
@@ -112,7 +112,7 @@ func TestClearPendingLarkChatAdmissionAndReadConvsFailure(t *testing.T) {
 	setLarkPendingSwitches(t, sp, true, false)
 
 	// Direct readConvs failure reporting (missing id) is surfaced, not swallowed.
-	marked, failed := sp.s.ext.readConvs([]string{"larkx:missing"})
+	marked, failed := sp.s.currentExt().readConvs([]string{"larkx:missing"})
 	if len(marked) != 0 || len(failed) != 1 || failed[0] != "larkx:missing" {
 		t.Fatalf("readConvs missing id: marked=%v failed=%v", marked, failed)
 	}
@@ -137,10 +137,10 @@ func TestClearPendingLarkChatAdmissionAndReadConvsFailure(t *testing.T) {
 	if len(res.InboxRestorable) != 2 {
 		t.Fatalf("restorable = %+v, want 2 entries", res.InboxRestorable)
 	}
-	if c, _ := sp.s.ext.store.conv("larkx:dm1"); c.Unread != 0 {
+	if c, _ := sp.s.currentExt().store.conv("larkx:dm1"); c.Unread != 0 {
 		t.Fatalf("dm1 should be marked read, got unread=%d", c.Unread)
 	}
-	if c, _ := sp.s.ext.store.conv("wechat:w1"); c.Unread != 4 {
+	if c, _ := sp.s.currentExt().store.conv("wechat:w1"); c.Unread != 4 {
 		t.Fatalf("wechat unread changed: %d", c.Unread)
 	}
 }
@@ -166,22 +166,22 @@ func installFailingLarkDocRun(t *testing.T, sp *Super, account string) {
 	local := extproto.NewPeer(hubConn, hubConn, "hub", nil, nil)
 	go local.Serve(t.Context())
 	run := &extRun{
-		h:    sp.s.ext,
-		man:  manifest,
-		peer: local,
-		proc: extProcState{State: extRunning},
+		h:      sp.s.currentExt(),
+		man:    manifest,
+		peer:   local,
+		proc:   extProcState{State: extRunning},
 		status: extproto.Status{State: extproto.StateOK, AccountID: account},
 	}
-	sp.s.ext.mu.Lock()
-	sp.s.ext.cat[larkxID], sp.s.ext.runs[larkxID] = manifest, run
-	sp.s.ext.mu.Unlock()
+	sp.s.currentExt().mu.Lock()
+	sp.s.currentExt().cat[larkxID], sp.s.currentExt().runs[larkxID] = manifest, run
+	sp.s.currentExt().mu.Unlock()
 }
 
 func TestClearPendingLarkDocSyncWarningAndLocalFailure(t *testing.T) {
 	t.Run("read-back failure is a warning, local clear still counts", func(t *testing.T) {
 		sp, _, _ := setupClearPendingServer(t)
 		now := time.Now().UTC().Truncate(time.Second)
-		seedTestConv(sp.s.ext.store, &InboxConv{
+		seedTestConv(sp.s.currentExt().store, &InboxConv{
 			ID: "larkx:doc-sync", Ext: larkxID, Chat: "doc-sync", Name: "评审文档", Kind: "doc",
 			LastAt: now, Unread: 1, AppUnread: 1,
 			Doc: &extproto.LarkDocSource{Account: "acct-1", Token: "tok1"},
@@ -189,7 +189,7 @@ func TestClearPendingLarkDocSyncWarningAndLocalFailure(t *testing.T) {
 		setLarkPendingSwitches(t, sp, false, true)
 		installFailingLarkDocRun(t, sp, "acct-1")
 		// An unread document notice is what markLarkDocRead tries to sync back.
-		sp.s.ext.store.addMsg(InboxMsg{
+		sp.s.currentExt().store.addMsg(InboxMsg{
 			ID:        "doc:n1",
 			Conv:      "larkx:doc-sync",
 			At:        now,
@@ -216,7 +216,7 @@ func TestClearPendingLarkDocSyncWarningAndLocalFailure(t *testing.T) {
 		if len(res.InboxClearedIDs) != 1 || res.InboxClearedIDs[0] != "larkx:doc-sync" {
 			t.Fatalf("inbox_cleared_ids = %v", res.InboxClearedIDs)
 		}
-		if c, _ := sp.s.ext.store.conv("larkx:doc-sync"); c.Unread != 0 {
+		if c, _ := sp.s.currentExt().store.conv("larkx:doc-sync"); c.Unread != 0 {
 			t.Fatalf("local mark should land, unread = %d", c.Unread)
 		}
 	})
@@ -224,7 +224,7 @@ func TestClearPendingLarkDocSyncWarningAndLocalFailure(t *testing.T) {
 	t.Run("local mark failure is failed_count, never skipped_gone", func(t *testing.T) {
 		sp, _, dbPath := setupClearPendingServer(t)
 		now := time.Now().UTC().Truncate(time.Second)
-		seedTestConv(sp.s.ext.store, &InboxConv{
+		seedTestConv(sp.s.currentExt().store, &InboxConv{
 			ID: "larkx:doc-local", Ext: larkxID, Chat: "doc-local", Name: "本地失败文档", Kind: "doc",
 			LastAt: now, Unread: 1, AppUnread: 1,
 		})
@@ -346,7 +346,7 @@ func TestPendingSignatureStaysInSyncAfterFileIncoming(t *testing.T) {
 		man := &ExtManifest{ID: "larkx", Name: "飞书"}
 		fileDM := func(id string, at time.Time, muted *bool) {
 			t.Helper()
-			if _, trig, err := sp.s.ext.fileIncoming(man, incomingMsg{
+			if _, trig, err := sp.s.currentExt().fileIncoming(man, incomingMsg{
 				Chat: "c-a", ChatKind: "dm", ChatName: "同事",
 				Sender: "u1", SenderName: "同事", ID: id,
 				Text: "核对一下", At: at, Live: true, Muted: muted,
@@ -360,7 +360,7 @@ func TestPendingSignatureStaysInSyncAfterFileIncoming(t *testing.T) {
 		fileDM("msg-a-1", now, nil)
 		expect("prime fileIncoming admits dm")
 		drain()
-		sp.s.ext.store.appRead("larkx", map[string]extproto.ChatRead{"c-a": {Unread: 0}})
+		sp.s.currentExt().store.appRead("larkx", map[string]extproto.ChatRead{"c-a": {Unread: 0}})
 		expect("prime appRead(0) pushes and caches the empty signature")
 		if pend := sp.s.inboxPending(); pend != nil {
 			t.Fatalf("prime clear: inboxPending = %+v, want nil", pend)
@@ -370,7 +370,7 @@ func TestPendingSignatureStaysInSyncAfterFileIncoming(t *testing.T) {
 		fileDM("msg-a-2", now.Add(time.Second), nil)
 		expect("second fileIncoming re-admits dm")
 		drain()
-		sp.s.ext.store.appRead("larkx", map[string]extproto.ChatRead{"c-a": {Unread: 0}})
+		sp.s.currentExt().store.appRead("larkx", map[string]extproto.ChatRead{"c-a": {Unread: 0}})
 		expect("second appRead(0) must not be deduplicated against the cached empty signature")
 		if pend := sp.s.inboxPending(); pend != nil {
 			t.Fatalf("after second appRead(0) inboxPending = %+v, want nil", pend)
@@ -385,7 +385,7 @@ func TestPendingSignatureStaysInSyncAfterFileIncoming(t *testing.T) {
 		setLarkPendingSwitches(t, sp, true, false)
 		drain()
 		man := &ExtManifest{ID: "larkx", Name: "飞书"}
-		if _, _, err := sp.s.ext.fileIncoming(man, incomingMsg{
+		if _, _, err := sp.s.currentExt().fileIncoming(man, incomingMsg{
 			Chat: "c-b", ChatKind: "dm", ChatName: "同事",
 			Sender: "u1", SenderName: "同事", ID: "msg-b-1",
 			Text: "核对一下", At: now, Live: true,
@@ -410,7 +410,7 @@ func TestPendingSignatureStaysInSyncAfterFileIncoming(t *testing.T) {
 		drain()
 		man := &ExtManifest{ID: "larkx", Name: "飞书"}
 		in := func(id string, at time.Time, muted *bool) {
-			if _, trig, err := sp.s.ext.fileIncoming(man, incomingMsg{
+			if _, trig, err := sp.s.currentExt().fileIncoming(man, incomingMsg{
 				Chat: "c-c", ChatKind: "dm", ChatName: "同事",
 				Sender: "u1", SenderName: "同事", ID: id,
 				Text: "核对一下", At: at, Live: true, Muted: muted,

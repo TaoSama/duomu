@@ -509,7 +509,7 @@ func (s *Server) superBookmarksList(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeBookmarks(w, r) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	snap := sp.bookmarkSourceSnapshotLocked()
 	sp.mu.Unlock()
@@ -579,7 +579,7 @@ func (s *Server) superBookmarkCreate(w http.ResponseWriter, r *http.Request) {
 	queryEntryID := clipRunesExact(strings.TrimSpace(body.SourceQueryEntryID), 80)
 	queryWho := clipRunesExact(strings.TrimSpace(body.SourceQueryWho), 40)
 
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	if dup, err := sp.findDuplicateBookmarkLocked(entryID, mode, content); err != nil {
 		sp.mu.Unlock()
@@ -669,7 +669,7 @@ func (s *Server) superBookmarkUpdate(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	cur, err := sp.getBookmarkLocked(id)
 	if err != nil {
@@ -736,7 +736,7 @@ func (s *Server) superBookmarkDelete(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "id is required"})
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	var affected int64
 	if sp.db != nil {

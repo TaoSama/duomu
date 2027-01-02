@@ -131,6 +131,6 @@ func (s *Server) inboxReminderDraft(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]string{"error": "找不到这条草稿"})
 		return
 	}
-	reminder.WatchNoAIFooter = s.sup.resolveWatchNoAIFooter(reminder.WatchRuleID, reminder.WatchNoAIFooter)
+	reminder.WatchNoAIFooter = s.currentSuper().resolveWatchNoAIFooter(reminder.WatchRuleID, reminder.WatchNoAIFooter)
 	writeJSON(w, 200, reminder)
 }

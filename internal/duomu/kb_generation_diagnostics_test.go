@@ -65,7 +65,7 @@ func TestKBGenerationExposesSafeJobErrors(t *testing.T) {
 					return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 				})},
 			}
-			sp.s.ext = host
+			sp.s.setExt(host)
 			startKBEngine(t, sp)
 			// Drive one production job synchronously to get a deterministic status snapshot.
 			sp.kb.cancel()

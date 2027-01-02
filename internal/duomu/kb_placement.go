@@ -75,24 +75,24 @@ type kbPlacement struct {
 }
 
 func newKBPlacement(s *Server, dir string) (*kbPlacement, error) {
-	if err := ensureKBIngressDeliverySchema(s.sup.db); err != nil {
+	if err := ensureKBIngressDeliverySchema(s.currentSuper().db); err != nil {
 		return nil, err
 	}
-	record, err := readKBPlacement(s.sup.db)
+	record, err := readKBPlacement(s.currentSuper().db)
 	if err != nil {
 		return nil, err
 	}
 	if record.Epoch == 0 {
-		record = kbPlacementRecord{Epoch: 1, Stage: kbPlacementInit, LegacyTarget: s.sup.kb.currentSettings().Machine}
+		record = kbPlacementRecord{Epoch: 1, Stage: kbPlacementInit, LegacyTarget: s.currentSuper().kb.currentSettings().Machine}
 		if s.ha == nil || s.ha.Role() != "standby" {
-			if err := kbPutKV(s.sup.db, kbPlacementKey, record); err != nil {
+			if err := kbPutKV(s.currentSuper().db, kbPlacementKey, record); err != nil {
 				return nil, err
 			}
 		}
 	}
 	p := &kbPlacement{
 		host: s, record: record, sourceSecret: randomToken(), wake: make(chan struct{}, 1),
-		local: &kbOwnerRuntime{root: filepath.Join(dir, "kb-runtime"), host: s, workbench: s.sup.readKBWorkbenchDocs},
+		local: &kbOwnerRuntime{root: filepath.Join(dir, "kb-runtime"), host: s, workbench: s.currentSuper().readKBWorkbenchDocs},
 	}
 	p.local.router = &p.router
 	if s.ha != nil {
@@ -107,7 +107,7 @@ func (p *kbPlacement) log(what string, err error) {
 }
 
 func (p *kbPlacement) save(record kbPlacementRecord) error {
-	if err := kbPutKV(p.host.sup.db, kbPlacementKey, record); err != nil {
+	if err := kbPutKV(p.host.currentSuper().db, kbPlacementKey, record); err != nil {
 		return err
 	}
 	p.record = record
@@ -128,16 +128,16 @@ func (p *kbPlacement) publish(status string, owner kbOwnerView) {
 		p.view.Store(next)
 		if a, ok := next.generationAlert(); ok && a.ID != p.lastGenerationAlert {
 			p.lastGenerationAlert = a.ID
-			p.host.sup.resourceAlertBecameVisible(a.Reason, a.ID, false)
+			p.host.currentSuper().resourceAlertBecameVisible(a.Reason, a.ID, false)
 		}
-		p.host.sup.kb.notifyChanged()
+		p.host.currentSuper().kb.notifyChanged()
 		return
 	}
 	p.view.Store(next)
 }
 
 func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
-	settings := p.host.sup.kb.currentSettings()
+	settings := p.host.currentSuper().kb.currentSettings()
 	if p.record.Machine == "" && p.record.LegacyTarget != "" {
 		settings.Machine = p.record.LegacyTarget
 	} else {
@@ -148,7 +148,7 @@ func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
 	}
 	p.issueSeq++
 	cfg := kbOwnerConfig{
-		Epoch: epoch, Settings: settings, Rules: p.host.sup.kb.currentRules(),
+		Epoch: epoch, Settings: settings, Rules: p.host.currentSuper().kb.currentRules(),
 		Issuer: p.issuer, IssueSeq: p.issueSeq,
 		ModelOutcomeInstance: p.outcomeInstance, ModelOutcomeAck: p.outcomeAck,
 	}
@@ -177,7 +177,7 @@ func (p *kbPlacement) configuration(epoch uint64) kbOwnerConfig {
 // tells the owner. It is asked for every few seconds and slow to check.
 func (p *kbPlacement) groupBlock() ([]kbGroupBlock, string) {
 	last := p.groupList.Load()
-	raw, err := kbKVString(p.host.sup.db, kbGroupSettingsKey)
+	raw, err := kbKVString(p.host.currentSuper().db, kbGroupSettingsKey)
 	if err != nil {
 		p.log("group search settings", err)
 	}
@@ -230,13 +230,13 @@ func (p *kbPlacement) run(ctx context.Context) {
 }
 
 func (p *kbPlacement) step(ctx context.Context) error {
-	if p.record.Stage == kbPlacementInit && p.record.Target == nil && !p.host.sup.kb.currentSettings().Enabled {
+	if p.record.Stage == kbPlacementInit && p.record.Target == nil && !p.host.currentSuper().kb.currentSettings().Enabled {
 		p.publish(kbStatusOff, kbOwnerView{})
 		return nil
 	}
 	// Expired ingress only matters while the KB runs; a minute of slack is fine.
 	held := p.record.Recovery != nil && !p.record.Recovery.Started
-	if !held && !p.verifyHAOwner && p.host.sup.kb.currentSettings().Enabled && time.Since(p.lastPrune) >= kbIngressPruneEvery {
+	if !held && !p.verifyHAOwner && p.host.currentSuper().kb.currentSettings().Enabled && time.Since(p.lastPrune) >= kbIngressPruneEvery {
 		if err := p.pruneIngress(ctx); err != nil {
 			return err
 		}
@@ -284,7 +284,7 @@ func (p *kbPlacement) step(ctx context.Context) error {
 }
 
 func (p *kbPlacement) observeRemoteModelOutcomes(owner kbOwnerView) {
-	if p == nil || p.host == nil || p.host.sup == nil || owner.ModelOutcomeInstance == "" || len(owner.ModelOutcomes) == 0 {
+	if p == nil || p.host == nil || p.host.currentSuper() == nil || owner.ModelOutcomeInstance == "" || len(owner.ModelOutcomes) == 0 {
 		return
 	}
 	if p.outcomeInstance != owner.ModelOutcomeInstance {
@@ -314,7 +314,7 @@ func (p *kbPlacement) observeRemoteModelOutcomes(owner kbOwnerView) {
 		if ev.Route != "" && !p.router.settle(p.host.kbModelHost(), ev.Route, &out) {
 			continue
 		}
-		p.host.sup.observeSmallModelOutcome(out)
+		p.host.currentSuper().observeSmallModelOutcome(out)
 	}
 }
 
@@ -392,7 +392,7 @@ func (p *kbPlacement) serveResource(w http.ResponseWriter, r *http.Request, _ ht
 func (p *kbPlacement) forwardResource(w http.ResponseWriter, r *http.Request, agent bool) {
 	view := p.view.Load()
 	switch {
-	case !p.host.sup.kb.currentSettings().Enabled:
+	case !p.host.currentSuper().kb.currentSettings().Enabled:
 		writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
 		return
 	case view.HAUnverified:
@@ -461,7 +461,7 @@ func (p *kbPlacement) forwardResource(w http.ResponseWriter, r *http.Request, ag
 }
 
 func (p *kbPlacement) initialize(ctx context.Context) error {
-	current, err := readKBPlacement(p.host.sup.db)
+	current, err := readKBPlacement(p.host.currentSuper().db)
 	if err != nil {
 		return err
 	}
@@ -472,7 +472,7 @@ func (p *kbPlacement) initialize(ctx context.Context) error {
 		if err := discardKBStage(p.local.stagePath()); err != nil {
 			return err
 		}
-		if err := p.local.createStage(ctx, filepath.Join(p.host.sup.dir, "herd.db")); err != nil {
+		if err := p.local.createStage(ctx, filepath.Join(p.host.currentSuper().dir, "herd.db")); err != nil {
 			return err
 		}
 		// A dedicated DB may have created the tree while initializing schema.
@@ -480,7 +480,7 @@ func (p *kbPlacement) initialize(ctx context.Context) error {
 		if err := os.RemoveAll(to); err != nil {
 			return err
 		}
-		if err := copyLegacyKBArchive(ctx, filepath.Join(p.host.sup.dir, "kb"), to); err != nil {
+		if err := copyLegacyKBArchive(ctx, filepath.Join(p.host.currentSuper().dir, "kb"), to); err != nil {
 			return err
 		}
 		if err := writeKBOwnerRecord(p.local.stagePath(), kbOwnerRecord{Epoch: p.record.Epoch, Frozen: true}); err != nil {
@@ -499,10 +499,10 @@ func (p *kbPlacement) initialize(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if p.host.sup.kb.currentSettings().Enabled && owner.Status != kbStatusOn {
+	if p.host.currentSuper().kb.currentSettings().Enabled && owner.Status != kbStatusOn {
 		return errors.New("local knowledge-base did not start after import")
 	}
-	if err := p.cleanLegacyDB(p.host.sup.db); err != nil {
+	if err := p.cleanLegacyDB(p.host.currentSuper().db); err != nil {
 		return err
 	}
 	record := p.record
@@ -520,5 +520,5 @@ func (p *kbPlacement) cleanLegacyDB(db *sql.DB) error {
 	if err := clearLegacyKBData(db); err != nil {
 		return err
 	}
-	return os.RemoveAll(filepath.Join(p.host.sup.dir, "kb"))
+	return os.RemoveAll(filepath.Join(p.host.currentSuper().dir, "kb"))
 }

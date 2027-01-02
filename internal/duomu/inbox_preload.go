@@ -191,8 +191,9 @@ type preloadTerms struct {
 }
 
 func (s *Server) preloadTerms(c *InboxConv) preloadTerms {
-	terms := preloadTerms{on: c.On, line: s.ext.preloadLine(c.Ext)}
-	if run := s.ext.run(c.Ext); run != nil {
+	extHost := s.currentExt()
+	terms := preloadTerms{on: c.On, line: extHost.preloadLine(c.Ext)}
+	if run := extHost.run(c.Ext); run != nil {
 		run.mu.Lock()
 		terms.peer = run.peer
 		run.mu.Unlock()
@@ -221,7 +222,7 @@ func (s *Server) inboxReadAhead(ctx context.Context, c *InboxConv, msgs []InboxM
 		defer terms.line.leave(conv.ID)
 		// The wait can be long: the chat may be switched off by now, or another
 		// program or account be there.
-		if now, ok := s.ext.store.conv(conv.ID); !ok || s.preloadTerms(&now) != terms {
+		if now, ok := s.currentExt().store.conv(conv.ID); !ok || s.preloadTerms(&now) != terms {
 			done <- answer{}
 			return
 		}

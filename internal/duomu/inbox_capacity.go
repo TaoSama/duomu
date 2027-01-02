@@ -102,7 +102,7 @@ func (sp *Super) yieldToCapacityWaiter(t *Trigger, machine string) bool {
 			continue
 		}
 		_, id, _ := channelOf(prior.Thread)
-		c, ok := sp.s.ext.store.conv(id)
+		c, ok := sp.extHost().store.conv(id)
 		if !ok {
 			continue
 		}
@@ -173,7 +173,7 @@ func (t *Trigger) hasWaitedForCapacity() bool {
 
 // A recalled request must not launch a worker or produce a timeout notice.
 func (sp *Super) holdCapacityWaitLocked(t *Trigger, conv, key string, paused, hasWorker bool) bool {
-	h := sp.s.ext
+	h := sp.extHost()
 	recalled, err := h.store.isMsgRecalledLocked(conv, t.Ref)
 	if err != nil {
 		log.Printf("ext: check recall for queued trigger %s: %v", t.ID, err)
@@ -216,7 +216,7 @@ func (sp *Super) startCapacityNoticeLocked(t *Trigger, key string, expired bool)
 	if !expired && (t.ConvCapacityNotified || sp.now().Sub(t.ConvCapacitySince) < convCapacityNoticeDelay) {
 		return false
 	}
-	h := sp.s.ext
+	h := sp.extHost()
 	tok := h.startingSeq.Add(1)
 	if _, busy := h.starting.LoadOrStore(key, tok); busy {
 		return true
@@ -250,12 +250,12 @@ func (sp *Super) startCapacityNoticeLocked(t *Trigger, key string, expired bool)
 }
 
 func (sp *Super) notifyCapacityFailureLocked(t *Trigger) {
-	if t == nil || !t.ConvCapacityNotified || t.ConvTerminalFailures >= convNoticeMaxFailures || sp.s == nil || sp.s.ext == nil || sp.now().Before(t.convCapacityRetryAt) {
+	if t == nil || !t.ConvCapacityNotified || t.ConvTerminalFailures >= convNoticeMaxFailures || sp.s == nil || sp.extHost() == nil || sp.now().Before(t.convCapacityRetryAt) {
 		return
 	}
 	t.convCapacityRetryAt = sp.now().Add(convCapacityRetry)
 	go func(thread, id string) {
-		if err := sp.s.ext.sendLarkNoAnswer(thread, id); err != nil {
+		if err := sp.extHost().sendLarkNoAnswer(thread, id); err != nil {
 			log.Printf("ext: queue failure notice for %s: %v", id, err)
 			sp.mu.Lock()
 			if sp.st.trigger(id) == t {

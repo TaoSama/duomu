@@ -12,10 +12,10 @@ import (
 
 func TestKBModelBindingSharesVersionWithGeneralSettings(t *testing.T) {
 	sp, call := newKBTestEnv(t)
-	sp.s.ext = &extHost{smallModel: &smallModelHost{providers: []SmallModelProvider{
+	sp.s.setExt(&extHost{smallModel: &smallModelHost{providers: []SmallModelProvider{
 		{ID: "a", Models: []string{"alpha"}},
 		{ID: "b", Models: []string{"beta"}},
-	}}}
+	}}})
 	put := func(path string, payload any, want int) {
 		t.Helper()
 		if result := call(http.MethodPost, "/api/super/kb/"+path, payload); result.Code != want {

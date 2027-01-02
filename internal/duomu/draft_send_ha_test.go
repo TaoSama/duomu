@@ -361,8 +361,8 @@ func TestDraftsAfterRealTakeover(t *testing.T) {
 					t.Fatal(err)
 				}
 				srv.setSuper(sp)
-				srv.ext = newExtHost(srv, sp, dir)
-				sp.wb.ext = srv.ext
+				srv.setExt(newExtHost(srv, sp, dir))
+				sp.wb.ext = srv.currentExt()
 				srv.auths = newAuth(sp.db, name)
 				srv.ha = newHAManager(srv, sp.db, dir, opts)
 				mux := http.NewServeMux()
@@ -371,7 +371,7 @@ func TestDraftsAfterRealTakeover(t *testing.T) {
 				t.Cleanup(func() {
 					srv.stopActiveRuntime()
 					ts.Close()
-					srv.sup.db.Close()
+					srv.currentSuper().db.Close()
 				})
 				srv.publicURLs = []string{ts.URL}
 				return srv, srv.ha, ts.URL
@@ -379,9 +379,9 @@ func TestDraftsAfterRealTakeover(t *testing.T) {
 			const peerToken = "draft-peer"
 			primary, primaryHA, primaryURL := newHub("primary", HAOptions{PeerToken: peerToken})
 			standby, standbyHA, standbyURL := newHub("standby", HAOptions{Standby: true, PrimaryURL: primaryURL, PeerToken: peerToken})
-			x := &draftEnv{t: t, sp: primary.sup, h: primary.ext}
+			x := &draftEnv{t: t, sp: primary.currentSuper(), h: primary.currentExt()}
 			id := x.draft("#/inbox/larkx/g1", "草稿")
-			primary.sup.flush()
+			primary.currentSuper().flush()
 			_, _, seq, sha, err := primaryHA.pushSnapshotToStandby(t.Context(), WarmStandby{ID: "s", Name: "standby", URL: standbyURL, PeerToken: peerToken}, 1)
 			if err != nil {
 				t.Fatal(err)
@@ -393,12 +393,12 @@ func TestDraftsAfterRealTakeover(t *testing.T) {
 			if _, err := standbyHA.PromoteLocalWithExpect(2, action, "standby", standbyURL, sha, seq); err != nil {
 				t.Fatal(err)
 			}
-			y := &draftEnv{t: t, sp: standby.sup, h: standby.ext}
+			y := &draftEnv{t: t, sp: standby.currentSuper(), h: standby.currentExt()}
 			if state, draft := y.state(id); state != want || draft != "草稿" {
 				t.Fatalf("state %q, draft %q, want %q", state, draft, want)
 			}
 			var stored string
-			if err := standby.sup.db.QueryRow(`SELECT COALESCE(data->>'$.inbox_reminder.send.state', '') FROM entries WHERE id = ?`, id).Scan(&stored); err != nil || stored != want {
+			if err := standby.currentSuper().db.QueryRow(`SELECT COALESCE(data->>'$.inbox_reminder.send.state', '') FROM entries WHERE id = ?`, id).Scan(&stored); err != nil || stored != want {
 				t.Fatalf("stored state %q, %v", stored, err)
 			}
 		})

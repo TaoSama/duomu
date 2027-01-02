@@ -323,7 +323,7 @@ func TestWorkbenchIndexAtStartupAndExtensionToggle(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	srv.sup = sp
+	srv.setSuper(sp)
 	key := "fixture:panel"
 	layout := wbConfig{Groups: []WBGroup{{ID: "fav", Title: "Fav"}}, Modules: []WBModule{
 		{ID: wbExtensionID(key), Group: "fav", Kind: wbKindExtension, Extension: key, Share: wbShareRead},
@@ -337,8 +337,8 @@ func TestWorkbenchIndexAtStartupAndExtensionToggle(t *testing.T) {
 	}
 	newExtStore(sp.db).setKV("ext_settings", `[{"id":"fixture","enabled":true}]`)
 	sp.wb = newWorkbench(sp.db, dir, sp.routerDir())
-	srv.ext = newExtHost(srv, sp, dir)
-	sp.wb.ext = srv.ext
+	srv.setExt(newExtHost(srv, sp, dir))
+	sp.wb.ext = srv.currentExt()
 	sp.wb.refreshIndex()
 
 	assertIndex := func(want bool) {

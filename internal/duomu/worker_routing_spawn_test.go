@@ -57,7 +57,7 @@ func TestRemoteSpawnAfterWatchCacheInvalidationAdvancesName(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s.sup = sp
+		s.setSuper(sp)
 
 		_ = s.superState(t.Context())
 		if h.hasName("fix-bug") || h.hasName("fix-bug-2") {
@@ -170,7 +170,7 @@ func TestSuperStateDoesNotOverwriteRemoteRouteWithSameNamedLocalAgent(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sup = sp
+	s.setSuper(sp)
 
 	// superState samples local live while serving remote from watch cache.
 	_ = s.superState(t.Context())
@@ -230,7 +230,7 @@ func TestRemoteSpawnLiveTakenNamesTimeoutReleasesSuperLockAndRecoversSuggestion(
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.sup = sp
+	s.setSuper(sp)
 	// The backfill runs on real time and shares the database with the bubble below.
 	sp.stopSearchBackfill()
 	if !searchBackfillEnded(sp) {

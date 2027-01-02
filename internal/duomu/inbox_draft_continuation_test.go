@@ -172,7 +172,7 @@ func TestDraftPollRetentionStartsAfterLongWriteFailure(t *testing.T) {
 	}
 	now = now.Add(draftKeep - time.Second)
 	reopened := reopenDraftHub(t, sp)
-	reopened.s.ext.advanceActionDrafts(now)
+	reopened.s.currentExt().advanceActionDrafts(now)
 	if got := pollActionDraft(t, reopened, d.ID); got.Draft != "Accepted draft" {
 		t.Fatalf("draft was lost during the polling window: %+v", got)
 	}
@@ -384,11 +384,11 @@ func reopenDraftHub(t *testing.T, sp *Super) *Super {
 	}
 	srv := &Server{home: sp.dir}
 	reopened := &Super{s: srv, db: db, st: st, dir: sp.dir, subs: map[chan struct{}]bool{}}
-	srv.sup = reopened
-	srv.ext = newExtHost(srv, reopened, sp.dir)
-	srv.ext.mu.Lock()
-	srv.ext.sets[larkxID] = ExtSetting{Enabled: true}
-	srv.ext.mu.Unlock()
+	srv.setSuper(reopened)
+	srv.setExt(newExtHost(srv, reopened, sp.dir))
+	srv.currentExt().mu.Lock()
+	srv.currentExt().sets[larkxID] = ExtSetting{Enabled: true}
+	srv.currentExt().mu.Unlock()
 	return reopened
 }
 
@@ -449,7 +449,7 @@ func TestDraftContinuationDiesWithDeletedThread(t *testing.T) {
 	// Persisted drafts outlive the hub process; after restart no router turn
 	// blocks deletion of the destination thread.
 	reopened := reopenDraftHub(t, sp)
-	rh := reopened.s.ext
+	rh := reopened.s.currentExt()
 	if result, err := reopened.deleteThreads(t.Context(), []string{thread}, nil); err != nil {
 		t.Fatalf("delete thread: %v", err)
 	} else if !slices.Contains(result.Deleted, thread) {
@@ -495,7 +495,7 @@ func TestDraftSettlementRequiresPersistedPendingAfterThreadRecreate(t *testing.T
 		`{"action":"draft_message","args":{"chat":"chat"},"re":"`+origin.ID+`"}`, time.Second))
 
 	reopened := reopenDraftHub(t, sp)
-	rh := reopened.s.ext
+	rh := reopened.s.currentExt()
 	rh.advanceActionDrafts(time.Now())
 	stale, ok := rh.getDraft(d.ID)
 	if !ok || stale.Status != "pending" {
@@ -569,7 +569,7 @@ func TestDedicatedDraftReceipts(t *testing.T) {
 			case "timeout":
 				wantErr = draftExpired
 				sp = reopenDraftHub(t, sp)
-				sp.s.ext.advanceActionDrafts(time.Now().Add(draftTimeout + time.Second))
+				sp.s.currentExt().advanceActionDrafts(time.Now().Add(draftTimeout + time.Second))
 				fillRouterDraft(t, sp, d.ID, "Late draft", 404)
 			}
 			requireDraftReceipt(t, sp, d.ID, origin)

@@ -249,7 +249,8 @@ func TestTimerHistorySettlementPath4SuperReplyMainAndChannel(t *testing.T) {
 	sp, extHost, _ := newExtTestHub(t)
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	sp.nowFn = func() time.Time { return now }
-	s := &Server{sup: sp, ext: extHost}
+	s := withTestSuper(&Server{}, sp)
+	s.setExt(extHost)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/super/reply", s.superReply)
 
@@ -310,7 +311,7 @@ func TestTimerHistoryDeleteCascadeAndMaintenancePrune(t *testing.T) {
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	sp.nowFn = func() time.Time { return now }
 
-	s := &Server{sup: sp}
+	s := withTestSuper(&Server{}, sp)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/super/timers/{id}/delete", s.superDeleteTimer)
 
@@ -367,7 +368,7 @@ func TestTimerHistoryAPIResponseAndPermissions(t *testing.T) {
 	sp, _, _ := newExtTestHub(t)
 	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	sp.nowFn = func() time.Time { return now }
-	s := &Server{sup: sp, token: "test-secret-token"}
+	s := withTestSuper(&Server{token: "test-secret-token"}, sp)
 	mux := http.NewServeMux()
 	s.superRoutes(mux)
 

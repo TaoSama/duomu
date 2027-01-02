@@ -9,7 +9,7 @@ import (
 
 func TestWaitWorkerStartLateFailureStillWakesRouter(t *testing.T) {
 	s, _ := newHandoverTestEnv(t)
-	sp := s.sup
+	sp := s.currentSuper()
 	w := &Worker{Name: "late-start", Thread: "chat:main", PaneID: "w1:p1"}
 	sp.mu.Lock()
 	sp.st.Workers[w.Name] = w

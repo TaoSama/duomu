@@ -167,7 +167,7 @@ func (s *Server) superTaskDeliveryDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := r.URL.Query().Get("path")
-	sp := s.sup
+	sp := s.currentSuper()
 	task, worker, binding, err := sp.taskDeliverySnapshot(path)
 	if errors.Is(err, errTaskMissing) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "找不到任务"})

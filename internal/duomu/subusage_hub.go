@@ -52,10 +52,11 @@ type acctCacheEntry struct {
 //     failover to another machine of the same account on 401/network failure,
 //     exponential backoff on 429/5xx, and zero OAuth refresh side effects.
 type subUsageHub struct {
-	s         *Server
-	now       func() time.Time
-	roundWait time.Duration // optional per-round budget override for tests; defaults to extHeaderStatusWait
-	retired   atomic.Bool
+	s          *Server
+	boundStore atomic.Pointer[extStore] // extStore pinned to this hub's creation generation
+	now        func() time.Time
+	roundWait  time.Duration // optional per-round budget override for tests; defaults to extHeaderStatusWait
+	retired    atomic.Bool
 
 	storeMu      sync.Mutex
 	mu           sync.Mutex
@@ -72,12 +73,16 @@ func (s *Server) usageHub() *subUsageHub {
 	s.subUsageMu.Lock()
 	defer s.subUsageMu.Unlock()
 	if s.subUsageAgg == nil {
-		s.subUsageAgg = &subUsageHub{
+		hub := &subUsageHub{
 			s:           s,
 			now:         time.Now,
 			acctState:   map[string]*acctCacheEntry{},
 			authBlocked: map[string]string{},
 		}
+		if ext := s.currentExt(); ext != nil && ext.store != nil {
+			hub.boundStore.Store(ext.store)
+		}
+		s.subUsageAgg = hub
 	}
 	return s.subUsageAgg
 }

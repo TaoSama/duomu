@@ -70,7 +70,7 @@ func (sp *Super) ownerConfirmRetryPlanLocked(conv InboxConv, topic string, trig 
 	now := sp.now()
 	var host *extHost
 	if sp.s != nil {
-		host = sp.s.ext
+		host = sp.extHost()
 	}
 	for _, c := range trig.OwnerApproved {
 		item := ownerConfirmItemStatus{
@@ -298,8 +298,8 @@ func (sp *Super) hasConvReplyInOutboxLocked(conv, trigID string) bool {
 		return false
 	}
 	var db *sql.DB
-	if sp.s != nil && sp.s.ext != nil && sp.s.ext.store != nil && sp.s.ext.store.db != nil {
-		db = sp.s.ext.store.db
+	if ext := sp.extHost(); ext != nil && ext.store != nil && ext.store.db != nil {
+		db = ext.store.db
 	} else {
 		db = sp.db
 	}
@@ -348,9 +348,9 @@ func hasConvReplyInOutboxExec(q interface {
 // using only the conversation display name (never internal worker names or IDs).
 func (sp *Super) convStoppedBeforeReplyMsgLocked(wk *Worker) string {
 	displayName := ""
-	if sp != nil && sp.s != nil && sp.s.ext != nil && sp.s.ext.store != nil && wk != nil && wk.Conv != "" {
+	if sp != nil && sp.s != nil && sp.extHost() != nil && sp.extHost().store != nil && wk != nil && wk.Conv != "" {
 		baseConv, _, _ := strings.Cut(wk.Conv, "#")
-		if c, ok := sp.s.ext.store.conv(baseConv); ok {
+		if c, ok := sp.extHost().store.conv(baseConv); ok {
 			displayName = strings.TrimSpace(c.Name)
 		}
 	}
@@ -622,7 +622,7 @@ func (sp *Super) deliveryTriggerContextLocked(ctx context.Context, id string) (*
 // unresolved earlier requests). All queries and the final DB transaction share
 // one bounded timeout, and in-memory state is mutated only after DB commit.
 func (sp *Super) reconcileStaleConvErrors() {
-	if sp == nil || sp.s == nil || sp.s.ext == nil || sp.s.ext.store == nil {
+	if sp == nil || sp.s == nil || sp.extHost() == nil || sp.extHost().store == nil {
 		return
 	}
 	timeout := sp.reconcileTimeout
@@ -635,7 +635,7 @@ func (sp *Super) reconcileStaleConvErrors() {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 
-	extStore := sp.s.ext.store
+	extStore := sp.extHost().store
 	resolvedTriggers := map[string]bool{}
 	aborted := false
 

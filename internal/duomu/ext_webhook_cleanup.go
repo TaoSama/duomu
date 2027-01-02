@@ -32,21 +32,44 @@ func canonicalGitHubHookRepos(repos []string) []string {
 }
 
 func (h *extHost) loadGitHubWebhook() {
-	var next githubWebhookState
-	raw, err := h.store.readKV(managedStateKey)
-	if err == nil && raw != "" {
-		err = json.Unmarshal([]byte(raw), &next)
+	if err := h.loadGitHubWebhookWithMode(false); err != nil {
+		log.Printf("ext github: read managed webhook state: %v", err)
 	}
+}
+
+func (h *extHost) loadGitHubWebhookWithMode(strictDecode bool) error {
+	var next githubWebhookState
+	unreadable := false
+	raw, err := h.store.readKV(managedStateKey)
 	if err != nil {
 		next.Revoked = true
-		log.Printf("ext github: read managed webhook state: %v", err)
+		h.mu.Lock()
+		h.githubWebhook = next
+		h.githubWebhookUnreadable = false
+		h.mu.Unlock()
+		return fmt.Errorf("read kv %q: %w", managedStateKey, err)
+	}
+	if raw != "" {
+		if decErr := json.Unmarshal([]byte(raw), &next); decErr != nil {
+			log.Printf("ext github: unreadable kv %q (preserving on disk): %v", managedStateKey, decErr)
+			if strictDecode {
+				return fmt.Errorf("decode kv %q: %w", managedStateKey, decErr)
+			}
+			next.Revoked = true
+			unreadable = true
+		}
 	}
 	h.mu.Lock()
 	h.githubWebhook = next
+	h.githubWebhookUnreadable = unreadable
 	h.mu.Unlock()
+	return nil
 }
 
 func (h *extHost) saveGitHubWebhookLocked(state githubWebhookState) error {
+	if h.githubWebhookUnreadable {
+		return fmt.Errorf("refusing to overwrite unreadable kv %q", managedStateKey)
+	}
 	raw, err := json.Marshal(state)
 	if err != nil {
 		return err

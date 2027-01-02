@@ -152,7 +152,9 @@ func parseContextIntParam(raw string, def, minVal, maxVal int, name string) (int
 // the unified ContextResolver with strict 2-page / 7-day caps, 48h recall
 // suppression, and server-side caller scope enforcement.
 func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
-	if s.ext == nil || s.ext.store == nil || s.sup == nil {
+	curSup := s.currentSuper()
+	extHost := s.currentExt()
+	if extHost == nil || extHost.store == nil || curSup == nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "extensions run on the hub"})
 		return
 	}
@@ -310,7 +312,7 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	conv, ok := s.ext.store.conv(targetConv)
+	conv, ok := extHost.store.conv(targetConv)
 	if !ok {
 		if caller.Tier == callerTierScopedExt || (caller.Tier == callerTierOwnerExt && caller.IsWorker) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前会话无权读取该会话上下文"})
@@ -362,7 +364,7 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	roots, threads := s.ext.resolvedAllowedTopics(conv, caller)
+	roots, threads := extHost.resolvedAllowedTopics(conv, caller)
 	topicLocked := caller.enforceConvScope() && (len(roots) > 0 || len(threads) > 0)
 	reqTopicID := anchorTopic
 	if topicParam != "" {
@@ -424,8 +426,8 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 	var reqThreadID string
 	if reqTopicID != "" {
 		var localHints []InboxMsg
-		if s.ext != nil && s.ext.store != nil {
-			localHints = s.ext.store.msgs(conv.ID, time.Time{})
+		if extHost != nil && extHost.store != nil {
+			localHints = extHost.store.msgs(conv.ID, time.Time{})
 		}
 		norm := normalizeTopicQuery(conv, ContextQuery{TopicID: reqTopicID}, localHints, nil, false)
 		reqTopicID, reqThreadID = norm.TopicID, norm.ThreadID
@@ -443,7 +445,7 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	now := s.sup.now()
+	now := curSup.now()
 	startPage := 1
 	rawBefore := ""
 	if beforeParam != "" {
@@ -477,7 +479,7 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 		anchorAt = now
 	}
 
-	resolver := s.ext.contextResolver()
+	resolver := extHost.contextResolver()
 	var (
 		win    ContextWindow
 		resErr error
@@ -539,7 +541,7 @@ func (s *Server) superContext(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if caller.draft != nil {
-		live, ok := s.ext.store.conv(conv.ID)
+		live, ok := extHost.store.conv(conv.ID)
 		epoch, public := caller.PublicEpochs[conv.ID]
 		if !ok || public && (live.LarkPublicEpoch != epoch || live.Ext == larkxID && !live.larkPublic() || live.Ext == larkBotID && !live.On) {
 			writeJSON(w, http.StatusForbidden, map[string]any{"error": "当前公开会话授权已变更，无法拉取历史上下文"})

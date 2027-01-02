@@ -23,19 +23,19 @@ const (
 	promptButtonsConfigVersion   = 1
 	promptButtonsDefaultsVersion = 4
 	promptButtonsExportFormat    = "duomu-prompt-buttons"
-	promptButtonsConfigFilename = "prompt-buttons.json"
-	maxCustomPromptButtons      = 32
-	maxPromptButtonLabelRunes   = 60
-	maxPromptButtonPromptRunes  = 4000
-	maxPromptButtonFields       = 16
-	maxPromptButtonFieldOptions = 20
-	maxPromptButtonImportBytes  = 1 << 20 // 1 MiB
-	promptPreviewEngineRouter   = ""
-	promptPreviewEngineForceRtr = "router"
-	promptPreviewEngineAuto     = "auto"
-	promptPreviewEngineSmall    = "small-model"
-	promptPreviewMaxTokens      = 2048
-	promptPreviewSmallModelTO   = 45 * time.Second
+	promptButtonsConfigFilename  = "prompt-buttons.json"
+	maxCustomPromptButtons       = 32
+	maxPromptButtonLabelRunes    = 60
+	maxPromptButtonPromptRunes   = 4000
+	maxPromptButtonFields        = 16
+	maxPromptButtonFieldOptions  = 20
+	maxPromptButtonImportBytes   = 1 << 20 // 1 MiB
+	promptPreviewEngineRouter    = ""
+	promptPreviewEngineForceRtr  = "router"
+	promptPreviewEngineAuto      = "auto"
+	promptPreviewEngineSmall     = "small-model"
+	promptPreviewMaxTokens       = 2048
+	promptPreviewSmallModelTO    = 45 * time.Second
 )
 
 // promptButtonsCaller is what alerts call the shortcut buttons.
@@ -1286,16 +1286,20 @@ func mergePromptButtons(cfg PromptButtonsConfig) (merged []PromptButtonConfig, d
 }
 
 func (s *Server) buildPreviewStatus(prefs promptButtonsPreviewPrefs) PromptPreviewStatus {
+	return s.buildPreviewStatusWithExt(s.currentExt(), prefs)
+}
+
+func (s *Server) buildPreviewStatusWithExt(ext *extHost, prefs promptButtonsPreviewPrefs) PromptPreviewStatus {
 	status := PromptPreviewStatus{
 		ActiveEngine: "router",
 		Providers:    []PromptPreviewProviderOption{},
 	}
-	if s == nil || s.ext == nil {
+	if s == nil || ext == nil {
 		return status
 	}
-	status.SmallModelEnabled = s.ext.featureOn(featureSmallModel)
-	if s.ext.smallModel != nil {
-		for _, p := range s.ext.smallModel.listProviders() {
+	status.SmallModelEnabled = ext.featureOn(featureSmallModel)
+	if ext.smallModel != nil {
+		for _, p := range ext.smallModel.listProviders() {
 			status.Providers = append(status.Providers, PromptPreviewProviderOption{
 				ID:           p.ID,
 				Name:         p.Name,
@@ -1306,7 +1310,7 @@ func (s *Server) buildPreviewStatus(prefs promptButtonsPreviewPrefs) PromptPrevi
 		}
 	}
 	if prefs.PreviewEngine == promptPreviewEngineSmall || prefs.PreviewEngine == promptPreviewEngineAuto {
-		if _, _, _, ok := s.resolveSmallModelPreviewTarget(prefs); ok {
+		if _, _, _, ok := resolveSmallModelPreviewTargetWithExt(ext, prefs); ok {
 			status.ActiveEngine = "small-model"
 		} else if !status.SmallModelEnabled {
 			status.FallbackReason = "small_model_disabled"
@@ -1318,6 +1322,7 @@ func (s *Server) buildPreviewStatus(prefs promptButtonsPreviewPrefs) PromptPrevi
 }
 
 func (s *Server) buildPromptButtonsViewLocked(cfg PromptButtonsConfig) PromptButtonsView {
+	ext := s.currentExt()
 	merged, defaults, customCount := mergePromptButtons(cfg)
 	starters := proPromptButtonStarters()
 	addedStarters := map[string]bool{}
@@ -1330,8 +1335,8 @@ func (s *Server) buildPromptButtonsViewLocked(cfg PromptButtonsConfig) PromptBut
 		starters[i].Added = addedStarters[starters[i].ID]
 	}
 	enabled := true
-	if s.ext != nil {
-		enabled = s.ext.featureOn(featurePromptButtons)
+	if ext != nil {
+		enabled = ext.featureOn(featurePromptButtons)
 	}
 	defaultsOn := cfg.DefaultsEnabled == nil || *cfg.DefaultsEnabled
 	loadErr := ""
@@ -1351,7 +1356,7 @@ func (s *Server) buildPromptButtonsViewLocked(cfg PromptButtonsConfig) PromptBut
 		Items:             merged,
 		Defaults:          defaults,
 		Starters:          starters,
-		PreviewStatus: s.buildPreviewStatus(promptButtonsPreviewPrefs{
+		PreviewStatus: s.buildPreviewStatusWithExt(ext, promptButtonsPreviewPrefs{
 			PreviewEngine:     engine,
 			PreviewProviderID: cfg.PreviewProviderID,
 			PreviewModel:      cfg.PreviewModel,
@@ -1484,6 +1489,7 @@ func suggestPromptButtonLocally(desc string) PromptButtonConfig {
 }
 
 func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	rawBody, err := io.ReadAll(io.LimitReader(r.Body, maxPromptButtonImportBytes+1))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "读取请求失败"})
@@ -1962,22 +1968,23 @@ func (s *Server) superPromptButtonsPost(w http.ResponseWriter, r *http.Request) 
 	view := s.buildPromptButtonsViewLocked(cfg)
 	s.promptButtonsMu.Unlock()
 
-	if s.sup != nil {
-		s.sup.changed()
+	if curSup != nil {
+		curSup.changed()
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) refinePromptButtonSuggestionWithAI(ctx context.Context, desc string, base PromptButtonConfig) (PromptButtonConfig, bool) {
+	ext := s.currentExt()
 	prefs := s.promptButtonsPreviewPrefs()
-	p, apiKey, chosenModel, ready := s.resolveSmallModelPreviewTarget(prefs)
+	p, apiKey, chosenModel, ready := resolveSmallModelPreviewTargetWithExt(ext, prefs)
 	if !ready {
 		return base, false
 	}
 	const budget = 12 * time.Second
 	sys := "You configure a Duomu shortcut button. Return ONLY valid JSON with keys: label (<=16 chars), icon (lucide kebab-case), tone (analysis|language|review|error), mode (draft|fill|preview), input_source (\"\"|draft|latest), mounts ({dock: none|top|tools|left|right|finder, session_scope: \"\"|main|single|dev, message: bool, selection: bool, selection_in: [chat|doc|file|inbox], code: bool, inbox: \"\"|ai|duomu|github}), prompt (concise Chinese instruction)."
-	sm := s.ext.smallModel
+	sm := ext.smallModel
 	var perAttempt time.Duration
 	if sm.hasEligibleBackup(p.ID, chosenModel) {
 		perAttempt = budget / 2
@@ -2017,10 +2024,14 @@ func (s *Server) refinePromptButtonSuggestionWithAI(ctx context.Context, desc st
 }
 
 func (s *Server) resolveSmallModelPreviewTarget(prefs promptButtonsPreviewPrefs) (SmallModelProvider, string, string, bool) {
-	if s == nil || s.ext == nil || s.ext.smallModel == nil || !s.ext.featureOn(featureSmallModel) {
+	return resolveSmallModelPreviewTargetWithExt(s.currentExt(), prefs)
+}
+
+func resolveSmallModelPreviewTargetWithExt(ext *extHost, prefs promptButtonsPreviewPrefs) (SmallModelProvider, string, string, bool) {
+	if ext == nil || ext.smallModel == nil || !ext.featureOn(featureSmallModel) {
 		return SmallModelProvider{}, "", "", false
 	}
-	sm := s.ext.smallModel
+	sm := ext.smallModel
 	pickModel := func(p SmallModelProvider, preferred string) string {
 		preferred = strings.TrimSpace(preferred)
 		if preferred != "" && (len(p.Models) == 0 || slices.Contains(p.Models, preferred)) {
@@ -2054,7 +2065,8 @@ func (s *Server) resolveSmallModelPreviewTarget(prefs promptButtonsPreviewPrefs)
 }
 
 func (s *Server) runSmallModelPreview(ctx context.Context, quote, question string, prefs promptButtonsPreviewPrefs) (reply, model string, ok bool, err error) {
-	p, apiKey, chosenModel, ready := s.resolveSmallModelPreviewTarget(prefs)
+	ext := s.currentExt()
+	p, apiKey, chosenModel, ready := resolveSmallModelPreviewTargetWithExt(ext, prefs)
 	if !ready {
 		return "", "", false, nil
 	}
@@ -2066,14 +2078,15 @@ func (s *Server) runSmallModelPreview(ctx context.Context, quote, question strin
 	if totalTO <= 0 {
 		totalTO = promptPreviewSmallModelTO
 	}
-	machine := s.ext.smallModel.defaultMachine()
+	sm := ext.smallModel
+	machine := sm.defaultMachine()
 	var perAttempt, backupAttempt time.Duration
-	hasConfigured := s.ext.smallModel.hasConfiguredBackup(p.ID, chosenModel)
-	if s.ext.smallModel.hasEligibleBackup(p.ID, chosenModel) {
+	hasConfigured := sm.hasConfiguredBackup(p.ID, chosenModel)
+	if sm.hasEligibleBackup(p.ID, chosenModel) {
 		perAttempt = min(20*time.Second, max(totalTO*4/9, 20*time.Millisecond))
 		backupAttempt = max(totalTO-perAttempt, 20*time.Millisecond)
 	}
-	res, callErr := s.ext.smallModel.callWithFallback(ctx, smallModelFallbackOpts{
+	res, callErr := sm.callWithFallback(ctx, smallModelFallbackOpts{
 		primaryProvider:      p,
 		primaryAPIKey:        apiKey,
 		primaryModel:         chosenModel,
@@ -2094,7 +2107,8 @@ func (s *Server) runSmallModelPreview(ctx context.Context, quote, question strin
 }
 
 func (s *Server) runSmallModelPreviewStream(ctx context.Context, quote, question string, prefs promptButtonsPreviewPrefs, onStart func(model string) error, onDelta func(string) error) (reply, model string, tried bool, emitted bool, err error) {
-	p, apiKey, chosenModel, ready := s.resolveSmallModelPreviewTarget(prefs)
+	ext := s.currentExt()
+	p, apiKey, chosenModel, ready := resolveSmallModelPreviewTargetWithExt(ext, prefs)
 	if !ready {
 		return "", "", false, false, nil
 	}
@@ -2106,14 +2120,15 @@ func (s *Server) runSmallModelPreviewStream(ctx context.Context, quote, question
 	if totalTO <= 0 {
 		totalTO = promptPreviewSmallModelTO
 	}
-	machine := s.ext.smallModel.defaultMachine()
+	sm := ext.smallModel
+	machine := sm.defaultMachine()
 	var perAttempt, backupAttempt time.Duration
-	hasConfigured := s.ext.smallModel.hasConfiguredBackup(p.ID, chosenModel)
-	if s.ext.smallModel.hasEligibleBackup(p.ID, chosenModel) {
+	hasConfigured := sm.hasConfiguredBackup(p.ID, chosenModel)
+	if sm.hasEligibleBackup(p.ID, chosenModel) {
 		perAttempt = min(20*time.Second, max(totalTO*4/9, 20*time.Millisecond))
 		backupAttempt = max(totalTO-perAttempt, 20*time.Millisecond)
 	}
-	res, streamEmitted, callErr := s.ext.smallModel.callStreamWithFallback(ctx, smallModelFallbackOpts{
+	res, streamEmitted, callErr := sm.callStreamWithFallback(ctx, smallModelFallbackOpts{
 		primaryProvider:      p,
 		primaryAPIKey:        apiKey,
 		primaryModel:         chosenModel,
@@ -2145,7 +2160,7 @@ func (s *Server) superPromptPreview(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	if s.ext != nil && !s.ext.featureOn(featurePromptButtons) {
+	if ext := s.currentExt(); ext != nil && !ext.featureOn(featurePromptButtons) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "快捷按钮已关闭"})
 		return
 	}

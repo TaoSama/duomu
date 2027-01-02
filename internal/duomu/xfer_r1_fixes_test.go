@@ -475,7 +475,7 @@ func TestR1_P1_6_ReplyFilesDoesNotReuseConsumedID(t *testing.T) {
 	bindXferTestHome(t, home)
 
 	s := &Server{token: "tok", home: home, dataDir: home}
-	s.ext = &extHost{s: s, home: home}
+	s.setExt(&extHost{s: s, home: home})
 	ts := httptest.NewServer(s.Routes())
 	defer ts.Close()
 
@@ -498,7 +498,7 @@ func TestR1_P1_6_ReplyFilesDoesNotReuseConsumedID(t *testing.T) {
 		t.Fatalf("first uploadReplyFiles: %v", err)
 	}
 	id1 := f1[0]["id"]
-	of1, err := s.ext.keepFile(&OutboxItem{Ref: "o0000000000000001", At: time.Now()}, 0, sendFile{ID: id1, Name: "same-big.bin", Mime: "application/octet-stream"})
+	of1, err := s.currentExt().keepFile(&OutboxItem{Ref: "o0000000000000001", At: time.Now()}, 0, sendFile{ID: id1, Name: "same-big.bin", Mime: "application/octet-stream"})
 	if err != nil {
 		t.Fatalf("first keepFile: %v", err)
 	}
@@ -515,7 +515,7 @@ func TestR1_P1_6_ReplyFilesDoesNotReuseConsumedID(t *testing.T) {
 	if id2 == id1 {
 		t.Fatalf("second uploadReplyFiles reused consumed id %s", id1)
 	}
-	of2, err := s.ext.keepFile(&OutboxItem{Ref: "o0000000000000002", At: time.Now()}, 0, sendFile{ID: id2, Name: "same-big.bin", Mime: "application/octet-stream"})
+	of2, err := s.currentExt().keepFile(&OutboxItem{Ref: "o0000000000000002", At: time.Now()}, 0, sendFile{ID: id2, Name: "same-big.bin", Mime: "application/octet-stream"})
 	if err != nil {
 		t.Fatalf("second keepFile failed (reused consumed upload?): %v", err)
 	}

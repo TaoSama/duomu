@@ -311,7 +311,7 @@ func (s *Server) removeArchiveMetadata(ctx context.Context, entry sessionLifecyc
 			next = append(next, item)
 		}
 	}
-	tx, err := s.sup.db.BeginTx(ctx, nil)
+	tx, err := s.currentSuper().db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

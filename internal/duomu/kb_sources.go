@@ -303,6 +303,8 @@ func (s *Server) lookupKBSources(ctx context.Context, inputs []kbSourceLookup) (
 }
 
 func (s *Server) describeKBSourceViews(in []kbSourceLookup) ([]kbSourceView, error) {
+	curSup := s.currentSuper()
+	extHost := s.currentExt()
 	out := make([]kbSourceView, len(in))
 	archived := map[kbSourceKey]kbEvent{}
 	for i, lookup := range in {
@@ -312,8 +314,8 @@ func (s *Server) describeKBSourceViews(in []kbSourceLookup) ([]kbSourceView, err
 		}
 	}
 	modules := map[string]*kbSourceModule{}
-	if s.sup != nil && s.sup.wb != nil {
-		for _, m := range s.sup.wb.config().Modules {
+	if curSup != nil && s.currentSuper().wb != nil {
+		for _, m := range curSup.wb.config().Modules {
 			if !m.Sensitive && m.Share == wbShareKeep {
 				modules[m.ID] = &kbSourceModule{ID: m.ID, Title: m.Title, Icon: m.Icon, Kind: m.Kind, URL: m.URL}
 			}
@@ -328,13 +330,13 @@ func (s *Server) describeKBSourceViews(in []kbSourceLookup) ([]kbSourceView, err
 			continue
 		}
 		channel, ok := strings.CutPrefix(v.Source, "ext:")
-		if !ok || s.ext == nil || s.ext.store == nil {
+		if !ok || extHost == nil || s.currentExt().store == nil {
 			continue
 		}
 		convKey := [2]string{channel, v.Ref}
 		if _, seen := convs[convKey]; !seen {
 			var cv *kbSourceConv
-			if c, found := s.ext.store.conv(v.Ref); found && c.Ext == channel {
+			if c, found := extHost.store.conv(v.Ref); found && c.Ext == channel {
 				view := s.convView(c)
 				cv = &kbSourceConv{ID: view.ID, Ext: view.Ext, Chat: view.Chat, Name: view.Name, Kind: view.Kind,
 					Label: view.Label, DocType: view.DocType, Avatar: view.Avatar, Owner: view.Owner}
@@ -352,7 +354,7 @@ func (s *Server) describeKBSourceViews(in []kbSourceLookup) ([]kbSourceView, err
 	kept := map[[2]string]*InboxMsg{}
 	for ref, ids := range locators {
 		query := `SELECT data FROM ext_msgs WHERE conv=? AND id IN (?` + strings.Repeat(",?", len(ids)-1) + `)`
-		if err := loadRows(s.ext.store.db, query, func(m *InboxMsg) { kept[[2]string{ref, m.ID}] = m },
+		if err := loadRows(extHost.store.db, query, func(m *InboxMsg) { kept[[2]string{ref, m.ID}] = m },
 			append([]any{ref}, ids...)...); err != nil {
 			return nil, err
 		}
@@ -375,7 +377,7 @@ func (s *Server) describeKBSourceViews(in []kbSourceLookup) ([]kbSourceView, err
 				avatar = m.Avatar
 			}
 			if avatar == "" {
-				if err := s.ext.store.db.QueryRow(`SELECT COALESCE(json_extract(data,'$.avatar'),'')
+				if err := extHost.store.db.QueryRow(`SELECT COALESCE(json_extract(data,'$.avatar'),'')
 					FROM ext_msgs WHERE conv=? AND json_extract(data,'$.sender')=?
 					AND json_extract(data,'$.avatar')<>'' ORDER BY at DESC LIMIT 1`, v.Ref, ev.SenderID).Scan(&avatar); err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return nil, err

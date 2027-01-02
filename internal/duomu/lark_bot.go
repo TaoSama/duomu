@@ -167,10 +167,10 @@ func (sp *Super) larkBotDeliveryForThreadLocked(t *Trigger, thread string) (lark
 	req := t.LarkRequest
 	if !ok || ext != larkBotID || req == nil ||
 		(req.Actor != larkOwner && req.Actor != larkMember) ||
-		req.Sender == "" || sp.s == nil || sp.s.ext == nil {
+		req.Sender == "" || sp.s == nil || sp.extHost() == nil {
 		return d, false
 	}
-	h := sp.s.ext
+	h := sp.extHost()
 	c, ok := h.store.conv(id)
 	set := h.setting(larkBotID)
 	if !ok || !c.On || req.PublicEpoch != c.LarkPublicEpoch || !set.Enabled ||
@@ -220,7 +220,7 @@ func (sp *Super) larkBotTargetProfileLocked(t *Trigger, target string) (larkBotA
 }
 
 func (sp *Super) larkBotTargetProfileForThreadLocked(t *Trigger, thread, target string) (larkBotAgentSettings, bool) {
-	h := sp.s.ext
+	h := sp.extHost()
 	_, id, _ := channelOf(thread)
 	c, ok := h.store.conv(id)
 	if !ok {

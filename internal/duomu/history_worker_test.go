@@ -12,7 +12,7 @@ func TestEndedAgentRecordsWorkerCreation(t *testing.T) {
 	workers := map[string]*Worker{
 		a.Name: {PaneID: a.PaneID, Machine: a.Machine, CreatedAt: created},
 	}
-	s := &Server{sup: &Super{st: &State{Workers: workers}}}
+	s := withTestSuper(&Server{}, &Super{st: &State{Workers: workers}})
 
 	first := s.endedAgent(a, "codex", nil)
 	if !first.WorkerOwned || !first.WorkerCreatedAt.Equal(created) {

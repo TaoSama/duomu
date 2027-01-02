@@ -21,9 +21,11 @@ const (
 // Extension and inbox API routes and extension settings handlers.
 
 func (s *Server) extRoutes(mux *http.ServeMux) {
+	curSup := s.currentSuper()
+	extHost := s.currentExt()
 	auth := func(h http.HandlerFunc) http.Handler {
 		return s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if s.ext == nil {
+			if extHost == nil {
 				writeJSON(w, 404, map[string]any{"error": "extensions run on the hub"})
 				return
 			}
@@ -68,10 +70,10 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	extDo := auth(s.extDo)
 	mux.HandleFunc("POST /api/super/ext/{id}/do", func(w http.ResponseWriter, r *http.Request) {
 		// The ordinary node CLI can create and poll its own drafts.
-		if r.PathValue("id") == larkxID && s.ext != nil && s.sup != nil {
+		if r.PathValue("id") == larkxID && extHost != nil && curSup != nil {
 			_, device := s.identity(r)
 			if device != nil && device.Kind == "machine" {
-				if _, bound, _ := s.boundCaller(r); !bound && !s.sup.isLegacyMachineRouter(r.Context(), device.ID, requestPane(r)) {
+				if _, bound, _ := s.boundCaller(r); !bound && !curSup.isLegacyMachineRouter(r.Context(), device.ID, requestPane(r)) {
 					s.extDoForMachine(w, r, device.ID)
 					return
 				}
@@ -157,6 +159,7 @@ func (s *Server) extHeaderStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var body struct {
 		Trigger             *string `json:"trigger"`
 		OtherTriggerEnabled *bool   `json:"other_trigger_enabled"`
@@ -168,7 +171,7 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	next := sp.st.Settings
 	if body.Trigger != nil {
@@ -223,15 +226,16 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 	sp.changed()
 	sp.mu.Unlock()
 	if body.Trigger != nil || body.OtherTriggerEnabled != nil || body.OtherTrigger != nil || body.WorkingReaction != nil {
-		s.ext.pushSettings()
+		extHost.pushSettings()
 	}
 	if recolored {
-		s.ext.pushFooterColor()
+		extHost.pushFooterColor()
 	}
 	writeJSON(w, 200, map[string]any{"trigger": set.ExtTrigger, "other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger, "working_reaction": set.ExtWorkingReaction, "footer": set.ExtFooter, "footer_color": set.ExtFooterColor})
 }
 
 func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var body struct {
 		Enabled       *bool          `json:"enabled"`
 		Machine       *string        `json:"machine"`
@@ -292,22 +296,22 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 		}
 		body.Config[wbHomeAssistantWebURL] = webURL
 	}
-	lock := s.ext.updateLock(id)
+	lock := extHost.updateLock(id)
 	if !lock.TryLock() {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": id + " 已有更新正在进行，请完成后再配置"})
 		return
 	}
 	defer lock.Unlock()
 	secretsChanged := false
-	if m := s.ext.manifest(id); m != nil && (body.Config != nil || body.ClearSecrets != nil) {
+	if m := extHost.manifest(id); m != nil && (body.Config != nil || body.ClearSecrets != nil) {
 		var err error
-		secretsChanged, err = s.ext.setConfigSecrets(m, body.Config, body.ClearSecrets)
+		secretsChanged, err = extHost.setConfigSecrets(m, body.Config, body.ClearSecrets)
 		if err != nil {
 			writeJSON(w, 500, map[string]any{"error": err.Error()})
 			return
 		}
 	}
-	set, err := s.ext.configureWithRestart(id, secretsChanged, func(x *ExtSetting) {
+	set, err := extHost.configureWithRestart(id, secretsChanged, func(x *ExtSetting) {
 		if body.Enabled != nil {
 			x.Enabled = *body.Enabled
 		}
@@ -343,7 +347,7 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 		if !set.Enabled {
 			s.signupAvatars.removeExtension(id)
 		}
-		s.sup.wb.refreshIndex()
+		s.currentSuper().wb.refreshIndex()
 		if id == featureWorkbench {
 			s.workbenchToggled()
 		}
@@ -354,7 +358,7 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 			sup.mu.Unlock()
 		}
 	}
-	writeJSON(w, 200, map[string]any{"setting": set, "view": s.ext.view(id), "webhook_cleanup": s.ext.gitHubWebhookFailures(id)})
+	writeJSON(w, 200, map[string]any{"setting": set, "view": extHost.view(id), "webhook_cleanup": s.currentExt().gitHubWebhookFailures(id)})
 }
 
 // extLogin takes one step of the sign-in: a QR code to scan, until done.
@@ -369,8 +373,9 @@ func (s *Server) extLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) extLoginStep(w http.ResponseWriter, r *http.Request, input extLoginInput, avatarToken string) {
+	extHost := s.currentExt()
 	id := r.PathValue("id")
-	run := s.ext.run(id)
+	run := extHost.run(id)
 	keepAvatar := false
 	if avatarToken != "" {
 		defer func() {
@@ -388,8 +393,8 @@ func (s *Server) extLoginStep(w http.ResponseWriter, r *http.Request, input extL
 		return
 	}
 	scope := signupAvatarScope(id, input.BotID)
-	s.ext.logins.Store(scope, struct{}{})
-	defer s.ext.logins.Delete(scope)
+	extHost.logins.Store(scope, struct{}{})
+	defer extHost.logins.Delete(scope)
 	ctx, cancel := context.WithTimeout(r.Context(), extLoginWait)
 	defer cancel()
 	var step extproto.LoginStep
@@ -451,7 +456,7 @@ func (s *Server) extLoginStep(w http.ResponseWriter, r *http.Request, input extL
 }
 
 func (s *Server) extLogout(w http.ResponseWriter, r *http.Request) {
-	run := s.ext.run(r.PathValue("id"))
+	run := s.currentExt().run(r.PathValue("id"))
 	if run == nil || !run.running() {
 		writeJSON(w, 409, map[string]any{"error": "扩展没在运行"})
 		return

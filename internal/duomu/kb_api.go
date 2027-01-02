@@ -46,7 +46,7 @@ func (s *Server) kbResourceEngine() *kbEngine {
 	if s.kbOwnerEngine != nil {
 		return s.kbOwnerEngine
 	}
-	return s.sup.kb
+	return s.currentSuper().kb
 }
 
 func (s *Server) kbResourceRoute(h http.HandlerFunc, agent bool) http.Handler {
@@ -92,7 +92,8 @@ func (s *Server) kbOnly(h http.HandlerFunc) http.HandlerFunc {
 }
 
 func (s *Server) getKBSettings(w http.ResponseWriter, r *http.Request) {
-	kb := s.sup.kb
+	curSup := s.currentSuper()
+	kb := curSup.kb
 	if kb == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "知识库尚未就绪"})
 		return
@@ -110,7 +111,7 @@ func (s *Server) getKBSettings(w http.ResponseWriter, r *http.Request) {
 		status, lastErr, rev = view.Status, view.Owner.Error, view.Rev
 		owner = &view.Owner
 	} else {
-		_, status, lastErr, rev = s.sup.kbStateView()
+		_, status, lastErr, rev = curSup.kbStateView()
 	}
 	out["settings"], out["status"], out["status_error"], out["rev"] = settings, status, lastErr, rev
 	if master, device := s.identity(r); master || device != nil && device.Kind == "browser" {
@@ -172,10 +173,11 @@ func (s *Server) saveKBSettings(w http.ResponseWriter, r *http.Request) {
 // retryKB starts a fresh bring-up after the previous one failed. It is
 // available to the human leader regardless of the current kbOn gate.
 func (s *Server) retryKB(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	if !s.humanLeaderAction(w, r) {
 		return
 	}
-	sp := s.sup
+	sp := curSup
 	if sp.kb == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "知识库尚未就绪"})
 		return
@@ -192,7 +194,7 @@ func (s *Server) retryKB(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 		return
 	}
-	s.sup.refreshKBRouterFiles()
+	curSup.refreshKBRouterFiles()
 	s.getKBSettings(w, r)
 }
 
@@ -203,7 +205,7 @@ func (sp *Super) refreshKBRouterFiles() {
 }
 
 func (s *Server) getKBRules(w http.ResponseWriter, _ *http.Request) {
-	rules := s.sup.kb.currentRules()
+	rules := s.currentSuper().kb.currentRules()
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"kb_rules": rules})
 }
@@ -223,7 +225,7 @@ func (s *Server) putKBRules(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": err.Error()})
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	if sp.kb == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "知识库尚未就绪"})
 		return

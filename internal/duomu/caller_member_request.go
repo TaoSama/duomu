@@ -50,7 +50,7 @@ func (sp *Super) routerMemberTurnLocked() (extCallerScope, bool) {
 func (s *Server) memberTurn(r *http.Request) (extCallerScope, bool) {
 	bc, bound, valid := s.boundCaller(r)
 	pane := requestPane(r)
-	if s.sup == nil || bound && (!valid || bc.Kind != "router") || !bound && pane == "" {
+	if s.currentSuper() == nil || bound && (!valid || bc.Kind != "router") || !bound && pane == "" {
 		return extCallerScope{}, false
 	}
 	sup := s.currentSuper()

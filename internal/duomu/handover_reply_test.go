@@ -73,7 +73,7 @@ func TestFinishHandoverLinksHistory(t *testing.T) {
 		},
 		routerUsage: ctxUsage{Used: 130000, Window: 200000},
 	}
-	srv.sup = sp
+	srv.setSuper(sp)
 
 	sp.finishHandover(context.Background(), sp.handover)
 	if sp.handover != nil || sp.routerUsage.Pct() != 0 {
@@ -137,7 +137,7 @@ func TestReplyOptionsStoreDBAndAPI(t *testing.T) {
 
 	srv := &Server{token: "secret-test-tok", home: dir, web: fstest.MapFS{}}
 	sp := &Super{s: srv, db: db, dir: dir, st: st, subs: map[chan struct{}]bool{}}
-	srv.sup = sp
+	srv.setSuper(sp)
 	mux := http.NewServeMux()
 	srv.superRoutes(mux)
 

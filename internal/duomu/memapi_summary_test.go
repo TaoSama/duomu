@@ -79,7 +79,7 @@ func memSummaryReq(t *testing.T, sp *Super, target string, headers map[string]st
 		req.Header.Set(k, v)
 	}
 	rec := httptest.NewRecorder()
-	(&Server{sup: sp}).superMemory(rec, req)
+	(withTestSuper(&Server{}, sp)).superMemory(rec, req)
 	return rec
 }
 
@@ -505,7 +505,7 @@ func TestSuperMemoryMissingRootIsEmpty(t *testing.T) {
 func TestMemoryETagMatchesWeakValidatorThroughGzip(t *testing.T) {
 	sp := newSummaryTestSuper(t)
 	writeMemFixture(t, sp)
-	srv := &Server{sup: sp}
+	srv := withTestSuper(&Server{}, sp)
 	handler := compress(http.HandlerFunc(srv.superMemory))
 
 	// First response goes through gzip and carries a weak ETag.

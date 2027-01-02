@@ -164,13 +164,13 @@ func contradictsTurnGroup(rawTK, group string) bool {
 }
 
 type sessionSearchCursor struct {
-	NowMS        int64                        `json:"n,omitempty"`
-	Score        float64                      `json:"s,omitempty"`
-	At           int64                        `json:"a,omitempty"`
-	DocID        string                       `json:"d,omitempty"`
-	Machine      string                       `json:"m,omitempty"`
-	Browse       bool                         `json:"b,omitempty"`
-	Offset       int                          `json:"o,omitempty"`
+	NowMS           int64                        `json:"n,omitempty"`
+	Score           float64                      `json:"s,omitempty"`
+	At              int64                        `json:"a,omitempty"`
+	DocID           string                       `json:"d,omitempty"`
+	Machine         string                       `json:"m,omitempty"`
+	Browse          bool                         `json:"b,omitempty"`
+	Offset          int                          `json:"o,omitempty"`
 	SourceBounds    map[string]sourceCursorBound `json:"sb,omitempty"`
 	MachineTier     map[string]int               `json:"mt,omitempty"`
 	RecoveryStateID string                       `json:"rs,omitempty"`
@@ -331,7 +331,8 @@ func (s *Server) loadHubSessionEnrichment(ctx context.Context) hubSessionEnrichm
 // for disk-backfilled history hits/options so clicking #/h/s-... resolves via
 // GET /api/session-lifecycle/{id} instead of returning 404.
 func (s *Server) upsertSearchSessionRefs(ctx context.Context, hits []sessionSearchHit, opts []sessionSearchOption) {
-	if s == nil || s.node || s.sup == nil || s.sup.db == nil {
+	curSup := s.currentSuper()
+	if s == nil || s.node || curSup == nil || s.currentSuper().db == nil {
 		return
 	}
 	type refRec struct {
@@ -373,7 +374,7 @@ func (s *Server) upsertSearchSessionRefs(ctx context.Context, hits []sessionSear
 	if len(refs) == 0 {
 		return
 	}
-	tx, err := s.sup.db.BeginTx(ctx, nil)
+	tx, err := curSup.db.BeginTx(ctx, nil)
 	if err != nil {
 		return
 	}
@@ -406,18 +407,19 @@ func (s *Server) upsertSearchSessionRefs(ctx context.Context, hits []sessionSear
 // ID (s-...) for GET /api/session-lifecycle/{id} when no row exists yet in
 // session_lifecycle, enabling direct navigation to the read-only transcript.
 func (s *Server) lookupSearchSessionRefLifecycle(ctx context.Context, id string) (sessionLifecycle, bool) {
-	if s == nil || s.sup == nil || s.sup.db == nil || !strings.HasPrefix(id, "s-") {
+	curSup := s.currentSuper()
+	if s == nil || curSup == nil || s.currentSuper().db == nil || !strings.HasPrefix(id, "s-") {
 		return sessionLifecycle{}, false
 	}
 	var key, machine, kind, session, title, cwd string
 	var archived int
 	var lastMsgAt int64
-	err := s.sup.db.QueryRowContext(ctx,
+	err := curSup.db.QueryRowContext(ctx,
 		`SELECT session_key, machine, kind, session, title, cwd, archived, last_msg_at FROM search_session_refs WHERE id = ?`, id).
 		Scan(&key, &machine, &kind, &session, &title, &cwd, &archived, &lastMsgAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Also check Hub's own local search_session_state for local disk sessions.
-		err = s.sup.db.QueryRowContext(ctx,
+		err = curSup.db.QueryRowContext(ctx,
 			`SELECT session_key, machine, kind, session_id, title, cwd, archived, last_msg_at FROM search_session_state WHERE history_id = ? AND machine = '' LIMIT 1`, id).
 			Scan(&key, &machine, &kind, &session, &title, &cwd, &archived, &lastMsgAt)
 	}
@@ -425,7 +427,7 @@ func (s *Server) lookupSearchSessionRefLifecycle(ctx context.Context, id string)
 		return sessionLifecycle{}, false
 	}
 	// Never resolve tombstoned/deleted sessions.
-	if s.isSessionSearchDeleted(key) || isSessionSearchTombstonedDB(ctx, s.sup.db, key) {
+	if s.isSessionSearchDeleted(key) || isSessionSearchTombstonedDB(ctx, curSup.db, key) {
 		return sessionLifecycle{}, false
 	}
 	t := lifecycleTime(lastMsgAt)

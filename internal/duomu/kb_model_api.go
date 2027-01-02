@@ -23,7 +23,7 @@ func (s *Server) saveKBModel(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	kb := s.sup.kb
+	kb := s.currentSuper().kb
 	if kb == nil {
 		fail(w, errors.New("知识库尚未就绪"))
 		return
@@ -156,7 +156,7 @@ func (s *Server) retryKBGeneration(w http.ResponseWriter, r *http.Request) {
 	if !s.humanLeaderAction(w, r) {
 		return
 	}
-	kb := s.sup.kb
+	kb := s.currentSuper().kb
 	if s.kbPlacement != nil {
 		if !kb.currentSettings().Enabled {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": kbOffText})
@@ -191,8 +191,9 @@ func (s *Server) retryKBGeneration(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) kbModelHost() *smallModelHost {
-	if s == nil || s.ext == nil {
+	ext := s.currentExt()
+	if ext == nil {
 		return nil
 	}
-	return s.ext.smallModel
+	return ext.smallModel
 }

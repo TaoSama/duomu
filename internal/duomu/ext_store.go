@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"slices"
@@ -35,7 +36,7 @@ type InboxConv struct {
 	Chat        string                  `json:"chat"`
 	Name        string                  `json:"name"`
 	Named       bool                    `json:"named,omitempty"` // Name is the chat's own, as the app told it, not a sender's
-	Kind        string                  `json:"kind"` // dm | group | self
+	Kind        string                  `json:"kind"`            // dm | group | self
 	LastAt      time.Time               `json:"last_at"`
 	Preview     string                  `json:"preview,omitempty"`
 	Unread      int                     `json:"unread,omitempty"`
@@ -52,8 +53,8 @@ type InboxConv struct {
 	// AppUnread: the chat app's own unread count (capability read), counted
 	// up between its reports; ReadBase: how much of it you read in Duomu
 	// without the app knowing. Unread is AppUnread - ReadBase.
-	AppUnread   int                               `json:"app_unread,omitempty"`
-	ReadBase    int                               `json:"read_base,omitempty"`
+	AppUnread          int                               `json:"app_unread,omitempty"`
+	ReadBase           int                               `json:"read_base,omitempty"`
 	ReadSource         *extproto.InboxReadBoundary       `json:"read_source,omitempty"`
 	ReadThrough        *extproto.InboxPosition           `json:"read_through,omitempty"`
 	PendingReadThrough *pendingReadThrough               `json:"pending_read_through,omitempty"`
@@ -88,10 +89,10 @@ type InboxConv struct {
 	AskBy  string    `json:"ask_by,omitempty"`
 	// Topics: a group's topics that are conversations of their own (the
 	// Feishu switch 群话题各开对话), each with its request and agent.
-	Topics map[string]*ConvAsk `json:"topics,omitempty"`
+	Topics        map[string]*ConvAsk `json:"topics,omitempty"`
 	Confirms      []ownerConfirm      `json:"confirms,omitempty"`       // see ConvAsk
 	ConfirmStates []ownerConfirmState `json:"confirm_states,omitempty"` // see ConvAsk
-	OwnerWorker string `json:"owner_worker,omitempty"` // see ConvAsk
+	OwnerWorker   string              `json:"owner_worker,omitempty"`   // see ConvAsk
 	// The messages handed over so far (the next request carries what came after).
 	Handed time.Time `json:"handed,omitempty"`
 	// LastSelfReplyAt records the human's latest manual reply in this
@@ -175,11 +176,11 @@ func (c *InboxConv) convKey(topic string) string {
 
 // ConvAsk is the request being answered in a conversation and its agent.
 type ConvAsk struct {
-	Worker string    `json:"worker,omitempty"`
-	OwnerWorker string `json:"owner_worker,omitempty"` // see servesOwner
-	AskMsg string    `json:"ask_msg,omitempty"`
-	AskAt  time.Time `json:"ask_at,omitempty"`
-	AskBy  string    `json:"ask_by,omitempty"`
+	Worker      string    `json:"worker,omitempty"`
+	OwnerWorker string    `json:"owner_worker,omitempty"` // see servesOwner
+	AskMsg      string    `json:"ask_msg,omitempty"`
+	AskAt       time.Time `json:"ask_at,omitempty"`
+	AskBy       string    `json:"ask_by,omitempty"`
 	// Actions waiting for the account owner's yes, see owner_confirm.go.
 	Confirms      []ownerConfirm      `json:"confirms,omitempty"`
 	ConfirmStates []ownerConfirmState `json:"confirm_states,omitempty"`
@@ -313,14 +314,15 @@ type InboxMsg struct {
 }
 
 type extStore struct {
-	searchCache inboxSearchCache
-	db          *sql.DB
-	mu          sync.Mutex
-	convs       map[string]*InboxConv
-	pendingRead map[string]pendingMarkRead
-	botPersonal larkBotPersonalState
-	docWake     map[string]docWakeEntry
-	onPending   func() // invoked after st.mu unlocks when inbox_pending may have changed
+	searchCache     inboxSearchCache
+	db              *sql.DB
+	mu              sync.Mutex
+	convs           map[string]*InboxConv
+	unreadableConvs map[string]string // id -> decode error; preserved on disk, writes refused
+	pendingRead     map[string]pendingMarkRead
+	botPersonal     larkBotPersonalState
+	docWake         map[string]docWakeEntry
+	onPending       func() // invoked after st.mu unlocks when inbox_pending may have changed
 
 	// recallMu is independent of st.mu so newly observed live recalls become
 	// immediately visible to all reads and watch transactions even while st.mu
@@ -339,16 +341,81 @@ func (st *extStore) notifyPending() {
 	}
 }
 
+var errUnreadableConv = errors.New("conversation row is unreadable on disk; refusing overwrite")
+
+func (st *extStore) unreadableConvErrLocked(id string) error {
+	if st == nil || id == "" {
+		return nil
+	}
+	if reason, bad := st.unreadableConvs[id]; bad {
+		return fmt.Errorf("ext_convs row %q is unreadable (%s): %w", id, reason, errUnreadableConv)
+	}
+	return nil
+}
+
+func (st *extStore) putConvTxLocked(w inboxWriter, c *InboxConv) error {
+	if c == nil {
+		return nil
+	}
+	if err := st.unreadableConvErrLocked(c.ID); err != nil {
+		return err
+	}
+	return putInboxConv(w, c)
+}
+
 func newExtStore(db *sql.DB) *extStore {
+	st, err := newExtStoreWithMode(db, false)
+	if err != nil {
+		log.Printf("ext: load conversations: %v", err)
+		return &extStore{
+			db: db, convs: map[string]*InboxConv{},
+			unreadableConvs: map[string]string{},
+			pendingRead:     map[string]pendingMarkRead{},
+			searchCache:     inboxSearchCache{gate: make(chan struct{}, 1)},
+		}
+	}
+	return st
+}
+
+func newExtStoreStrict(db *sql.DB) (*extStore, error) {
+	return newExtStoreWithMode(db, true)
+}
+
+func newExtStoreWithMode(db *sql.DB, strictDecode bool) (*extStore, error) {
 	st := &extStore{
 		db: db, convs: map[string]*InboxConv{},
-		pendingRead: map[string]pendingMarkRead{},
-		searchCache: inboxSearchCache{gate: make(chan struct{}, 1)},
+		unreadableConvs: map[string]string{},
+		pendingRead:     map[string]pendingMarkRead{},
+		searchCache:     inboxSearchCache{gate: make(chan struct{}, 1)},
 	}
-	loadRows(db, `SELECT data FROM ext_convs`, func(c *InboxConv) {
+	rows, err := db.Query(`SELECT id, data FROM ext_convs`)
+	if err != nil {
+		return nil, fmt.Errorf("load ext_convs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, data string
+		if err := rows.Scan(&id, &data); err != nil {
+			return nil, fmt.Errorf("scan ext_convs: %w", err)
+		}
+		c := new(InboxConv)
+		if err := json.Unmarshal([]byte(data), c); err != nil {
+			log.Printf("ext: unreadable ext_convs row %q (preserving on disk; writes to this row are blocked): %v", id, err)
+			if strictDecode {
+				return nil, fmt.Errorf("decode ext_convs row %q: %w", id, err)
+			}
+			st.unreadableConvs[id] = err.Error()
+			continue
+		}
+		if c.ID == "" {
+			c.ID = id
+		}
 		c.sourceAtMe = c.AtMe
 		st.convs[c.ID] = c
-	})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate ext_convs: %w", err)
+	}
 	// Saved before Duomu's answers moved a chat's last message on: catch up with them.
 	for id, c := range st.convs {
 		if at, line := latestLine(st.msgs(id, c.LastAt)); at.After(c.LastAt) && line != "" {
@@ -356,7 +423,7 @@ func newExtStore(db *sql.DB) *extStore {
 			st.putConvLocked(c)
 		}
 	}
-	return st
+	return st, nil
 }
 
 type inboxWriter interface {
@@ -374,7 +441,7 @@ func putInboxConv(w inboxWriter, c *InboxConv) error {
 }
 
 func (st *extStore) putConvLocked(c *InboxConv) {
-	if err := putInboxConv(st.db, c); err != nil {
+	if err := st.putConvTxLocked(st.db, c); err != nil {
 		log.Printf("ext: save conversation: %v", err)
 	}
 }
@@ -442,19 +509,22 @@ func (st *extStore) convContext(ctx context.Context, id string) (InboxConv, bool
 
 // ensureConv returns the existing conversation or persists a minimal entry when
 // an event (such as a reaction push) arrives before any message was stored.
-func (st *extStore) ensureConv(c InboxConv) InboxConv {
+func (st *extStore) ensureConv(c InboxConv) (InboxConv, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if err := st.unreadableConvErrLocked(c.ID); err != nil {
+		return InboxConv{}, err
+	}
 	if existing := st.conversationLocked(c.ID); existing != nil {
-		return *existing
+		return *existing, nil
 	}
 	cp := c
-	if err := putInboxConv(st.db, &cp); err != nil {
+	if err := st.putConvTxLocked(st.db, &cp); err != nil {
 		log.Printf("ext: save conversation: %v", err)
-		return cp
+		return InboxConv{}, err
 	}
 	st.convs[cp.ID] = &cp
-	return cp
+	return cp, nil
 }
 
 func (st *extStore) conversationLocked(id string) *InboxConv {
@@ -517,6 +587,9 @@ func (st *extStore) changeConv(id string, fn func(*InboxConv) error) (InboxConv,
 	}()
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	if err := st.unreadableConvErrLocked(id); err != nil {
+		return InboxConv{}, false, err
+	}
 	current := st.conversationLocked(id)
 	if current == nil {
 		return InboxConv{}, false, nil
@@ -527,7 +600,7 @@ func (st *extStore) changeConv(id string, fn func(*InboxConv) error) (InboxConv,
 	if err := fn(&c); err != nil {
 		return before, true, err
 	}
-	if err := putInboxConv(st.db, &c); err != nil {
+	if err := st.putConvTxLocked(st.db, &c); err != nil {
 		return before, true, err
 	}
 	st.convs[c.ID] = &c
@@ -636,7 +709,7 @@ func (st *extStore) setLatest(id string, at time.Time, preview string, topic *in
 	before := *c
 	next := before
 	next.LastAt, next.Preview, next.LatestTopic = at, preview, topic
-	if err := putInboxConv(st.db, &next); err != nil {
+	if err := st.putConvTxLocked(st.db, &next); err != nil {
 		log.Printf("ext: save conversation: %v", err)
 		return
 	}

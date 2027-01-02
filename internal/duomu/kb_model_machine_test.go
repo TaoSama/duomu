@@ -49,7 +49,7 @@ func TestKBOrganizationMachineAndProviderProxy(t *testing.T) {
 			sp, call := newKBTestEnv(t)
 			sp.s.herdr = hub
 			host := newExtHost(sp.s, sp, sp.dir)
-			sp.s.ext = host
+			sp.s.setExt(host)
 			provider, err := host.smallModel.upsertProvider(SmallModelUpsert{
 				Name: "Organization provider", Protocol: smallModelProtoOpenAIChat,
 				BaseURL: "http://" + providerHost + "/v1", ProxyURL: proxy.URL, Models: []string{"example"},

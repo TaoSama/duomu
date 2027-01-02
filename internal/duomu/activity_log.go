@@ -253,7 +253,7 @@ func (s *Server) superActivityLogs(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid cursor"})
 		return
 	}
-	page, err := s.sup.queryActivityLogs(r.Context(), ActivityLogQuery{
+	page, err := s.currentSuper().queryActivityLogs(r.Context(), ActivityLogQuery{
 		Category: cat, Machine: strings.TrimSpace(q.Get("machine")), Search: strings.TrimSpace(q.Get("q")),
 		Before: q.Get("before"), Limit: limit, Days: days,
 	})

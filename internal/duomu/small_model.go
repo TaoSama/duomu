@@ -104,6 +104,7 @@ type smallModelHost struct {
 	nodeDataDir           string
 	mu                    sync.Mutex
 	providers             []SmallModelProvider
+	providersUnreadable   bool
 	failoverPolicy        SmallModelFailoverPolicy
 	failoverRuntime       smallModelFailoverRuntime
 	failoverNow           func() time.Time // optional test clock hook
@@ -153,6 +154,14 @@ func (sm *smallModelHost) clearProviderTextOnlyLocked(providerID string) {
 }
 
 func newSmallModelHost(h *extHost) *smallModelHost {
+	sm, err := newSmallModelHostWithMode(h, false)
+	if err != nil {
+		log.Printf("small-model: load: %v", err)
+	}
+	return sm
+}
+
+func newSmallModelHostWithMode(h *extHost, strictDecode bool) (*smallModelHost, error) {
 	sm := &smallModelHost{
 		h:          h,
 		httpClient: &http.Client{},
@@ -160,9 +169,12 @@ func newSmallModelHost(h *extHost) *smallModelHost {
 	}
 	sm.mu.Lock()
 	sm.globalEpoch = sm.nextEpochLocked()
-	sm.loadLocked()
+	err := sm.loadLockedWithMode(strictDecode)
 	sm.mu.Unlock()
-	return sm
+	if err != nil {
+		return nil, err
+	}
+	return sm, nil
 }
 
 // reloadFromDB drops in-memory provider/failover caches and reloads from the
@@ -187,15 +199,34 @@ func (sm *smallModelHost) reloadFromDB() {
 }
 
 func (sm *smallModelHost) loadLocked() {
-	sm.loadFailoverLocked()
-	raw := sm.h.store.kv(smallModelKVKey)
+	if err := sm.loadLockedWithMode(false); err != nil {
+		log.Printf("small-model: load: %v", err)
+	}
+}
+
+func (sm *smallModelHost) loadLockedWithMode(strictDecode bool) error {
+	if err := sm.loadFailoverLockedWithMode(strictDecode); err != nil {
+		return err
+	}
+	sm.providersUnreadable = false
+	if sm.h == nil || sm.h.store == nil {
+		return nil
+	}
+	raw, err := sm.h.store.readKV(smallModelKVKey)
+	if err != nil {
+		return fmt.Errorf("read kv %q: %w", smallModelKVKey, err)
+	}
 	if raw == "" {
-		return
+		return nil
 	}
 	var list []SmallModelProvider
 	if err := json.Unmarshal([]byte(raw), &list); err != nil {
-		log.Printf("small-model: load providers: %v", err)
-		return
+		log.Printf("small-model: unreadable kv %q (preserving on disk): %v", smallModelKVKey, err)
+		if strictDecode {
+			return fmt.Errorf("decode kv %q: %w", smallModelKVKey, err)
+		}
+		sm.providersUnreadable = true
+		return nil
 	}
 	for i := range list {
 		list[i].HasAPIKey = false
@@ -204,9 +235,13 @@ func (sm *smallModelHost) loadLocked() {
 		}
 	}
 	sm.providers = list
+	return nil
 }
 
 func (sm *smallModelHost) saveProvidersLocked() error {
+	if sm.providersUnreadable {
+		return fmt.Errorf("refusing to overwrite unreadable kv %q", smallModelKVKey)
+	}
 	clean := make([]SmallModelProvider, len(sm.providers))
 	for i, p := range sm.providers {
 		p.HasAPIKey = false // never persist secret indicator as source of truth

@@ -20,14 +20,14 @@ func (sp *Super) workerBypassesLocked(w *Worker) bool {
 // larkBotDMWorkerLocked reports whether w serves a lark-bot direct chat,
 // which receives interactive decision cards in Feishu instead of Router fallback.
 func (sp *Super) larkBotDMWorkerLocked(w *Worker) bool {
-	if w == nil || sp.s == nil || sp.s.ext == nil {
+	if w == nil || sp.s == nil || sp.extHost() == nil {
 		return false
 	}
 	ext, id, ok := channelOf(w.Thread)
 	if !ok || ext != larkBotID {
 		return false
 	}
-	c, exists := sp.s.ext.store.conv(id)
+	c, exists := sp.extHost().store.conv(id)
 	return exists && c.Kind == "dm"
 }
 

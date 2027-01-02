@@ -19,7 +19,7 @@ func TestMarksUnreadAtLifecycle(t *testing.T) {
 
 	now := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC)
 	newSrv := func() *Server {
-		s := &Server{sup: &Super{db: db}}
+		s := withTestSuper(&Server{}, &Super{db: db})
 		s.marks.now = func() time.Time { return now }
 		return s
 	}
@@ -131,7 +131,7 @@ func TestMarksLegacyUnreadZeroUnreadAtNotOverwritten(t *testing.T) {
 	}
 
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	s := &Server{sup: &Super{db: db}}
+	s := withTestSuper(&Server{}, &Super{db: db})
 	s.marks.now = func() time.Time { return now }
 
 	// Repeated unread=true on legacy record (unread=true, unread_at=0) MUST keep unread_at zero.
@@ -174,7 +174,7 @@ func TestMarksArchiveVersionReturnedAndCheckedOnRollback(t *testing.T) {
 	}
 	defer db.Close()
 
-	s := &Server{sup: &Super{db: db}}
+	s := withTestSuper(&Server{}, &Super{db: db})
 	post := func(payload map[string]any, wantStatus int) map[string]*sessionMark {
 		t.Helper()
 		b, err := json.Marshal(payload)

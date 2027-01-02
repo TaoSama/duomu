@@ -147,9 +147,9 @@ data: {"type":"response.completed"}
 	defer defaultServer.Close()
 	defer profileServer.Close()
 	s := newCodexPromptPreviewFixture(t, defaultServer.URL, profileServer.URL)
-	s.sup.mu.Lock()
-	s.sup.st.Settings.RouterAlias = "cx-test"
-	s.sup.mu.Unlock()
+	s.currentSuper().mu.Lock()
+	s.currentSuper().st.Settings.RouterAlias = "cx-test"
+	s.currentSuper().mu.Unlock()
 	run := func(t *testing.T, args string, wantProfileHits int32, wantError string) {
 		t.Helper()
 		defaultHits.Store(0)
@@ -207,12 +207,12 @@ model_provider = "profile_fixture"
 	}
 	t.Setenv("CODEX_HOME", home)
 	s, _ := newHandoverTestEnv(t)
-	s.ext = newExtHost(s, s.sup, s.home)
+	s.setExt(newExtHost(s, s.currentSuper(), s.home))
 	fakeAgentBin(t, "codex", "exit 99")
-	s.sup.mu.Lock()
-	s.sup.st.Settings.RouterKind = "codex"
-	s.sup.st.Settings.RouterModel = "gpt-5.4"
-	s.sup.mu.Unlock()
+	s.currentSuper().mu.Lock()
+	s.currentSuper().st.Settings.RouterKind = "codex"
+	s.currentSuper().st.Settings.RouterModel = "gpt-5.4"
+	s.currentSuper().mu.Unlock()
 	return s
 }
 

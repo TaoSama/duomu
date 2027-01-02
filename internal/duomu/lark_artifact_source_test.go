@@ -21,7 +21,7 @@ func newLarkArtifactReadAPI(t *testing.T) (*Super, *extHost, func(string, string
 	sp, db, call := newPendingTestEnv(t)
 	h := &extHost{cat: map[string]*ExtManifest{larkxID: fakeManifest(larkxID, "receive")},
 		sets: map[string]ExtSetting{larkxID: {ID: larkxID, Enabled: true}}, store: newExtStore(db)}
-	sp.s.ext = h
+	sp.s.setExt(h)
 	return sp, h, call
 }
 
@@ -487,7 +487,8 @@ func TestLarkArtifactTaskSourceDistinguishesMissingTaskFromSnapshotFailure(t *te
 
 func TestLarkArtifactGateEmitsExplicitEmptyCollection(t *testing.T) {
 	h := &extHost{cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}}
-	s := &Server{ext: h}
+	s := &Server{}
+	s.setExt(h)
 	result := taskDelivery{Artifacts: []deliveryArtifact{{Path: "/tmp/ordinary.txt"}}, ExternalArtifacts: []deliveryArtifact{{Name: "private label"}}}
 	s.gateLarkArtifacts(&result)
 	raw, err := json.Marshal(result)

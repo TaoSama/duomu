@@ -128,7 +128,7 @@ func (s *Server) leaderCLI(w http.ResponseWriter, r *http.Request) {
 		queuedWriteError(w, err)
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	actor, ok := sp.leaderActorLocked(r)
 	if !ok {
@@ -242,7 +242,7 @@ func (s *Server) spawnLeaderChild(w http.ResponseWriter, r *http.Request, actor 
 		leaderHTTPError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	sp := s.sup
+	sp := s.currentSuper()
 	sp.mu.Lock()
 	defer func() {
 		syncTaskIndex := sp.takeTaskIndexSyncNeededLocked()

@@ -39,7 +39,7 @@ func newUpgradeProgressTestServer(t *testing.T, hubVer string) (*Server, *fixedC
 		t.Fatalf("openDB: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	srv.sup.db = db
+	srv.currentSuper().db = db
 	srv.ha = newHAManager(srv, db, t.TempDir(), HAOptions{})
 
 	// Add two more online nodes (total: Hub + node-a + node-c + node-d online + node-b offline in auths).
@@ -62,8 +62,8 @@ func newUpgradeProgressTestServer(t *testing.T, hubVer string) (*Server, *fixedC
 		"node-d": mD,
 	}
 	srv.herdr.mu.Unlock()
-	srv.sup.nodeConnected("node-c", "node-beta", 1, clock.Now().Add(-time.Minute))
-	srv.sup.nodeConnected("node-d", "node-gamma", 1, clock.Now().Add(-time.Minute))
+	srv.currentSuper().nodeConnected("node-c", "node-beta", 1, clock.Now().Add(-time.Minute))
+	srv.currentSuper().nodeConnected("node-d", "node-gamma", 1, clock.Now().Add(-time.Minute))
 
 	return srv, clock, sched, machines
 }
@@ -174,7 +174,7 @@ func TestUpgradeProgress_ScriptPerMachineFlowAndDenominator(t *testing.T) {
 	machines["node-a"].Version = newVer
 	machines["node-a"].epoch = 2
 	srv.herdr.mu.Unlock()
-	srv.sup.nodeConnected("node-a", "node-alpha", 2, clock.Now())
+	srv.currentSuper().nodeConnected("node-a", "node-alpha", 2, clock.Now())
 	srv.onMachineUpgradeReconcile("node-a")
 	snap = srv.upgradeSnapshot()
 	if snap.Done != 1 || snap.Total != 4 || findSnapItem(snap, "node-a").Status != upgradeStatusDone {
@@ -284,11 +284,7 @@ func TestUpgradeProgress_HubRestartRecoveryFromSQLite(t *testing.T) {
 	// Case A: New Hub process boots on SAME SQLite DB running newVer -> Hub immediately "done", NOT stuck in running!
 	version = newVer
 	clock.Advance(4 * time.Second)
-	srvNew := &Server{
-		herdr: srv.herdr,
-		sup:   srv.sup,
-		auths: srv.auths,
-	}
+	srvNew := withTestSuper(&Server{herdr: srv.herdr, auths: srv.auths}, srv.currentSuper())
 	afterOK := srvNew.upgradeSnapshot()
 	if afterOK == nil || !afterOK.Running || !afterOK.BetweenSteps || afterOK.Done != 1 || afterOK.Total != 4 {
 		t.Fatalf("after Hub booted on newVer (3 nodes waiting): snap=%+v, want done=1/4 running=true between_steps=true", afterOK)
@@ -308,11 +304,7 @@ func TestUpgradeProgress_HubRestartRecoveryFromSQLite(t *testing.T) {
 		},
 	})
 	version = oldVer
-	srvRolledBack := &Server{
-		herdr: srv.herdr,
-		sup:   srv.sup,
-		auths: srv.auths,
-	}
+	srvRolledBack := withTestSuper(&Server{herdr: srv.herdr, auths: srv.auths}, srv.currentSuper())
 	afterFail := srvRolledBack.upgradeSnapshot()
 	if afterFail == nil || afterFail.Running || afterFail.Failed != 2 {
 		t.Fatalf("after Hub reboot on oldVer: snap=%+v, want running=false failed=2", afterFail)
@@ -401,16 +393,11 @@ func TestHubRestartBootGraceKeepsTotalStable(t *testing.T) {
 	sched := &fakeExpirySched{}
 	freshHerdr := newHerdr("", "hub-primary", t.TempDir())
 	freshHerdr.local.Version = newVer
-	freshSup := &Super{db: srv.sup.db, st: &State{}, nowFn: clock.Now}
-	freshSrv := &Server{
-		herdr:  freshHerdr,
-		sup:    freshSup,
-		auths:  srv.auths,
-		bootAt: bootTime,
-	}
+	freshSup := &Super{db: srv.currentSuper().db, st: &State{}, nowFn: clock.Now}
+	freshSrv := withTestSuper(&Server{herdr: freshHerdr, auths: srv.auths, bootAt: bootTime}, freshSup)
 	freshSup.s = freshSrv
 	freshSrv.connExpiry.afterFunc = sched.AfterFunc
-	freshSrv.ha = newHAManager(freshSrv, srv.sup.db, t.TempDir(), HAOptions{})
+	freshSrv.ha = newHAManager(freshSrv, srv.currentSuper().db, t.TempDir(), HAOptions{})
 
 	// t+1s after Hub reboot: 0 remote nodes attached yet, but total MUST stay 5!
 	clock.Advance(time.Second)

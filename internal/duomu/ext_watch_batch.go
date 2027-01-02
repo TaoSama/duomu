@@ -263,11 +263,11 @@ type watchFixedSend struct {
 }
 
 func (sp *Super) publishWatchFixedSends(sends []watchFixedSend) {
-	if len(sends) == 0 || sp.s == nil || sp.s.ext == nil {
+	if len(sends) == 0 || sp.s == nil || sp.extHost() == nil {
 		return
 	}
 	for _, send := range sends {
-		sp.s.ext.publishFixedWatchReply(send.out, send.text)
+		sp.extHost().publishFixedWatchReply(send.out, send.text)
 	}
 }
 
@@ -609,9 +609,9 @@ func (sp *Super) flushDueWatchBatchesContext(ctx context.Context, now time.Time)
 		return 0, nil
 	}
 	snapshot := map[string]bool{}
-	if sp.s != nil && sp.s.ext != nil && sp.s.ext.store != nil {
+	if sp.s != nil && sp.extHost() != nil && sp.extHost().store != nil {
 		for _, id := range convs {
-			_, ok := sp.s.ext.store.conv(id)
+			_, ok := sp.extHost().store.conv(id)
 			snapshot[id] = ok
 		}
 	}
@@ -631,8 +631,8 @@ func (sp *Super) flushDueWatchBatchesContext(ctx context.Context, now time.Time)
 			continue
 		}
 		if target.convID != "" {
-			if _, ok := snapshot[target.convID]; !ok && sp.s != nil && sp.s.ext != nil && sp.s.ext.store != nil {
-				_, exists := sp.s.ext.store.conv(target.convID)
+			if _, ok := snapshot[target.convID]; !ok && sp.s != nil && sp.extHost() != nil && sp.extHost().store != nil {
+				_, exists := sp.extHost().store.conv(target.convID)
 				snapshot[target.convID] = exists
 			}
 		}

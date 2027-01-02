@@ -91,7 +91,7 @@ func (s *Server) superTopicList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	topics, err := s.sup.listTopics(r.Context(), limit)
+	topics, err := s.currentSuper().listTopics(r.Context(), limit)
 	if err != nil {
 		log.Printf("list topics: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "could not list topics"})
@@ -112,7 +112,7 @@ func (s *Server) superTopicOrganize(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	result, err := s.sup.organizeTopics(r.Context(), req)
+	result, err := s.currentSuper().organizeTopics(r.Context(), req)
 	switch {
 	case errors.Is(err, errTopicTargetNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})

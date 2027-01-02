@@ -208,7 +208,7 @@ func TestSilent1210RecoveryRemoteRealHomeWiring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.sup = sp
+	srv.setSuper(sp)
 
 	w := &Worker{
 		Name: "job", Kind: "claude", Machine: m.ID,
@@ -249,7 +249,7 @@ func TestSilent1210RecoveryRemoteConflictClassifiedRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.sup = sp
+	srv.setSuper(sp)
 
 	w := &Worker{
 		Name: "job", Kind: "claude", Machine: m.ID,

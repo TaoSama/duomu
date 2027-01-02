@@ -107,12 +107,7 @@ func TestSeenPanesPartialListFailurePreservesRemoteRound(t *testing.T) {
 		ID: "node-a", Name: "node-a", Online: true,
 		conn: &herdrConn{dial: remoteDial},
 	})
-	s := &Server{
-		herdr: herdr,
-		home:  dir,
-		sup:   &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-		seen:  seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }},
-	}
+	s := withTestSuper(&Server{herdr: herdr, home: dir, seen: seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }}}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 
 	// 1. Initial sync while working.
 	st := s.state(context.Background())
@@ -205,11 +200,7 @@ func TestSeenPaneAPIWriteFailureReturns500AndAllowsRetry(t *testing.T) {
 	defer db.Close()
 
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	s := &Server{
-		home: dir,
-		sup:  &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-		seen: seenPanes{now: func() time.Time { return now }},
-	}
+	s := withTestSuper(&Server{home: dir, seen: seenPanes{now: func() time.Time { return now }}}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 	s.seen.attachDB(db)
 	s.seen.finishSync(map[string]bool{"w1:p1": true}, map[string]bool{"": true}, map[string]bool{"": true})
 
@@ -326,18 +317,14 @@ func TestStatePopulatesWorkerMetadataFromMap(t *testing.T) {
 		}
 	})
 	created := time.Date(2026, 12, 8, 8, 30, 0, 0, time.UTC)
-	s := &Server{
-		herdr: herdr,
-		home:  dir,
-		sup: &Super{
-			st: &State{
-				Workers: map[string]*Worker{
-					"active-w": {Name: "active-w", PaneID: "w1:p1", CreatedAt: created, Ended: false},
-					"ended-w":  {Name: "ended-w", PaneID: "w1:p2", CreatedAt: created, Ended: true},
-				},
+	s := withTestSuper(&Server{herdr: herdr, home: dir}, &Super{
+		st: &State{
+			Workers: map[string]*Worker{
+				"active-w": {Name: "active-w", PaneID: "w1:p1", CreatedAt: created, Ended: false},
+				"ended-w":  {Name: "ended-w", PaneID: "w1:p2", CreatedAt: created, Ended: true},
 			},
 		},
-	}
+	})
 	st := s.state(context.Background())
 	if !st.OK || len(st.Agents) != 2 {
 		t.Fatalf("state = %+v", st)
@@ -411,12 +398,7 @@ func TestSeenPanesOutOfOrderConcurrentStatePreservesSeenRound(t *testing.T) {
 			}
 		})
 
-		s := &Server{
-			herdr: herdr,
-			home:  dir,
-			sup:   &Super{db: db, st: &State{Workers: map[string]*Worker{}}},
-			seen:  seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }},
-		}
+		s := withTestSuper(&Server{herdr: herdr, home: dir, seen: seenPanes{now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now }}}, &Super{db: db, st: &State{Workers: map[string]*Worker{}}})
 
 		// 1. Start Request 1: takes valid stale snapshot, then pauses in agent.list.
 		req1Done := make(chan PaneState, 1)

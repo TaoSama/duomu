@@ -54,16 +54,16 @@ func TestClaudeCLIRowsSkipSDKCLIAndKeepHeadlessResumed(t *testing.T) {
 
 func TestFilterExternalClaudeRegsSkipsHerdrAndSDKCLI(t *testing.T) {
 	ps := map[int]*proc{
-		1:   {pid: 1, ppid: 0, name: "init"},
-		10:  {pid: 10, ppid: 1, name: "herdr-server"},
-		11:  {pid: 11, ppid: 10, name: "zsh"},
-		12:  {pid: 12, ppid: 11, name: "claude"}, // interactive claude inside herdr
-		13:  {pid: 13, ppid: 11, name: "claude"}, // claude -p review inside herdr
-		20:  {pid: 20, ppid: 1, name: "tmux"},
-		21:  {pid: 21, ppid: 20, name: "claude"}, // real external interactive CLI
-		22:  {pid: 22, ppid: 20, name: "claude"}, // headless follow-up on user session
-		30:  {pid: 30, ppid: 1, name: "Claude"},
-		31:  {pid: 31, ppid: 30, name: "claude"}, // Claude Desktop
+		1:  {pid: 1, ppid: 0, name: "init"},
+		10: {pid: 10, ppid: 1, name: "herdr-server"},
+		11: {pid: 11, ppid: 10, name: "zsh"},
+		12: {pid: 12, ppid: 11, name: "claude"}, // interactive claude inside herdr
+		13: {pid: 13, ppid: 11, name: "claude"}, // claude -p review inside herdr
+		20: {pid: 20, ppid: 1, name: "tmux"},
+		21: {pid: 21, ppid: 20, name: "claude"}, // real external interactive CLI
+		22: {pid: 22, ppid: 20, name: "claude"}, // headless follow-up on user session
+		30: {pid: 30, ppid: 1, name: "Claude"},
+		31: {pid: 31, ppid: 30, name: "claude"}, // Claude Desktop
 	}
 	regs := map[int]*claudeReg{
 		12: {PID: 12, SessionID: "herdr-interactive", Entrypoint: "cli", Status: "busy"},
@@ -200,7 +200,7 @@ func TestFilterCollieExternalOnHub(t *testing.T) {
 			},
 		},
 	}
-	s := &Server{herdr: h, sup: sp}
+	s := withTestSuper(&Server{herdr: h}, sp)
 	sp.s = s
 	sp.mu.Lock()
 	sp.saveRouterLaunchLocked(routerLaunch{Machine: "node-b"})
@@ -285,18 +285,14 @@ func TestListExternalEndpointFiltersCollieSessionsOnHub(t *testing.T) {
 	}
 	defer db.Close()
 
-	s := &Server{
-		home:  home,
-		herdr: newHerdr(filepath.Join(t.TempDir(), "missing.sock"), "hub", home),
-		sup: &Super{
-			db: db,
-			st: &State{
-				Workers: map[string]*Worker{
-					"w-local": {Name: "w-local", Session: workerSess, Ended: true},
-				},
+	s := withTestSuper(&Server{home: home, herdr: newHerdr(filepath.Join(t.TempDir(), "missing.sock"), "hub", home)}, &Super{
+		db: db,
+		st: &State{
+			Workers: map[string]*Worker{
+				"w-local": {Name: "w-local", Session: workerSess, Ended: true},
 			},
 		},
-	}
+	})
 	origProcs := listExternalProcs
 	listExternalProcs = func() (map[int]*proc, error) { return map[int]*proc{}, nil }
 	defer func() {

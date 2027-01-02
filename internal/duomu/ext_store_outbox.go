@@ -16,25 +16,25 @@ import (
 
 // OutboxItem is one send to a conversation.
 type OutboxItem struct {
-	Ref               string                `json:"ref"`
-	Conv              string                `json:"conv"`
-	Kind              string                `json:"kind"`
-	Text              string                `json:"text"`
-	RenderedText      string                `json:"rendered_text,omitempty"`
-	Footer            string                `json:"footer,omitempty"` // the end of Text
-	ReplyTo           string                `json:"reply_to,omitempty"`
-	ReplyMode         string                `json:"reply_mode,omitempty"`
-	Trigger           string                `json:"trigger,omitempty"`
-	Report            string                `json:"report,omitempty"` // the worker report or timer it passes on, answered apart from Trigger
-	State             string                `json:"state"` // pending | sent | deferred | uncertain | failed | expired
-	MessageID         string                `json:"message_id,omitempty"`
-	Reason            string                `json:"reason,omitempty"`
-	Tries             int                   `json:"tries,omitempty"`
-	At                time.Time             `json:"at"`
-	DoneAt            time.Time             `json:"done_at,omitempty"`
-	Files             []OutFile             `json:"files,omitempty"`
-	Decision          *larkBotDecision      `json:"decision,omitempty"`
-	DocReply          *larkDocReplyRoute    `json:"doc_reply,omitempty"`
+	Ref                string                `json:"ref"`
+	Conv               string                `json:"conv"`
+	Kind               string                `json:"kind"`
+	Text               string                `json:"text"`
+	RenderedText       string                `json:"rendered_text,omitempty"`
+	Footer             string                `json:"footer,omitempty"` // the end of Text
+	ReplyTo            string                `json:"reply_to,omitempty"`
+	ReplyMode          string                `json:"reply_mode,omitempty"`
+	Trigger            string                `json:"trigger,omitempty"`
+	Report             string                `json:"report,omitempty"` // the worker report or timer it passes on, answered apart from Trigger
+	State              string                `json:"state"`            // pending | sent | deferred | uncertain | failed | expired
+	MessageID          string                `json:"message_id,omitempty"`
+	Reason             string                `json:"reason,omitempty"`
+	Tries              int                   `json:"tries,omitempty"`
+	At                 time.Time             `json:"at"`
+	DoneAt             time.Time             `json:"done_at,omitempty"`
+	Files              []OutFile             `json:"files,omitempty"`
+	Decision           *larkBotDecision      `json:"decision,omitempty"`
+	DocReply           *larkDocReplyRoute    `json:"doc_reply,omitempty"`
 	Personal           *larkBotPersonalRoute `json:"personal,omitempty"`
 	ManualHuman        bool                  `json:"manual_human,omitempty"`
 	NoAnswer           bool                  `json:"no_answer,omitempty"`
@@ -52,13 +52,13 @@ type OutboxItem struct {
 	WatchDeliveryGroup string                `json:"watch_delivery_group,omitempty"`
 	WatchLarkRequest   *larkRequest          `json:"watch_lark_request,omitempty"`
 	// ReminderEntry is the chat message whose draft this sends (draft_send.go).
-	ReminderEntry     string                `json:"reminder_entry,omitempty"`
-	WatchBotDedicated bool                  `json:"watch_bot_dedicated,omitempty"`
+	ReminderEntry     string `json:"reminder_entry,omitempty"`
+	WatchBotDedicated bool   `json:"watch_bot_dedicated,omitempty"`
 	// Feedback stripped from a lark-bot reply, kept with the send so it is
 	// forwarded to chat:main only after the group reply is actually delivered.
 	Feedback          []duomuFeedback `json:"feedback,omitempty"`
 	MalformedFeedback []string        `json:"malformed_feedback,omitempty"`
-	AttemptAt time.Time `json:"attempt_at,omitzero"`
+	AttemptAt         time.Time       `json:"attempt_at,omitzero"`
 }
 
 func (o *OutboxItem) isWatchAutoReply() bool {
@@ -870,8 +870,8 @@ func (sp *Super) needsTriggerAnswerDedupLocked(o *OutboxItem) bool {
 	if t.WatchRuleID != "" || t.WatchOriginSource != "" {
 		return false
 	}
-	if t.WaitForConvWorker && sp.s != nil && sp.s.ext != nil {
-		if c, ok := sp.s.ext.store.conv(o.Conv); ok && c.Handler == handlerAgent {
+	if t.WaitForConvWorker && sp.s != nil && sp.extHost() != nil {
+		if c, ok := sp.extHost().store.conv(o.Conv); ok && c.Handler == handlerAgent {
 			return true
 		}
 	}

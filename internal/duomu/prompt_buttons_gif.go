@@ -621,7 +621,7 @@ func (r *gifTextRenderer) drawWrapped(dst *image.RGBA, x, firstBaselineY, maxW, 
 // storyboard preview text, saves it into hub uploads for direct attachment via
 // POST /api/inbox/reply, and returns metadata + inline preview data URL.
 func (s *Server) superPromptButtonsGIF(w http.ResponseWriter, r *http.Request) {
-	if s.ext != nil && !s.ext.featureOn(featurePromptButtons) {
+	if s.currentExt() != nil && !s.currentExt().featureOn(featurePromptButtons) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "快捷按钮已关闭"})
 		return
 	}

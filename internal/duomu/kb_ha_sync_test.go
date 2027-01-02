@@ -99,7 +99,7 @@ func TestKBHARollbackAcrossMissedSnapshots(t *testing.T) {
 		if i == 0 {
 			first = p.record
 		}
-		id, err := kbKVString(p.host.sup.db, kbRecoveryAuditKey)
+		id, err := kbKVString(p.host.currentSuper().db, kbRecoveryAuditKey)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +107,7 @@ func TestKBHARollbackAcrossMissedSnapshots(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	db := p.host.sup.db
+	db := p.host.currentSuper().db
 	if !kbHARollbackMatches(first, p.record, db) {
 		t.Fatal("missed intermediate adoption/rollback blocked audited return")
 	}

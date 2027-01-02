@@ -30,7 +30,7 @@ func (s *Server) pushDevice(r *http.Request) string {
 // pushStatus: the key to subscribe with, whether the hub has this browser's
 // subscription (?endpoint=), and how the latest push to it went.
 func (s *Server) pushStatus(w http.ResponseWriter, r *http.Request) {
-	wp := s.sup.push
+	wp := s.currentSuper().push
 	ep := r.URL.Query().Get("endpoint")
 	sub := wp.get(ep)
 	out := map[string]any{"key": wp.key.publicKey(), "subscribed": sub != nil && sub.Device == s.pushDevice(r)}
@@ -78,7 +78,7 @@ func (s *Server) pushSubscribe(w http.ResponseWriter, r *http.Request) {
 	if validInboxLanguage(body.Lang) {
 		sub.Lang = body.Lang
 	}
-	if err := s.sup.push.add(sub); err != nil {
+	if err := s.currentSuper().push.add(sub); err != nil {
 		fail(w, err)
 		return
 	}
@@ -93,7 +93,7 @@ func (s *Server) pushUnsubscribe(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	s.sup.push.remove(body.Endpoint)
+	s.currentSuper().push.remove(body.Endpoint)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -105,7 +105,7 @@ func (s *Server) pushTest(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	wp := s.sup.push
+	wp := s.currentSuper().push
 	sub := wp.get(body.Endpoint)
 	if sub == nil {
 		writeJSON(w, 404, map[string]any{"error": "hub 上没有这个浏览器的推送订阅，重新打开一次通知开关"})

@@ -59,8 +59,8 @@ func newTaskEditCollector(s *Server, cwd string) *taskEditCollector {
 		}
 	}
 	private := []string{collieDir(), os.Getenv("CLAUDE_CONFIG_DIR"), os.Getenv("CODEX_HOME")}
-	if s.sup != nil {
-		private = append(private, s.sup.dir)
+	if s.currentSuper() != nil {
+		private = append(private, s.currentSuper().dir)
 	}
 	if s.home != "" {
 		for _, rel := range []string{".duomu", ".collie", ".ssh", ".aws", ".kube", ".gnupg", ".credentials", ".secrets",

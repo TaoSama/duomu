@@ -25,7 +25,7 @@ func attachForwardedNode(t *testing.T, sp *Super, id, name string, connectedAt t
 	sp.s.herdr.remote[m.ID] = m
 	sp.s.herdr.mu.Unlock()
 	sp.nodeConnected(m.ID, m.Name, 1, connectedAt)
-	sp.s.sup = sp
+	sp.s.setSuper(sp)
 	return m
 }
 

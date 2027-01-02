@@ -21,13 +21,15 @@ func (s *Server) smallModelRoutes(api func(string, http.HandlerFunc)) {
 }
 
 func (s *Server) smallModelRefCounts() map[string]int {
-	if s.sup == nil {
+	curSup := s.currentSuper()
+	if curSup == nil {
 		return map[string]int{}
 	}
-	return s.sup.smallModelProviderRefCounts()
+	return curSup.smallModelProviderRefCounts()
 }
 
 func (s *Server) smallModelList(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	w.Header().Set("Cache-Control", "no-store")
 	ext := s.currentExt()
 	providers := ext.smallModel.listProviders()
@@ -35,39 +37,41 @@ func (s *Server) smallModelList(w http.ResponseWriter, r *http.Request) {
 		"enabled":             ext.setting(featureSmallModel).Enabled,
 		"providers":           providers,
 		"ref_counts":          s.smallModelRefCounts(),
-		"failover_ref_counts": s.ext.smallModel.failoverProviderRefCounts(),
+		"failover_ref_counts": extHost.smallModel.failoverProviderRefCounts(),
 		"machines":            s.extMachineViews(),
-		"default_machine":     s.ext.smallModel.defaultMachine(),
+		"default_machine":     extHost.smallModel.defaultMachine(),
 	})
 }
 
 func (s *Server) smallModelUpsert(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var body SmallModelUpsert
 	if !decode(w, r, &body) {
 		return
 	}
-	p, err := s.ext.smallModel.upsertProvider(body)
+	p, err := extHost.smallModel.upsertProvider(body)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"provider":            p,
-		"providers":           s.ext.smallModel.listProviders(),
+		"providers":           extHost.smallModel.listProviders(),
 		"ref_counts":          s.smallModelRefCounts(),
-		"failover_ref_counts": s.ext.smallModel.failoverProviderRefCounts(),
+		"failover_ref_counts": extHost.smallModel.failoverProviderRefCounts(),
 	})
 }
 
 func (s *Server) smallModelDelete(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	id := strings.TrimSpace(r.PathValue("id"))
 	if id == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "provider id is required"})
 		return
 	}
 	affected := s.smallModelRefCounts()[id]
-	affectedFailover := s.ext.smallModel.failoverProviderRefCounts()[id]
-	deleted, err := s.ext.smallModel.deleteProvider(id)
+	affectedFailover := extHost.smallModel.failoverProviderRefCounts()[id]
+	deleted, err := extHost.smallModel.deleteProvider(id)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -80,13 +84,14 @@ func (s *Server) smallModelDelete(w http.ResponseWriter, r *http.Request) {
 		"deleted":                 true,
 		"affected_rules":          affected,
 		"affected_failover_slots": affectedFailover,
-		"providers":               s.ext.smallModel.listProviders(),
+		"providers":               extHost.smallModel.listProviders(),
 		"ref_counts":              s.smallModelRefCounts(),
-		"failover_ref_counts":     s.ext.smallModel.failoverProviderRefCounts(),
+		"failover_ref_counts":     extHost.smallModel.failoverProviderRefCounts(),
 	})
 }
 
 func (s *Server) smallModelFetchModels(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var body struct {
 		SmallModelTestSpec
 		Save bool `json:"save,omitempty"`
@@ -94,21 +99,21 @@ func (s *Server) smallModelFetchModels(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	models, err := s.ext.smallModel.fetchModels(r.Context(), body.SmallModelTestSpec)
+	models, err := extHost.smallModel.fetchModels(r.Context(), body.SmallModelTestSpec)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
 	resp := map[string]any{"models": models}
 	if body.Save && body.ProviderID != "" {
-		if existing, _, ok := s.ext.smallModel.providerWithSecret(body.ProviderID); ok {
+		if existing, _, ok := extHost.smallModel.providerWithSecret(body.ProviderID); ok {
 			merged := slices.Clone(existing.Models)
 			for _, m := range models {
 				if !slices.Contains(merged, m) {
 					merged = append(merged, m)
 				}
 			}
-			if updated, uerr := s.ext.smallModel.upsertProvider(SmallModelUpsert{
+			if updated, uerr := extHost.smallModel.upsertProvider(SmallModelUpsert{
 				ID:           existing.ID,
 				Name:         existing.Name,
 				Protocol:     existing.Protocol,
@@ -118,7 +123,7 @@ func (s *Server) smallModelFetchModels(w http.ResponseWriter, r *http.Request) {
 				DefaultModel: existing.DefaultModel,
 			}); uerr == nil {
 				resp["provider"] = updated
-				resp["providers"] = s.ext.smallModel.listProviders()
+				resp["providers"] = extHost.smallModel.listProviders()
 			}
 		}
 	}
@@ -130,7 +135,7 @@ func (s *Server) smallModelTest(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	res := s.ext.smallModel.testConnection(r.Context(), body)
+	res := s.currentExt().smallModel.testConnection(r.Context(), body)
 	writeJSON(w, http.StatusOK, res)
 }
 
@@ -140,26 +145,28 @@ func (s *Server) smallModelFailoverGet(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) smallModelFailoverSave(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var body SmallModelFailoverPolicy
 	if !decode(w, r, &body) {
 		return
 	}
-	if _, err := s.ext.smallModel.saveFailoverPolicy(body); err != nil {
+	if _, err := extHost.smallModel.saveFailoverPolicy(body); err != nil {
 		if errors.Is(err, errSmallModelFailoverConflict) {
 			writeJSON(w, http.StatusConflict, map[string]any{
 				"error":    err.Error(),
 				"code":     "conflict",
-				"failover": s.ext.smallModel.failoverView(),
+				"failover": extHost.smallModel.failoverView(),
 			})
 			return
 		}
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, s.ext.smallModel.failoverView())
+	writeJSON(w, http.StatusOK, extHost.smallModel.failoverView())
 }
 
 func (s *Server) smallModelFailoverProbe(w http.ResponseWriter, r *http.Request) {
+	extHost := s.currentExt()
 	var body struct {
 		Policy  *SmallModelFailoverPolicy `json:"policy,omitempty"`
 		Machine *string                   `json:"machine,omitempty"`
@@ -167,14 +174,14 @@ func (s *Server) smallModelFailoverProbe(w http.ResponseWriter, r *http.Request)
 	if r.Body != nil && !decodeOptional(w, r, &body) {
 		return
 	}
-	slots, err := s.ext.smallModel.probeFailoverChain(r.Context(), body.Policy, body.Machine)
+	slots, err := extHost.smallModel.probeFailoverChain(r.Context(), body.Policy, body.Machine)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"slots":    slots,
-		"failover": s.ext.smallModel.failoverView(),
+		"failover": extHost.smallModel.failoverView(),
 	})
 }
 
@@ -187,7 +194,7 @@ func (s *Server) smallModelFailoverProbePrimary(w http.ResponseWriter, r *http.R
 	if !decode(w, r, &body) {
 		return
 	}
-	res, err := s.ext.smallModel.probePrimary(r.Context(), body.ProviderID, body.Model, body.Machine, false)
+	res, err := s.currentExt().smallModel.probePrimary(r.Context(), body.ProviderID, body.Model, body.Machine, false)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -205,7 +212,7 @@ func (s *Server) smallModelFailoverRestore(w http.ResponseWriter, r *http.Reques
 	if !decode(w, r, &body) {
 		return
 	}
-	res, err := s.ext.smallModel.probePrimary(r.Context(), body.ProviderID, body.Model, body.Machine, body.SkipProbe)
+	res, err := s.currentExt().smallModel.probePrimary(r.Context(), body.ProviderID, body.Model, body.Machine, body.SkipProbe)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return

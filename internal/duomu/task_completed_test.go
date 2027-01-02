@@ -61,7 +61,7 @@ func TestTaskProjectsAggregateWorkersAndSurviveArchive(t *testing.T) {
 		sp.mu.Lock()
 		sp.st.Workers = nil
 		sp.mu.Unlock()
-		sp.s.ext = &extHost{sets: map[string]ExtSetting{featureWorkbench: {Enabled: workbench}}}
+		sp.s.setExt(&extHost{sets: map[string]ExtSetting{featureWorkbench: {Enabled: workbench}}})
 		if sp.s.workbenchOn() != workbench {
 			t.Fatal("incorrect Workbench fixture")
 		}

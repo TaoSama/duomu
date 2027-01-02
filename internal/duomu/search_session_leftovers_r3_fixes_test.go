@@ -450,9 +450,9 @@ func TestSearchLeftoversR3_EndedWorkersNotExcludedAndLargeExcludeKeysAccepted(t 
 		writeSingle(home, resUUID, "ended400_shared_tok restricted ended worker secret")
 		writeSingle(home, extUUID, "ended400_shared_tok external ended worker secret")
 
-		hubSrv.sup.mu.Lock()
-		if hubSrv.sup.st.Workers == nil {
-			hubSrv.sup.st.Workers = map[string]*Worker{}
+		hubSrv.currentSuper().mu.Lock()
+		if hubSrv.currentSuper().st.Workers == nil {
+			hubSrv.currentSuper().st.Workers = map[string]*Worker{}
 		}
 		for i := 0; i < 6000; i++ {
 			sess := fmt.Sprintf("dddd4444-1111-4111-8111-%012d", i)
@@ -460,7 +460,7 @@ func TestSearchLeftoversR3_EndedWorkersNotExcludedAndLargeExcludeKeysAccepted(t 
 				sess = ordUUID
 			}
 			wName := fmt.Sprintf("ended-worker-%04d", i)
-			hubSrv.sup.st.Workers[wName] = &Worker{
+			hubSrv.currentSuper().st.Workers[wName] = &Worker{
 				Name:    wName,
 				Machine: "m-ended-400",
 				PaneID:  fmt.Sprintf("w%d:p1@m-ended-400", i),
@@ -470,7 +470,7 @@ func TestSearchLeftoversR3_EndedWorkersNotExcludedAndLargeExcludeKeysAccepted(t 
 				Ended:   true,
 			}
 		}
-		hubSrv.sup.st.Workers["ended-restricted"] = &Worker{
+		hubSrv.currentSuper().st.Workers["ended-restricted"] = &Worker{
 			Name:       "ended-restricted",
 			Machine:    "m-ended-400",
 			PaneID:     "wR:p1@m-ended-400",
@@ -480,7 +480,7 @@ func TestSearchLeftoversR3_EndedWorkersNotExcludedAndLargeExcludeKeysAccepted(t 
 			Restricted: true,
 			Ended:      true,
 		}
-		hubSrv.sup.st.Workers["ended-external"] = &Worker{
+		hubSrv.currentSuper().st.Workers["ended-external"] = &Worker{
 			Name:    "ended-external",
 			Machine: "m-ended-400",
 			PaneID:  "wE:p1@m-ended-400",
@@ -490,11 +490,11 @@ func TestSearchLeftoversR3_EndedWorkersNotExcludedAndLargeExcludeKeysAccepted(t 
 			Ended:   true,
 		}
 		// Caller auth must still block ended workers from invoking search APIs.
-		if !hubSrv.sup.workerSearchBlockedLocked(hubSrv.sup.st.Workers["ended-worker-0000"]) {
-			hubSrv.sup.mu.Unlock()
+		if !hubSrv.currentSuper().workerSearchBlockedLocked(hubSrv.currentSuper().st.Workers["ended-worker-0000"]) {
+			hubSrv.currentSuper().mu.Unlock()
 			t.Fatal("workerSearchBlockedLocked must still deny ended workers as API callers")
 		}
-		hubSrv.sup.mu.Unlock()
+		hubSrv.currentSuper().mu.Unlock()
 
 		blocked := hubSrv.collectSearchBlockedKeys()
 		exc := machineExcludeKeysForNode(blocked, "m-ended-400")
@@ -544,13 +544,13 @@ func TestSearchLeftoversR3_EndedWorkersNotExcludedAndLargeExcludeKeysAccepted(t 
 		writeSingle(home, pubUUID, "large_exc_public_tok searchable session")
 
 		// Seed 5,000 genuinely restricted workers so ExcludeKeys exceeds 256 KiB.
-		hubSrv.sup.mu.Lock()
-		if hubSrv.sup.st.Workers == nil {
-			hubSrv.sup.st.Workers = map[string]*Worker{}
+		hubSrv.currentSuper().mu.Lock()
+		if hubSrv.currentSuper().st.Workers == nil {
+			hubSrv.currentSuper().st.Workers = map[string]*Worker{}
 		}
 		for i := 0; i < 5000; i++ {
 			wName := fmt.Sprintf("restricted-worker-%05d", i)
-			hubSrv.sup.st.Workers[wName] = &Worker{
+			hubSrv.currentSuper().st.Workers[wName] = &Worker{
 				Name:       wName,
 				Machine:    "m-large-exc",
 				PaneID:     fmt.Sprintf("wL%d:p1@m-large-exc", i),
@@ -560,7 +560,7 @@ func TestSearchLeftoversR3_EndedWorkersNotExcludedAndLargeExcludeKeysAccepted(t 
 				Restricted: true,
 			}
 		}
-		hubSrv.sup.mu.Unlock()
+		hubSrv.currentSuper().mu.Unlock()
 
 		blocked := hubSrv.collectSearchBlockedKeys()
 		exc := machineExcludeKeysForNode(blocked, "m-large-exc")

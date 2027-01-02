@@ -165,6 +165,7 @@ func writeHeldTx(tx *sql.Tx, held []string) error {
 }
 
 func (s *Server) superDeferPending(w http.ResponseWriter, r *http.Request) {
+	curSup := s.currentSuper()
 	var body struct {
 		ID       string          `json:"id"`
 		Deferred *bool           `json:"deferred"`
@@ -178,13 +179,13 @@ func (s *Server) superDeferPending(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请选择一条对话确认卡"})
 		return
 	}
-	status, syncTaskIndex, err := s.sup.setDeferredPending(id, *body.Deferred)
+	status, syncTaskIndex, err := curSup.setDeferredPending(id, *body.Deferred)
 	switch {
 	case err != nil:
 		queuedWriteError(w, err)
 	case status == http.StatusOK:
 		if syncTaskIndex {
-			s.sup.triggerRouterSync()
+			curSup.triggerRouterSync()
 		}
 		writeJSON(w, status, map[string]any{"ok": true, "deferred": *body.Deferred})
 	case status == http.StatusUnprocessableEntity:
