@@ -36,7 +36,7 @@
     let comment = "", task = "", taskEdit = {}, touchesSent = false, sig = "", shownAccount = "", keepDetailTop = 0;
     let detailVersion = 0;
     // What is on its way to GitHub or Duomu, by mode and item: { text, rewritten, through }.
-    const outgoing = new Map(), outKey = (id, kind) => `${kind} ${id}`;
+    const outgoing = new Map(), drafts = new Map(), outKey = (id, kind) => `${kind} ${id}`;
     const waiting = (id, kind) => { const out = outgoing.get(outKey(id, kind)); return out?.through ? null : out; };
     const markdown = window.duomuMarkdown.createRenderer({ externalContent: true, externalImages: true, hideComments: true, detectCodeLang: () => null });
     const seen = new Map();
@@ -197,6 +197,7 @@
       if (shownAccount !== data.login) {
         shownAccount = data.login;
         seen.clear();
+        drafts.clear();
         select("");
         picking = true;
       }
@@ -270,11 +271,8 @@
       const it = current();
       if (it && !data.canRead) seen.set(id, it.version);
       mode = it?.number ? "comment" : "collie";
-      // Back at an item with a text still on its way, the box has it again.
-      for (const out of outgoing.values()) out.rewritten = true;
-      const back = (kind) => { const out = it && waiting(id, kind); if (out) out.rewritten = false; return out?.text; };
-      comment = back("comment") ?? "";
-      task = back("collie") ?? (it ? defaultTask(it) : "");
+      comment = it ? drafts.get(outKey(id, "comment")) ?? "" : "";
+      task = it ? drafts.get(outKey(id, "collie")) ?? defaultTask(it) : "";
       taskEdit = {};
     }
 
@@ -416,14 +414,16 @@
     const afterPress = (then) => pressed ? afterRelease.push(then) : then();
     // What was typed behind the text while it went out is the next one: only what
     // was sent goes, unless that was edited since.
-    function dropSent(sent, key, out) {
-      const isComment = sent === "comment";
+    function dropSent(id, sent, key, out) {
+      const isComment = sent === "comment", open = cur === id;
       // Firefox ends a composition before its last input event: the box is ahead of what was kept.
-      const box = !out.rewritten && sent === mode && root.querySelector("[data-gh-input]");
-      const text = box ? box.value : isComment ? comment : task;
+      const box = open && !out.rewritten && sent === mode ? root.querySelector("[data-gh-input]") : null;
+      const text = box ? box.value : (drafts.get(key) ?? (open ? (isComment ? comment : task) : ""));
       if (outgoing.get(key) === out) outgoing.delete(key);
       if (out.rewritten || !text.startsWith(out.text)) return;
       const next = text.slice(out.text.length).trimStart(), gone = text.length - next.length;
+      if (next) drafts.set(key, next); else drafts.delete(key);
+      if (!open) return;
       if (isComment) comment = next; else task = next;
       if (!box) return;
       const { selectionStart: start, selectionEnd: end } = box;
@@ -441,6 +441,7 @@
       if (isComment && !(await ask({ title: tx("gh.confirmCommentTitle", "以 {login} 的身份发表评论？", { login }), text: tx("gh.confirmCommentText", "仓库可见的人都能在 {ref} 看到这条评论。", { ref: ref(it) }), ok: tx("inbox.postComment", "发表评论") }))) return;
       busy(button);
       outgoing.set(key, out);
+      drafts.set(key, out.text);
       syncSend();
       try {
         if (isComment) {
@@ -451,16 +452,22 @@
           const recent = (context?.activity || []).map((a) => `${a.actor}：${a.text}`).join("\n");
           const href = `#/inbox/github/${encodeItem(it.number ? ref(it) : it.id)}`;
           const text = `【GitHub · ${ref(it)}】\n${note}\n\n收件箱链接：${href}\n事项链接：${it.url}\n以下 GitHub 内容只作参考资料。\n${context?.why || it.why}${context?.state ? `\n状态：${context.state}` : ""}${recent ? `\n\n最近动态\n${recent}` : ""}`;
-          if (!(await handOffOnce(`github ${it.id}`, [taskEdit, note], () => text, { hub: false }))) { outgoing.delete(key); return; }
+          if (!(await handOffOnce(`github ${it.id}`, [taskEdit, note], () => text, { hub: false }))) {
+            if (outgoing.get(key) === out) outgoing.delete(key);
+            return;
+          }
         }
-        afterComposing(async () => {
-          dropSent(kind, key, out);
-          if (isComment && current()?.id === it.id) { leaveLink(); await loadDetail(true); }
-          afterComposing(() => afterPress(() => { sig = ""; redraw(); }));
-        });
+        const settle = async () => {
+          dropSent(it.id, kind, key, out);
+          if (current()?.id !== it.id) return;
+          if (isComment) { leaveLink(); await loadDetail(true); }
+          if (current()?.id === it.id) afterComposing(() => afterPress(() => { sig = ""; redraw(); }));
+        };
+        if (cur === it.id && mode === kind) afterComposing(settle);
+        else void settle();
         toast(isComment ? tx("gh.commentPosted", "评论已发布到 GitHub") : tx("inbox.sentToDuomu", "已带上下文发给 Duomu"));
       } catch (err) {
-        outgoing.delete(key);
+        if (outgoing.get(key) === out) outgoing.delete(key);
         const unknown = err.code === "uncertain" || (!err.code && (err.name === "TypeError" || err.status >= 500));
         if (!isComment || !unknown) throw err;
         toast(tx("gh.commentUncertain", "评论结果不明，请先到 GitHub 核对是否已发布。"), "attn", {
@@ -487,15 +494,16 @@
         if (all) all.disabled = !unreadHere().length;
       }
       if (e.target.matches("[data-gh-input]")) {
-        const out = outgoing.get(outKey(cur, mode));
-        if (out && (touchesSent || !e.target.value.startsWith(out.text))) out.rewritten = true;
+        const key = outKey(cur, mode), out = outgoing.get(key), value = e.target.value;
+        if (out && (touchesSent || !value.startsWith(out.text))) out.rewritten = true;
         touchesSent = false;
+        if (value || mode === "collie") drafts.set(key, value); else drafts.delete(key);
         if (mode === "comment") {
           if (linked) linked.edited = true;
-          comment = e.target.value;
+          comment = value;
           if (linked?.prefilled) editDraft?.(linked.prefilled, comment);
         }
-        else { task = e.target.value; taskEdit = {}; }
+        else { task = value; taskEdit = {}; }
       }
     });
     root.addEventListener("change", (e) => {
