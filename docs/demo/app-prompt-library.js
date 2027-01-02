@@ -389,7 +389,7 @@ duomuApp.register(function* (shared) {
         syncGuideForInput(ctx.input, false);
       }
       attachNoticeTo(ctx.form);
-      notice.innerHTML = `${icon("check")}<span>${esc(tx(appended ? "prompt.appended" : "prompt.inserted"))}</span>${globalThis.duomuInlineNotice?.("prompt-draft", null).button || ""}`;
+      notice.innerHTML = `${icon("check")}<span>${esc(tx(appended ? "prompt.appended" : "prompt.inserted"))}</span>${globalThis.duomuInlineNotice?.("prompt-draft", "inserted").button || ""}`;
       notice.hidden = false;
     } catch (err) { setError(err.message); }
     finally { working(button, false); }

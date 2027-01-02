@@ -1416,3 +1416,23 @@ test("demo API round-trips wake_policy and mobile batch controls get 44px hit sl
   assert.match(css, /\.mt-step \.seg button\s*\{[^}]*--hit-inset-y:\s*-8px/, "every step's segmented buttons get the hit slop");
   assert.doesNotMatch(css, /\[data-mt-step="\w+"\] \.seg button/, "no per-step list to forget a new step");
 });
+
+test("provider and model warnings dismiss independently and clear only on settled recovery", () => {
+  const env = loadEnv("en");
+  const calls = [];
+  env.duomuInlineNotice = (id, state) => {
+    calls.push([id, state]);
+    return { hidden: id === "mt-provider", button: `<button data-notice-close="${id}"></button>` };
+  };
+  const state = sheetState({ smEnabled: false, providers: [{ ...providers1[0], models: [] }] });
+  const render = () => env.duomuMsgTriggersView.renderRuleSheet(state);
+  assert.match(render(), /data-inline-notice data-mt-model-warn>.*data-notice-close="mt-model"/);
+  assert.doesNotMatch(render(), /data-notice-close="mt-provider"/);
+  calls.length = 0;
+  Object.assign(state, { loading: true, providers: providers1, smEnabled: true });
+  render();
+  assert.deepEqual(calls, []);
+  state.loading = false;
+  render();
+  assert.deepEqual(calls, [["mt-provider", null], ["mt-model", null]]);
+});

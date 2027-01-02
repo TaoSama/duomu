@@ -17,7 +17,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); });
 
-async function open(t, { width, height, mobile, lang = "zh", theme = "light" }, path) {
+async function open(t, { width, height, mobile, lang = "zh", theme = "light", fixedTime }, path) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -39,6 +39,7 @@ async function open(t, { width, height, mobile, lang = "zh", theme = "light" }, 
   }, { th: theme, lg: lang });
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
+  if (fixedTime) await page.clock.setFixedTime(fixedTime);
   page.on("pageerror", (err) => errors.push(err.message));
   await page.goto(demo + path, { waitUntil: "networkidle" });
   t.after(() => assert.deepEqual(errors, [], "page errors"));
@@ -297,3 +298,24 @@ test("phone alert keeps the attempt and actions on one line and reveals the fail
     await page.locator("#toasts .toast").filter({ hasText: reason }).waitFor();
   }
 });
+
+for (const [selector, query, hash, ready] of [
+  ["#worker-error", "worker-preview", "#/p/w6%3Ap1%40macbook", "#d-status .dot.error"],
+  ["#dev-top-alert", "ha=lagging", "#/devices/connect", "#ha-connect-card"],
+  ["#ha-router-alert", "ha=standby", "#/duomu", "#nav-devices.is-attn"],
+]) {
+  test(`${selector} stays closed after reload and returns after recovery`, async (t) => {
+    // Keep the demo worker's creation time identical across reloads.
+    const path = `?${query}&clean${hash}`;
+    const page = await open(t, { ...viewports[3], fixedTime: new Date("2026-12-30T12:00:00Z") }, path);
+    const banner = page.locator(selector);
+    await banner.locator("[data-notice-close]").click();
+    await banner.waitFor({ state: "hidden" });
+    await page.reload({ waitUntil: "networkidle" });
+    await page.locator(ready).waitFor({ state: "attached" });
+    assert.equal(await banner.isVisible(), false, "same incident remains closed");
+    await page.goto(demo + "?clean" + hash, { waitUntil: "networkidle" });
+    await page.goto(demo + path, { waitUntil: "networkidle" });
+    await banner.locator("[data-notice-close]").waitFor({ state: "visible" });
+  });
+}

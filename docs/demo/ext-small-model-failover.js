@@ -74,6 +74,7 @@
 
     function adopt(raw) {
       const view = state.view = readView(raw);
+      globalThis.duomuInlineNotice?.reconcile("primary", view.takeovers.map(primaryKey));
       epoch++;
       Object.assign(state, { loaded: true, loadError: "" });
       for (const probe of state.probes.values()) probe.seen ||= seenStatus(probe);
@@ -262,8 +263,8 @@
           <button type="button" class="btn small" data-sm-fb-action="add"${key("add")}${addable(policy.chain) ? "" : " disabled"}>${deps.ico("plus")}${esc(t("fallback.add"))}</button>
         </div>`;
     }
-    function barHTML(lead, detail, buttons, tip, id = "sm-error") {
-      const notice = globalThis.duomuInlineNotice?.(id, [lead, detail, tip]);
+    function barHTML(lead, detail, buttons, tip, id = "sm-error", incident = [lead, detail, tip]) {
+      const notice = globalThis.duomuInlineNotice?.(id, incident);
       if (notice?.hidden) return "";
       return `<div class="fb-cooldown" data-inline-notice role="status">
         <div class="fb-bar-text"${tip ? ` title="${esc(tip)}"` : ""}><span class="dot quota-cooling" aria-hidden="true"></span><span><strong>${esc(lead)}</strong>${detail ? ` · ${esc(detail)}` : ""}</span></div>
@@ -274,6 +275,7 @@
     function noticeHTML() {
       if (state.saveError) return barHTML(t("sm.fbNotSaved"), state.saveError, barButton("discard", "sm.fbDiscard") + barButton("retry", "common.retry", true));
       if (!state.loaded) return barHTML(t("sm.fbLoadFailed"), state.loadError, barButton("reload", "common.retry"));
+      globalThis.duomuInlineNotice?.("sm-error", null);
       return "";
     }
     // A backup that is cooling itself answers nothing.
@@ -283,7 +285,8 @@
       const lead = isReady ? t("sm.fbTakeoverReady", { primary }) : at ? t("sm.fbTakeoverCooling", { primary, at }) : t("sm.fbTakeoverCoolingNoAt", { primary });
       const detail = backupCooling(tk) ? "" : t("sm.fbTakeoverBy", { n: tk.slot_number, backup: tk.backup_provider_name || tk.backup_provider_id });
       const label = state.busy === name ? "fallback.probing" : isReady ? "fallback.probeRestore" : "fallback.probe";
-      return barHTML(lead, detail, `<button type="button" class="btn small${isReady ? " primary" : ""}" data-sm-fb-primary="${esc(name)}"${key(name)}${busyAttr(name)}>${esc(t(label))}</button>`, tk.error_summary, name);
+      return barHTML(lead, detail, `<button type="button" class="btn small${isReady ? " primary" : ""}" data-sm-fb-primary="${esc(name)}"${key(name)}${busyAttr(name)}>${esc(t(label))}</button>`, tk.error_summary, name,
+        [tk.phase, tk.slot_id, tk.cooldown_end, tk.backup_provider_id, tk.backup_model, tk.error_summary, backupCooling(tk)]);
     }
     function rowHTML(slot, i, chain) {
       const n = i + 1;

@@ -115,6 +115,10 @@
       const act = problem && C.cardState(m, { state: problem }).act;
       const ready = state === "ready";
       const refreshing = state === "loading" && !!view && !failure;
+      const noticeId = "wb-module:" + m.id;
+      if (ready) globalThis.duomuInlineNotice?.(noticeId, null);
+      const notice = view && !ready && !refreshing
+        ? globalThis.duomuInlineNotice?.(noticeId, [problem, failure || announce]) : null;
       const sections = (view?.sections || []).map((sec) => `<section class="wb-ext-section">
         ${sec.title ? `<h2>${esc(sec.title)}</h2>` : ""}
         ${figuresHTML(m, (sec.rows || []).filter(isFigure))}
@@ -138,13 +142,15 @@
           ${source.length ? `<p class="wb-ext-source">${source.join(" · ")}</p>` : ""}
           ${refreshing ? `<span class="wb-ext-refreshing" role="status"><span class="spinner small" aria-hidden="true"></span><span class="visually-hidden">${esc(announce)}</span></span>` : ""}
         </header>
-        ${ready || refreshing ? "" : `<div class="wb-ext-status wb-module-notice" tabindex="-1">
+        ${ready || refreshing || notice?.hidden ? "" : `<div class="wb-ext-status wb-module-notice" tabindex="-1"${notice ? " data-inline-notice" : ""}>
           <div class="wb-module-notice-copy" role="status">
             ${state === "loading" ? `<span class="spinner small${failure ? " is-retrying" : ""}" aria-hidden="true"></span>` : ico("circle-alert")}
             <div>${failure ? `<span class="visually-hidden">${esc(announce)}</span>` : ""}<strong>${esc(failure || announce)}</strong>${view ? `<p>${tx("wb.extShowingCached", "显示的是{ago}的数据", { ago: R.ago(view.updated_at || readAt) })}</p>` : ""}</div>
           </div>
+          ${notice ? '<div class="wb-module-notice-actions">' : ""}
           ${act?.attr === "data-wb-link" ? `<button type="button" class="btn small" data-wb-link="${esc(act.value)}">${esc(act.label)}</button>` : ""}
           ${state === "error" || failure ? `<button type="button" class="btn small" data-wb-reload${failure ? ' aria-disabled="true"' : ""}>${ico("refresh-cw")}${tx("common.retry", "重试")}</button>` : ""}
+          ${notice ? notice.button + "</div>" : ""}
         </div>`}
         <p class="wb-action-result" role="status" ${report ? "" : "hidden"}>${esc(report)}</p>
         ${view?.summary ? `<p class="wb-ext-summary">${esc(view.summary)}</p>` : ""}

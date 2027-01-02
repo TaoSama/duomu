@@ -283,11 +283,7 @@
 #worker-error-retry svg { width: 13px; height: 13px; flex: none; }
 #worker-error-retry svg:last-child { width: 12px; height: 12px; opacity: .72; }
 #worker-error-copy[data-copied] + .fv-copy-tip, #worker-error-copy[data-failed] + .fv-copy-tip { opacity: 1; }
-@media (pointer: coarse) {
-  #worker-error-dismiss, .ha-ta-acts [data-ha-act="dismiss-banner"] {
-    --hit-inset-x: calc((var(--icon-btn-h) - var(--hit-min)) / 2);
-  }
-}
+#worker-error-dismiss { display: contents; }
 .worker-error pre { max-height: 160px; margin: 8px 0 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; color: var(--t-secondary); font: var(--fs-small)/var(--lh-code) var(--mono); }
 @media (forced-colors: active) { .worker-error { border-color: CanvasText; background: Canvas; } .worker-error-head { color: CanvasText; } }
 

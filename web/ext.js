@@ -131,7 +131,8 @@
     if (!info) return "";
     const { target, job, failure } = info;
     const dis = info.actionable ? "" : " disabled";
-    const notice = globalThis.duomuInlineNotice?.("ext-update:" + id, [target, job?.phase, failure?.status, failure?.reason, failure?.error]);
+    const notice = globalThis.duomuInlineNotice?.("ext-update:" + id, job || failure || info.newer
+      ? [target, job?.phase, failure?.status, failure?.reason, failure?.error] : null);
     if (notice?.hidden) return "";
     if (job) {
       return `<div class="ext-update-bar" data-inline-notice data-update-bar="${esc(id)}">

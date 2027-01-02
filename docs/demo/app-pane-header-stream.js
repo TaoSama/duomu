@@ -61,10 +61,7 @@ duomuApp.register(function* (shared) {
     typeof shared.delegated !== "undefined" && shared.delegated.pane();
     if (!v) {
       const errorBox = (0, shared.$)("#worker-error");
-      if (errorBox) {
-        errorBox.hidden = true;
-        errorBox._dismissed = "";
-      }
+      if (errorBox) errorBox.hidden = true;
       return;
     }
     (0, shared.markSeen)(v);
@@ -91,16 +88,13 @@ duomuApp.register(function* (shared) {
     const errorText = worker && status === "error" ? String(worker.last_error || "").trim() : "";
     const canConvRetry = !!(worker && status === "error" && worker.conv && worker.failed_trigger);
     const incident = errorText || canConvRetry
-      ? JSON.stringify([shared.current, worker.created_at, worker.failed_trigger, worker.error_retries, errorText]) : "";
-    if (errorBox._dismissed !== incident) errorBox._dismissed = "";
-    errorBox.hidden = !incident || errorBox._dismissed === incident;
+      ? [worker.created_at, worker.failed_trigger, worker.error_retries, errorText] : null;
+    // The pane can arrive before the worker snapshot; missing data isn't a recovery.
+    const notice = worker && (incident || (status && !["error", "starting", "unknown"].includes(status)))
+      ? globalThis.duomuInlineNotice?.("worker-error:" + shared.current, incident) : null;
+    errorBox.hidden = !incident || notice?.hidden;
     if (!errorBox.hidden) {
-      const dismiss = (0, shared.$)("#worker-error-dismiss");
-      dismiss.innerHTML = (0, shared.ico)("x");
-      dismiss.onclick = () => {
-        errorBox._dismissed = incident;
-        errorBox.hidden = true;
-      };
+      (0, shared.$)("#worker-error-dismiss").innerHTML = notice?.button || "";
       const retries = Number(worker.error_retries) || 0;
       const retryLabel = retries === 1
         ? (globalThis.DuomuI18n?.t("pane.errorRetryOne") ?? "自动重试 1 次后仍失败")

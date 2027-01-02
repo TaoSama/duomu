@@ -85,7 +85,7 @@ function composer({
   form.id = "composer";
   const document = {
     ...element(),
-    createElement: () => ({ ...element(), contains: () => false }),
+    createElement: () => ({ ...element(), firstElementChild: {}, contains: () => false }),
     getElementById: () => null,
     body: { append() {}, classList: { add() {} } },
   };

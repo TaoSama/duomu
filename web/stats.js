@@ -677,6 +677,7 @@
     const pm = paceMeta(pace);
     const baselineDays = Number(pace.baseline_days) || 0;
     const offlineNames = Array.isArray(pace.offline_machines) ? pace.offline_machines : [];
+    const coverage = !loading && globalThis.duomuInlineNotice?.("token-coverage", pm.partial ? [pm.online, pm.total, [...offlineNames].sort()] : null);
     const offlineNote = offlineNames.length
       ? tx("stats.tok.offlineNames", "{names} 离线，今日仅统计在线电脑（离线前已同步数据待重新上线后合并）", { names: offlineNames.join(isEn() ? ", " : "、") })
       : tx("stats.tok.offlineSome", "存在离线电脑，今日仅统计在线电脑（离线前已同步数据待重新上线后合并）");
@@ -722,7 +723,7 @@
 
       ${loading ? `<span class="visually-hidden" role="status">${esc(tx("stats.tok.loading", "正在读取 Token 统计…"))}</span>` : ""}<div class="st-card">
         <div class="tu-hero"${hold}>
-          ${pm.partial ? `<div class="tu-coverage-warn" role="status">${icon("triangle-alert", icoFn)}<span>${tx("stats.tok.warnPartial", "当前仅 <b>{on}/{total}</b> 台在线（{note}）。因覆盖范围与全量历史不一致，已隐藏同刻偏差与全量预计。", { on: pm.online, total: pm.total, note: esc(offlineNote) })}</span></div>` : ""}
+          ${pm.partial && !coverage?.hidden ? `<div class="tu-coverage-warn" role="status" data-inline-notice>${icon("triangle-alert", icoFn)}<span>${tx("stats.tok.warnPartial", "当前仅 <b>{on}/{total}</b> 台在线（{note}）。因覆盖范围与全量历史不一致，已隐藏同刻偏差与全量预计。", { on: pm.online, total: pm.total, note: esc(offlineNote) })}</span>${coverage?.button || ""}</div>` : ""}
 
           <div class="tu-hero-kpi">
             <div class="tu-hero-nums">

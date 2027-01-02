@@ -94,8 +94,10 @@ function createRouterAlertHarness({ lang = "zh", apiImpl } = {}) {
 
   let exportsObj = null;
   const ctx = {
-    console, URL, AbortController, Date, Math, JSON, Object, Array, String, Number, Boolean, Promise, Error, RegExp, Map, Set,
+    console, URL, AbortController, TextEncoder, Date, Math, JSON, Object, Array, String, Number, Boolean, Promise, Error, RegExp, Map, Set,
     document,
+    duomuMarkdown: { esc: shared.esc },
+    duomuIcons: { svg: shared.ico },
     location: { host: "primary.example.com", origin: "https://primary.example.com" },
     localStorage: {
       getItem: (k) => (storage.has(k) ? storage.get(k) : null),
@@ -116,7 +118,7 @@ function createRouterAlertHarness({ lang = "zh", apiImpl } = {}) {
   ctx.window = ctx;
   ctx.globalThis = ctx;
 
-  for (const name of ["i18n.js", "i18n-core.js", "i18n-settings.js", "i18n-ha.js"]) {
+  for (const name of ["i18n.js", "i18n-core.js", "i18n-settings.js", "i18n-ha.js", "i18n-automation.js", "top-alert-model.js", "xfer-sha256.js", "app-inline-notices.js"]) {
     vm.runInNewContext(readFileSync(path.join(root, "web", name), "utf8"), ctx);
   }
   ctx.DuomuI18n.setLang(lang, { persist: false });
@@ -125,7 +127,7 @@ function createRouterAlertHarness({ lang = "zh", apiImpl } = {}) {
   async function clickAct(act) {
     const actEl = makeEl("", {
       dataset: { haAct: act },
-      closest(sel) { return sel === "[data-ha-act]" ? actEl : sel === ".ha-top-alert" ? topAlert : null; },
+      closest(sel) { return sel === "[data-ha-act]" ? actEl : null; },
     });
     for (const h of docListeners.get("click") || []) {
       await h({ target: actEl, preventDefault() {}, stopPropagation() {} });
@@ -353,12 +355,7 @@ test("a switch that did not finish shows the state of both hubs and what to clic
     }
     assert.match(h.haCard.innerHTML, /no answer/);
     assert.equal(h.topAlert.hidden, false);
-    assert.match(h.topAlert.innerHTML, /data-ha-act="dismiss-banner"/);
-    await h.clickAct("dismiss-banner");
-    assert.equal(h.topAlert.hidden, true);
-    await h.exports.loadHAStatus();
-    assert.equal(h.topAlert.hidden, true, "refresh keeps the same incident closed");
-    assert.match(h.haCard.innerHTML, /切换没有完成/);
+    assert.match(h.topAlert.innerHTML, /data-notice-close="ha-devices"/);
   }
 
   h.setApi(async () => status({ state: "switching", action: "drill", error: "" }));

@@ -834,7 +834,9 @@ test("R2 P1-2: truncated SSE stream blocks send/copy and offers retry until done
     await msg.hover();
     await msg.getByRole("button", { name: "对比方案" }).click();
     const dlg = page.locator("dialog.prompt-result-sheet");
-    await dlg.locator(".pb-preview-warn").waitFor();
+    await dlg.locator(".pb-preview-warn [data-notice-close]").click();
+    await dlg.locator(".pb-preview-warn").waitFor({ state: "hidden" });
+    assert.match(await dlg.locator(".sheet-body").innerText(), /半截流式内容/);
     assert.equal(await dlg.locator('[data-preview-action="send"]').count(), 0);
     assert.equal(await dlg.locator('[data-preview-action="copy"]').count(), 0);
     assert.equal(await dlg.locator('[data-preview-action="draft"]').count(), 0);
@@ -1043,6 +1045,10 @@ test("R2 P1-4 + R3 P1-3/P1-4: Pro Feishu brief/GIF enforce zero pre-selection, m
     assert.equal(/已发送|已以机器人身份发送/.test(uncertainState.toast), false, `uncertain must never claim sent: ${uncertainState.toast}`);
     assert.equal(uncertainState.sendDisabled, true, "send button must remain locked after uncertain delivery");
     assert.equal(uncertainState.calls, 1);
+    await dlg.locator("[data-pb-lark-uncertain] [data-notice-close]").click();
+    assert.equal(await dlg.locator("[data-pb-lark-uncertain]").isVisible(), false);
+    assert.equal(await dlg.locator('[data-preview-action="lark-confirm"]').isDisabled(), true);
+    assert.equal(await page.evaluate(() => window.__uncertainCalls), 1);
     await dlg.locator('[data-preview-action="close"]').click();
   }));
 

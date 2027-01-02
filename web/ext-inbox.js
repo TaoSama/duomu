@@ -286,7 +286,7 @@
       const unreadHere = shown.some((c) => c.unread > 0), helpBar = helpOpen ? inboxHelp(r) : "";
       const chLabel = p.on ? AI_HANDLED_LABEL() : p.ch?.label || "";
       const issue = p.ch && connectionIssue(r?.channel_issues?.[p.ch.id]);
-      const notice = globalThis.duomuInlineNotice?.("inbox-channel", [p.ch?.id, issue?.label]);
+      const notice = p.ch && globalThis.duomuInlineNotice?.("inbox-channel:" + p.ch.id, issue?.key || null);
       const issueBanner = issue && !notice?.hidden ? `<div class="conv-banner warn inbox-channel-banner" data-inline-notice role="status"><span>${esc(tx("inbox.issueBanner", { channel: chLabel, status: issue.label }, `${chLabel}${issue.label}，消息已停止同步`))}</span><a href="#/auto/hooks/ext/${encodeURIComponent(p.ch.id)}">${esc(issue.login ? tx("inbox.issueLogin", null, "去登录") : tx("inbox.issueCheck", null, "查看接入"))}</a>${notice?.button || ""}</div>` : "";
       const filters = inboxFiltersHTML(p);
       const head = p.all ? "" : filters ? inboxFilterRailHTML(p.ch.id, filters) : `<div class="inbox-head"><span class="inbox-head-t">${esc(chLabel)}<span class="muted">${shown.length}</span></span></div>`;

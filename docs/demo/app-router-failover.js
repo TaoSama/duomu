@@ -296,7 +296,8 @@ duomuApp.register(function* (shared) {
       const at = date(fallback?.primary_cooldown_end);
       const cooling = fallback?.phase === "active" && (at || hint);
       const index = cooling ? rows.findIndex((row) => row.dataset.slotId === fallback.current_slot_id && getSlot(row, "enabled").checked) : -1;
-      const notice = globalThis.duomuInlineNotice?.("router-cooldown", [fallback?.switch_gen, fallback?.phase, fallback?.current_slot_id, fallback?.primary_cooldown_end, hint]);
+      const notice = fallback && globalThis.duomuInlineNotice?.("router-cooldown", cooling
+        ? [fallback.switch_gen, fallback.current_slot_id, fallback.primary_cooldown_end, fallback.reset_hint] : null);
       updateBar(section.querySelector("[data-fallback-cooldown]"), cooling && !notice?.hidden ? {
         tone: "active", dot: "quota-cooling", hint, at,
         text: at ? t("coolingLabel", { at }) : t("cooling"),
