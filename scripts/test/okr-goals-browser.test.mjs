@@ -165,6 +165,39 @@ test("F2 & F7: phone 390px Back closes #/tasks okr.md reader; coarse touch targe
         });
         assert.deepEqual(gapViolations, [], `${vp.name} invisible touch hit areas must not overlap neighbours`);
 
+        // Verify real taps on the invisible outer touch edge of .ptg-t (3px above heading)
+        // hit .ptg-t (not clipped by overflow:hidden) and open okr.md!
+        const headingOuter = await page.evaluate(() => {
+          const el = document.querySelector(".ptg-t");
+          el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+          const r = el.getBoundingClientRect();
+          const cx = r.left + r.width / 2;
+          const aboveHit = document.elementFromPoint(cx, r.top - 3);
+          const belowHit = document.elementFromPoint(cx, r.bottom + 1);
+          return {
+            cx,
+            topY: r.top - 3,
+            aboveOk: !!(aboveHit && (aboveHit === el || el.contains(aboveHit))),
+            aboveTag: aboveHit ? `${aboveHit.tagName}.${aboveHit.className}` : "null",
+            belowOk: !!(belowHit && (belowHit === el || el.contains(belowHit))),
+            belowTag: belowHit ? `${belowHit.tagName}.${belowHit.className}` : "null",
+          };
+        });
+        assert.equal(headingOuter.aboveOk, true, `${vp.name} 3px above .ptg-t must hit .ptg-t, got ${headingOuter.aboveTag}`);
+        assert.equal(headingOuter.belowOk, true, `${vp.name} 1px below .ptg-t must hit .ptg-t, got ${headingOuter.belowTag}`);
+        await page.touchscreen.tap(headingOuter.cx, headingOuter.topY);
+        await page.locator("#run-view").waitFor({ state: "visible", timeout: 3000 });
+        assert.equal(await page.locator("#run-title").textContent(), "okr.md", `${vp.name} outer-edge tap 3px above .ptg-t opens okr.md`);
+        await page.goBack();
+        await page.locator("#run-view").waitFor({ state: "hidden" });
+
+        // On 710px the task panel is a floating popover that closed when #run-view opened; reopen it.
+        if (vp.width > 390) {
+          await page.locator("#task-btn").click();
+          await page.locator("#task-panel").waitFor({ state: "visible" });
+          await page.locator("#tp-tab-goals").click();
+        }
+
         // Verify real taps inside each visible control trigger that exact control.
         await page.locator(".ptg-foot [data-pt-okr-done]").tap();
         await page.locator("#run-view").waitFor({ state: "visible" });

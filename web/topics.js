@@ -48,47 +48,66 @@
     return validColor(color) || savedColorOf(savedColors, name) || colorOf(name);
   }
 
-  // Target/limit phrasing immediately before or after a percentage indicates a
-  // KPI threshold (e.g. "降到 0.5% 以下", "under 1%"), not current progress.
-  const PCT_TARGET_BEFORE_RE = /(?:降到|压到|降?至|达到|提升到|提高到|控制在|保持在|不超过|不低于|低于|高于|小于|大于|少于|超过|至少|最多|目标(?:为|是)?|[<>≤≥]=?|\b(?:under|below|above|over|within|at\s+least|at\s+most|less\s+than|more\s+than|up\s+to|target|goal|reach)\b)\s*$/i;
-  const PCT_TARGET_AFTER_RE = /^\s*(?:以下|以内|以上|左右|目标|阈值)/;
-  const EXPLICIT_PROGRESS_BEFORE_RE = /(?:进度|已完成|完成|推进|目前|当前|progress|done|completed?|current(?:ly)?)\s*[:：=]?\s*$/i;
-  const EXPLICIT_PROGRESS_AFTER_RE = /^\s*(?:已完成|完成|done|completed?)\b/i;
+  // Progress parsing rule (prefer showing no percentage over a wrong one):
+  // 1. Strip URLs and calendar dates (YYYY/M/D, M/D/YYYY, and M/D next to date cues).
+  // 2. Split detail into clauses and inspect each non-negative % or n/m (m > 0)
+  //    using only the local text since the previous number in that clause:
+  //    - Hard bounds/targets (以下/以内/以上/降到/压到/提升到/目标/under/below/at least/…)
+  //      and bare 达到/reach without a progress cue are targets, never progress.
+  //    - A token next to a progress cue (进度/进展/已完成/完成/推进/目前/当前/progress/done/completed)
+  //      counts as explicit progress.
+  // 3. Priority: explicit progress wins; unstarted [ ] without explicit progress
+  //    stays unset (0); otherwise on [~], n/m wins over bare %; else null.
+  const SHORT_DATE_BEFORE_RE = /(?:截止|日期|于|在|\b(?:on|by|before|until|due|since|from))\s*$/i;
+  const SHORT_DATE_AFTER_RE = /^\s*(?:前|底|截止|日|号|上线|发布|交付|到期)/;
+  const IMMEDIATE_PROG_RE = /(?:进度|进展|已完成|progress|done|completed?)\s*[:：=]?\s*$/i;
+  const PROGRESS_CUE_RE = /(?:进度|进展|已完成|完成|推进|目前|当前|\b(?:progress|done|completed?|current(?:ly)?)\b)/i;
+  const PROGRESS_AFTER_RE = /^\s*(?:已完成|完成|\b(?:done|completed?)\b)/i;
+  const HARD_TARGET_BEFORE_RE = /(?:降到|压到|降至|降为|提升到|提高到|控制在|保持在|不超过|不低于|低于|高于|小于|大于|少于|超过|至少|最多|目标|阈值|[<>≤≥]=?|\b(?:under|below|above|over|within|at\s+least|at\s+most|less\s+than|more\s+than|up\s+to|target|goal)\b)/i;
+  const HARD_TARGET_AFTER_RE = /^\s*(?:以下|以内|以上|目标|阈值)/;
+  const SOFT_TARGET_BEFORE_RE = /(?:达到|\breach(?:ed|ing)?\b)/i;
+  const PROGRESS_TOKEN_RE = /(?<![\d.,])(-?)(\d+(?:,\d{3})*(?:\.\d+)?)\s*%|(?<!\d\.)(?<![\d/])(-?)(\d+)\s*\/\s*(-?\d+)(?![\d/])(?!\.\d)/g;
 
   function parseProgress(detail, status) {
-    // Strip URLs and calendar dates (YYYY/M/D or M/D/YYYY) before scanning numbers.
     const clean = String(detail || "")
       .replace(/https?:\/\/\S+/gi, " ")
-      .replace(/(?<!\d)(?:\d{4}\/\d{1,2}\/\d{1,2}|\d{1,2}\/\d{1,2}\/\d{2,4})(?!\d)/g, " ");
-    let explicitPct = null, barePct = null;
-    for (const m of clean.matchAll(/(?<![\d.])(-?)(\d+(?:\.\d+)?)\s*%/g)) {
-      if (m[1]) continue;
-      const v = Number(m[2]);
-      if (!Number.isFinite(v)) continue;
-      const before = clean.slice(0, m.index), after = clean.slice(m.index + m[0].length);
-      if (PCT_TARGET_BEFORE_RE.test(before) || PCT_TARGET_AFTER_RE.test(after)) continue;
-      const val = Math.min(1, v / 100);
-      if (EXPLICIT_PROGRESS_BEFORE_RE.test(before) || EXPLICIT_PROGRESS_AFTER_RE.test(after)) {
-        if (explicitPct === null) explicitPct = val;
-      } else if (barePct === null) {
-        barePct = val;
+      .replace(/(?<!\d)(?:\d{4}\/\d{1,2}\/\d{1,2}|\d{1,2}\/\d{1,2}\/\d{2,4})(?!\d)/g, " ")
+      .replace(/(?<!\d\.)(?<![\d/])(\d{1,2})\s*\/\s*(\d{1,2})(?![\d/])(?!\.\d)/g, (m, a, b, off, s) => {
+        const mo = Number(a), dy = Number(b);
+        if (mo < 1 || mo > 12 || dy < 1 || dy > 31) return m;
+        const pre = s.slice(Math.max(0, off - 16), off);
+        const post = s.slice(off + m.length, off + m.length + 12);
+        if (IMMEDIATE_PROG_RE.test(pre)) return m;
+        return SHORT_DATE_BEFORE_RE.test(pre) || SHORT_DATE_AFTER_RE.test(post) ? " " : m;
+      });
+    let explicitPct = null, barePct = null, explicitFrac = null, bareFrac = null;
+    for (const clause of clean.split(/[，;；。!！?\n]|(?<!\d)\.(?!\d)|,(?!\d{3}(?!\d))/)) {
+      let prevEnd = 0;
+      for (const m of clause.matchAll(PROGRESS_TOKEN_RE)) {
+        const before = clause.slice(prevEnd, m.index);
+        const after = clause.slice(m.index + m[0].length);
+        prevEnd = m.index + m[0].length;
+        if (m[2] !== undefined) {
+          if (m[1]) continue;
+          const v = Number(m[2].replace(/,/g, ""));
+          if (!Number.isFinite(v)) continue;
+          const hasProg = PROGRESS_CUE_RE.test(before) || PROGRESS_AFTER_RE.test(after);
+          if (HARD_TARGET_BEFORE_RE.test(before) || HARD_TARGET_AFTER_RE.test(after)) continue;
+          if (SOFT_TARGET_BEFORE_RE.test(before) && !hasProg) continue;
+          const val = Math.min(1, v / 100);
+          if (hasProg) { if (explicitPct === null) explicitPct = val; }
+          else if (barePct === null) barePct = val;
+        } else {
+          if (m[3]) continue;
+          const num = Number(m[4]), den = Number(m[5]);
+          if (den <= 0) continue;
+          const hasProg = PROGRESS_CUE_RE.test(before) || PROGRESS_AFTER_RE.test(after);
+          const val = Math.min(1, num / den);
+          if (hasProg) { if (explicitFrac === null) explicitFrac = val; }
+          else if (bareFrac === null) bareFrac = val;
+        }
       }
     }
-    let explicitFrac = null, bareFrac = null;
-    for (const m of clean.matchAll(/(?<![\d./])(-?)(\d+)\s*\/\s*(-?\d+)(?![\d./])/g)) {
-      if (m[1]) continue;
-      const num = Number(m[2]), den = Number(m[3]);
-      if (den <= 0) continue;
-      const before = clean.slice(0, m.index), after = clean.slice(m.index + m[0].length);
-      const val = Math.min(1, num / den);
-      if (EXPLICIT_PROGRESS_BEFORE_RE.test(before) || EXPLICIT_PROGRESS_AFTER_RE.test(after)) {
-        if (explicitFrac === null) explicitFrac = val;
-      } else if (bareFrac === null) {
-        bareFrac = val;
-      }
-    }
-    // Unified rule: explicit progress wording wins first; unstarted [ ] items
-    // without explicit progress stay at 0/RING; otherwise n/m wins over bare %.
     if (explicitPct !== null) return explicitPct;
     if (explicitFrac !== null) return explicitFrac;
     if (status === "todo") return null;
@@ -425,7 +444,7 @@
     const objs = okr.objs || [];
     const viewOkr = esc(tx("topic.viewOkr", "在 okr.md 中查看"));
     const cueMap = { done: tx("topic.cue.done", "已完成"), doing: tx("topic.cue.doing", "推进中"), ready: tx("topic.cue.ready", "条件已就绪"), confirm: tx("topic.cue.confirm", "待确认") };
-    const groups = objs.map((o) => `<section class="ptg-obj"><div class="ptg-h"><button type="button" class="ptg-t" data-pt-okr="${o.line}" title="${viewOkr}">${esc(o.title)}</button><small>${o.done}/${o.items.length}</small></div>${o.items.map((it) => {
+    const groups = objs.map((o) => `<section class="ptg-obj"><div class="ptg-h"><button type="button" class="ptg-t" data-pt-okr="${o.line}" title="${viewOkr}"><span class="ptg-t-txt">${esc(o.title)}</span></button><small>${o.done}/${o.items.length}</small></div>${o.items.map((it) => {
       const t = resolveGoalTopic(it.topic, topics, topicRenames);
       const act = t ? `data-pt-open="${esc(t.name)}" title="${esc(tx("topic.readTopic", "读话题「{name}」", { name: t.name }))}"` : `data-pt-okr="${it.line}" title="${viewOkr}"`;
       const cueText = cueMap[it.state] || it.cue;

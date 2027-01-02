@@ -64,76 +64,79 @@ test("F5: goalsHTML shows okr-done.md footer link when okr.md is absent", () => 
   assert.doesNotMatch(html, /aria-hidden="true">·</, "no dangling separator when only okr-done.md exists");
 });
 
-// F6 (+ assistant Fault 1): dates, >=4-digit/decimal/negative percentages, target/limit percentages, unstarted [ ], and plain ASCII colons.
-test("F6: parseOKR handles dates, target percentages, unstarted items, edge numbers, and plain ASCII colons", () => {
-  const md = [
-    "## O1 Edge cases",
-    "- [ ] **DateOnly**：计划 2026/01/03 启动",
-    "- [ ] **USDate**：planned 01/03/2026 launch",
-    "- [~] **DateAndFrac**：2026/01/03 前完成 3/4",
-    "- [~] **PctZero**：0%",
-    "- [~] **PctBare60**：60%",
-    "- [~] **PctExplicit60**：进度 60%",
-    "- [~] **Pct100**：100%",
-    "- [~] **PctOver**：120%",
-    "- [~] **Pct1000**：1000%",
-    "- [~] **PctDec**：33.5%",
-    "- [~] **PctNeg**：-20%",
-    "- [~] **PctNegThenPos**：耗时 -20%，进度 80%",
-    "- [~] **FracNeg**：-3/5",
-    "- [ ] **UrlOnly**：见 https://example.com/1/2",
-    "- [~] PlainAsciiColon: 80% done",
-    "- [~] Meeting at 14:30: 50% done",
-    "- [ ] Check https://example.com/path",
-    // Real lines from assistant/README.md Fault 1 + target/limit rules:
-    "- [ ] **笔记增量同步失败率**：降到 0.5% 以下，5月5日前完成（话题：晨光离线阅读）",
-    "- [~] **笔记增量同步失败率推进**：降到 0.5% 以下，4月18日前完成，2/4 模块（话题：晨光离线阅读）",
-    "- [ ] **离线缓存冲突率**：离线缓存冲突率压到 1% 以下",
-    "- [~] **离线缓存冲突率推进**：压到 1% 以下，已完成 3/5 个场景",
-    "- [ ] **错误率目标**：错误率降到 1% 以下",
-    "- [ ] **未开始裸百分比**：错误率 1%",
-    "- [ ] **未开始显式进度**：进度 40%",
-    "- [~] **目标与显式进度共存**：错误率降到 1% 以下，进度 60%",
-    "- [~] **裸百分比让位于分数**：错误率 1%，3/5 完成",
-    "- [~] **英文下限目标**：keep error rate under 0.5%, 2/4 modules",
-    "- [~] **英文达标目标**：keep uptime at least 99.9%",
-    "- [~] **中文达标目标**：命中率提升到 95% 以上",
-    "- [~] **中文上限目标**：控制在 5% 以内",
-  ].join("\n");
-  const by = Object.fromEntries(T.parseOKR(md).objs[0].items.map((it) => [it.title, it]));
-  assert.equal(by["DateOnly"].progress, 0, "YYYY/MM/DD must not parse as 2026/01 = 100%");
-  assert.equal(by["USDate"].progress, 0, "MM/DD/YYYY must not parse as fraction");
-  assert.equal(by["DateAndFrac"].progress, 0.75, "fraction after date still parses");
-  assert.equal(by["PctZero"].progress, 0);
-  assert.equal(by["PctBare60"].progress, 0.6, "**title**：60% keeps working");
-  assert.equal(by["PctExplicit60"].progress, 0.6, "进度 60% keeps working");
-  assert.equal(by["Pct100"].progress, 1);
-  assert.equal(by["PctOver"].progress, 1);
-  assert.equal(by["Pct1000"].progress, 1, "1000% clamps to 1, not 0");
-  assert.equal(by["PctDec"].progress, 0.335, "33.5% parses as 0.335, not 0.05");
-  assert.equal(by["PctNeg"].progress, 0.55, "-20% ignored as malformed, falls back to doing ring");
-  assert.equal(by["PctNegThenPos"].progress, 0.8, "positive percentage after negative delta parses");
-  assert.equal(by["FracNeg"].progress, 0.55, "negative fraction ignored as malformed");
-  assert.equal(by["UrlOnly"].progress, 0, "URL path digits must not parse as fraction");
-  assert.equal(by["PlainAsciiColon"]?.detail, "80% done");
-  assert.equal(by["PlainAsciiColon"]?.progress, 0.8);
-  assert.equal(by["Meeting at 14:30"]?.detail, "50% done");
-  assert.equal(by["Meeting at 14:30"]?.progress, 0.5);
-  assert.equal(by["Check https://example.com/path"]?.detail, "", "URL scheme colon must not split title");
-  // Assistant Fault 1 assertions:
-  assert.equal(by["笔记增量同步失败率"].progress, 0, "unstarted 0.5% 以下 must show 0, not 5%");
-  assert.equal(by["笔记增量同步失败率推进"].progress, 0.5, "2/4 must win over 0.5% 以下");
-  assert.equal(by["离线缓存冲突率"].progress, 0, "unstarted 1% 以下 must show 0");
-  assert.equal(by["离线缓存冲突率推进"].progress, 0.6, "3/5 must win over 1% 以下");
-  assert.equal(by["错误率目标"].progress, 0, "unstarted 错误率降到 1% 以下 must show 0");
-  assert.equal(by["未开始裸百分比"].progress, 0, "unstarted [ ] without explicit progress shows 0");
-  assert.equal(by["未开始显式进度"].progress, 0.4, "unstarted [ ] with explicit 进度 40% shows 0.4");
-  assert.equal(by["目标与显式进度共存"].progress, 0.6, "explicit 进度 60% wins over target 1% 以下");
-  assert.equal(by["裸百分比让位于分数"].progress, 0.6, "n/m count 3/5 wins over bare 1%");
-  assert.equal(by["英文下限目标"].progress, 0.5, "2/4 wins over under 0.5%");
-  assert.equal(by["英文达标目标"].progress, 0.55, "at least 99.9% is target, falls back to doing ring");
-  assert.equal(by["中文达标目标"].progress, 0.55, "提升到 95% 以上 is target, falls back to doing ring");
-  assert.equal(by["中文上限目标"].progress, 0.55, "控制在 5% 以内 is target, falls back to doing ring");
+// F6 (+ assistant Fault 1 + review P1 #3/#4): unified progress/target/date table across Chinese and English lines.
+test("F6: parseOKR unified progress, target, date, edge-number, and colon rules", () => {
+  const cases = [
+    // [line, expectedProgress, note, extraChecks]
+    ["- [ ] **DateOnly**：计划 2026/01/03 启动", 0, "YYYY/MM/DD must not parse as fraction"],
+    ["- [ ] **USDate**：planned 01/03/2026 launch", 0, "MM/DD/YYYY must not parse as fraction"],
+    ["- [~] **DateAndFrac**：2026/01/03 前完成 3/4", 0.75, "fraction after full date parses"],
+    ["- [~] **ShortDateAndPct**：3/25 前上线，40%", 0.4, "3/25 前上线 is a date, 40% is progress"],
+    ["- [~] **ShortDateEngAndPct**：by 3/25, 40%", 0.4, "by 3/25 is a date, 40% is progress"],
+    ["- [~] **ShortDateDueExplicit**：due 4/18, progress 60%", 0.6, "due 4/18 is a date, progress 60% wins"],
+    ["- [~] **ShortDateOnly**：on 12/1 launch", 0.55, "short date without progress falls back to doing ring"],
+    ["- [~] **ShortDateDeadline**：3/25 截止，进度达到 40%", 0.4, "3/25 截止 ignored, 进度达到 40% parses"],
+    ["- [~] **CompletedFracPeriod**：Completed 3/5.", 0.6, "trailing sentence period must not reject 3/5"],
+    ["- [~] **DoneFracPeriod**：3/5 done.", 0.6, "English fraction followed by done."],
+    ["- [~] **DecimalSlashLeft**：1.5/3", 0.55, "decimal numerator is not a count"],
+    ["- [~] **DecimalSlashRight**：3/5.5", 0.55, "decimal denominator is not a count"],
+    ["- [~] **CurrentProgressReach**：当前进度达到 40%", 0.4, "当前进度达到 40% is explicit progress"],
+    ["- [~] **DoneApproxPct**：已完成 40% 左右", 0.4, "已完成 40% 左右 is explicit progress"],
+    ["- [~] **EngProgressReached**：progress reached 40%", 0.4, "English progress reached 40%"],
+    ["- [~] **TargetReachNoCue**：覆盖率达到 95%", 0.55, "达到 without progress cue is a target"],
+    ["- [~] **GoalColonPct**：错误率目标：1%", 0.55, "错误率目标：1% is a target, not progress"],
+    ["- [~] **TargetThenProgressComma**：目标 95%，进度 40%", 0.4, "progress clause wins after target clause"],
+    ["- [~] **TargetThenProgressNoComma**：目标 95% 进度 40%", 0.4, "progress cue after target without comma"],
+    ["- [~] **CommaThousandsPct**：进度 1,000%", 1, "1,000% clamps to 1 instead of reading 000% as 0"],
+    ["- [~] **PctZero**：0%", 0, "0% explicit"],
+    ["- [~] **PctBare60**：60%", 0.6, "**title**：60% keeps working"],
+    ["- [~] **PctExplicit60**：进度 60%", 0.6, "进度 60% keeps working"],
+    ["- [~] **Pct100**：100%", 1, "100%"],
+    ["- [~] **PctOver**：120%", 1, "120% clamps to 1"],
+    ["- [~] **Pct1000**：1000%", 1, "1000% clamps to 1"],
+    ["- [~] **PctDec**：33.5%", 0.335, "33.5% parses as 0.335"],
+    ["- [~] **PctNeg**：-20%", 0.55, "negative percentage ignored"],
+    ["- [~] **PctNegThenPos**：耗时 -20%，进度 80%", 0.8, "positive percentage after negative delta parses"],
+    ["- [~] **FracNeg**：-3/5", 0.55, "negative fraction ignored"],
+    ["- [ ] **UrlOnly**：见 https://example.com/1/2", 0, "URL path digits ignored"],
+    ["- [~] PlainAsciiColon: 80% done", 0.8, "plain ASCII colon splits title/detail", { title: "PlainAsciiColon", detail: "80% done" }],
+    ["- [~] Meeting at 14:30: 50% done", 0.5, "time colon kept in title", { title: "Meeting at 14:30", detail: "50% done" }],
+    ["- [ ] Check https://example.com/path", 0, "URL scheme colon kept in title", { title: "Check https://example.com/path", detail: "" }],
+    // Real lines from assistant/README.md:
+    ["- [ ] **笔记增量同步失败率**：降到 0.5% 以下，5月5日前完成（话题：晨光离线阅读）", 0, "unstarted 0.5% 以下 shows 0", { topic: "晨光离线阅读" }],
+    ["- [~] **笔记增量同步失败率推进**：降到 0.5% 以下，4月18日前完成，2/4 模块（话题：晨光离线阅读）", 0.5, "2/4 wins over 0.5% 以下"],
+    ["- [ ] **离线缓存冲突率**：离线缓存冲突率压到 1% 以下", 0, "unstarted 1% 以下 shows 0"],
+    ["- [~] **离线缓存冲突率推进**：压到 1% 以下，已完成 3/5 个场景", 0.6, "3/5 wins over 1% 以下"],
+    ["- [x] **批量上传回归测试**：已完成 1000 张照片的批量上传回归测试（话题：极光相册同步性能）", 1, "done item stays 1"],
+    ["- [x] **中文分词查询耗时**：10 万条笔记实测 95ms（≤120ms 目标达成，索引体积缩小 35%，回归全绿），100%（话题：笔记搜索）", 1, "done item with metrics stays 1"],
+    // Dated [x] completion lines:
+    ["- [x] **标题**：detail 2027-01-03 完成（话题：X）", 1, "dated [x] line keeps detail, topic, and progress 1", { title: "标题", detail: "detail 2027-01-03 完成", topic: "X" }],
+    ["- [x] **发布验收**：3/25 前上线，已完成 2027-01-03 完成（话题：发布）", 1, "dated [x] line with short date stays 1", { topic: "发布" }],
+    // Target/limit & unstarted rules:
+    ["- [ ] **错误率目标**：错误率降到 1% 以下", 0, "unstarted 错误率降到 1% 以下 shows 0"],
+    ["- [ ] **未开始裸百分比**：错误率 1%", 0, "unstarted bare % shows 0"],
+    ["- [ ] **未开始显式进度**：进度 40%", 0.4, "unstarted explicit 进度 40% shows 0.4"],
+    ["- [ ] **未开始预计左右**：预计 50% 左右", 0, "unstarted 50% 左右 without progress cue shows 0"],
+    ["- [~] **目标与显式进度共存**：错误率降到 1% 以下，进度 60%", 0.6, "explicit 进度 60% wins over target 1% 以下"],
+    ["- [~] **裸百分比让位于分数**：错误率 1%，3/5 完成", 0.6, "n/m count 3/5 wins over bare 1%"],
+    ["- [~] **英文下限目标**：keep error rate under 0.5%, 2/4 modules", 0.5, "2/4 wins over under 0.5%"],
+    ["- [~] **英文达标目标**：keep uptime at least 99.9%", 0.55, "at least 99.9% is target"],
+    ["- [~] **中文达标目标**：命中率提升到 95% 以上", 0.55, "提升到 95% 以上 is target"],
+    ["- [~] **中文上限目标**：控制在 5% 以内", 0.55, "控制在 5% 以内 is target"],
+  ];
+  const md = ["## O1 Table", ...cases.map(([line]) => line)].join("\n");
+  const okr = T.parseOKR(md);
+  assert.equal(okr.objs.length, 1);
+  const byLine = new Map(okr.objs[0].items.map((it) => [it.line, it]));
+  for (let i = 0; i < cases.length; i++) {
+    const [line, expected, note, extra] = cases[i];
+    const it = byLine.get(i + 2);
+    assert.ok(it, `line ${i + 2} parsed: ${line}`);
+    assert.equal(it.progress, expected, `${note} (${line})`);
+    if (extra?.title !== undefined) assert.equal(it.title, extra.title, `title for ${line}`);
+    if (extra?.detail !== undefined) assert.equal(it.detail, extra.detail, `detail for ${line}`);
+    if (extra?.topic !== undefined) assert.equal(it.topic, extra.topic, `topic for ${line}`);
+  }
 });
 
 // F11b: parenthesized triggers and indented standalone 触发： sub-lines.
@@ -302,11 +305,134 @@ test("F4: goalsVersionChanged avoids closed-panel fetches, updates open panel & 
   assert.equal(h.ids["#run-body"].scrollTop, 42, "live reader refresh preserves scrollTop");
 });
 
-// F4 (SSE split): tasks-version routes tasks-only vs goals-only changes independently.
-test("F4: tasks-version SSE handler splits tasks|goals so unrelated task changes do not reload goals", () => {
+// F4 (SSE split + first-frame invalidation + error storm guard):
+test("F4/P1-1: goals fetch failure sends one request without retry loop, then recovers on next version", async () => {
+  const h = createTopicReplyHarness();
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  let apiCalls = 0;
+  let shouldFail = true;
+  let diskText = "## O1\n- [~] **Recovered**：50%\n";
+  h.shared.api = (path) => {
+    if (path === "/api/super/memory?area=goals") {
+      apiCalls++;
+      if (apiCalls > 25) return new Promise(() => {});
+      if (shouldFail) return Promise.reject(new Error("502 Bad Gateway"));
+      return Promise.resolve({ files: [{ name: "okr.md", text: diskText }] });
+    }
+    return Promise.resolve({});
+  };
+  // Mirror real app-task-panel.js: renderTaskPanel() calls taskGoals({ countOnly: true }) even on Topics tab.
+  h.shared.renderTaskPanel = () => { h.shared.taskGoals({ countOnly: true }); };
+  h.ids["#task-panel"].hidden = false;
+  h.shared.resetGoals();
+  h.shared.goalsVersionChanged("0:g1");
+
+  h.shared.taskGoals({ countOnly: true });
+  for (let i = 0; i < 6; i++) await flush();
+  assert.equal(apiCalls, 1, "a 502 failure must send exactly one request, never trigger a retry loop");
+  assert.match(h.shared.topicRuntime.okr.error, /502/);
+
+  // Same version arrives again -> still no retry storm.
+  h.shared.goalsVersionChanged("0:g1");
+  await flush();
+  assert.equal(apiCalls, 1, "unchanged goals version must not re-fetch after failure");
+
+  // Normal refresh path: new version arrives after recovery -> loads cleanly and clears error.
+  shouldFail = false;
+  h.shared.goalsVersionChanged("1:g2");
+  await flush();
+  assert.equal(apiCalls, 2, "new goals version recovers cleanly");
+  assert.equal(h.shared.topicRuntime.okr.error, undefined);
+  assert.equal(h.shared.topicRuntime.okr.objs[0].items[0].title, "Recovered");
+});
+
+test("F4/P1-2: first tasks-version SSE frame invalidates pre-SSE goals fetch (and defers if panel closed)", async () => {
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  // Verify app-auth-state.js invokes goalsVersionChanged(goals) on the very first tasks-version frame
+  // and splits subsequent tasks|goals updates independently.
   const src = readWeb("app-auth-state.js");
-  assert.match(src, /goalsVersionChanged/, "app-auth-state.js must dispatch goalsVersionChanged");
-  assert.match(src, /tasks-version/, "reuses existing tasks-version SSE event");
+  const m = src.match(/const splitTasksVersion[\s\S]*?ev\.addEventListener\("tasks-version",\s*\(e\)\s*=>\s*\{[\s\S]*?lastTasksVersion = e\.data;\s*\}\);/);
+  assert.ok(m, "locate tasks-version handler in app-auth-state.js");
+  const listeners = {};
+  const dispatched = { tasks: 0, goals: [] };
+  const fn = new Function("shared", "ev", "current", "markSSEConnected", `
+    let lastTasksVersion;
+    ${m[0]}
+  `);
+  fn(
+    {
+      $: () => ({ className: "" }),
+      tasksVersionChanged: () => { dispatched.tasks++; },
+      goalsVersionChanged: (v) => { dispatched.goals.push(v); },
+    },
+    { addEventListener: (name, cb) => { listeners[name] = cb; } },
+    () => true,
+    () => false,
+  );
+  // First SSE event must forward the initial goals version.
+  listeners["tasks-version"]({ data: JSON.stringify("0:t1|0:g1") });
+  assert.equal(dispatched.tasks, 0, "first frame does not spuriously reload tasks");
+  assert.deepEqual(dispatched.goals, ["0:g1"], "first frame must report initial goals version");
+  // Tasks-only change does not fire goalsVersionChanged.
+  listeners["tasks-version"]({ data: JSON.stringify("1:t2|0:g1") });
+  assert.equal(dispatched.tasks, 1);
+  assert.deepEqual(dispatched.goals, ["0:g1"]);
+  // Goals-only change fires goalsVersionChanged with new version.
+  listeners["tasks-version"]({ data: JSON.stringify("1:t2|1:g2") });
+  assert.equal(dispatched.tasks, 1);
+  assert.deepEqual(dispatched.goals, ["0:g1", "1:g2"]);
+
+  // Now test app-topics.js end-to-end with pre-SSE load -> disk edit -> first SSE frame.
+  const h = createTopicReplyHarness();
+  let apiCalls = 0;
+  let diskText = "## O1\n- [ ] **Alpha**\n";
+  h.shared.api = (path) => {
+    if (path === "/api/super/memory?area=goals") {
+      apiCalls++;
+      return Promise.resolve({ files: [{ name: "okr.md", text: diskText }] });
+    }
+    return Promise.resolve({});
+  };
+  h.shared.resetGoals();
+
+  // Case A: Panel closed before first SSE -> zero fetches.
+  h.ids["#task-panel"].hidden = true;
+  h.shared.goalsVersionChanged("0:g0");
+  await flush();
+  assert.equal(apiCalls, 0, "first SSE frame with closed panel makes zero fetches");
+
+  // Case B: Reset, open panel BEFORE first SSE (loads Alpha with version=null), edit disk, then first SSE arrives.
+  h.shared.resetGoals();
+  h.ids["#task-panel"].hidden = false;
+  h.shared.taskGoals();
+  await flush();
+  assert.equal(apiCalls, 1);
+  assert.equal(h.shared.topicRuntime.okr.objs[0].items[0].title, "Alpha");
+
+  diskText = "## O1\n- [~] **Changed**：50%\n";
+  h.shared.goalsVersionChanged("0:g1");
+  await flush();
+  assert.equal(apiCalls, 2, "first SSE frame must invalidate pre-SSE goals load while panel is open");
+  assert.equal(h.shared.topicRuntime.okr.objs[0].items[0].title, "Changed");
+
+  // Case C: Pre-SSE load, panel closed before first SSE -> defers until reopen.
+  h.shared.resetGoals();
+  diskText = "## O1\n- [ ] **BeforeClose**\n";
+  h.ids["#task-panel"].hidden = false;
+  h.shared.taskGoals();
+  await flush();
+  assert.equal(apiCalls, 3);
+  h.ids["#task-panel"].hidden = true;
+  diskText = "## O1\n- [ ] **ChangedWhileClosed**\n";
+  h.shared.goalsVersionChanged("0:g2");
+  await flush();
+  assert.equal(apiCalls, 3, "first SSE frame while panel closed must not fetch immediately");
+  h.ids["#task-panel"].hidden = false;
+  h.shared.taskGoals();
+  await flush();
+  assert.equal(apiCalls, 4, "reopening panel fetches the changed goals");
+  assert.equal(h.shared.topicRuntime.okr.objs[0].items[0].title, "ChangedWhileClosed");
 });
 
 // F9: Live language switch while okr.md reader is open updates reader metadata.

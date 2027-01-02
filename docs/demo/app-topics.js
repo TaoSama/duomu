@@ -42,6 +42,7 @@ duomuApp.register(function* (shared) {
   const savedColors = new Map();
   let filter = "", barOpen = false, washes = shared.store.get("topicWashes", true) !== false;
   let okr = { loaded: false }, okrLoad = null, okrGen = 0, okrDirty = true, okrPending = false;
+  let okrVersion = null, okrLoadedVersion = undefined;
   let bar = null, washLayer = null, washRAF = 0;
 
   const rememberTopicColors = (map) => {
@@ -115,7 +116,7 @@ duomuApp.register(function* (shared) {
     return panelOpen || !!shared.goalReaderOpen;
   };
   function loadGoals(force) {
-    if (!force && !okrDirty && okr.loaded && !okr.error) return;
+    if (!force && !okrDirty) return;
     if (okrLoad) {
       if (force || okrDirty) okrPending = true;
       return;
@@ -123,14 +124,16 @@ duomuApp.register(function* (shared) {
     okrDirty = false;
     okrPending = false;
     const gen = ++okrGen;
+    const reqVersion = okrVersion;
     const request = okrLoad = shared.api("/api/super/memory?area=goals", { signal: AbortSignal.timeout(GOALS_REFRESH_MS) }).then(({ files = [] }) => {
       if (gen !== okrGen) return;
       const cur = files.find((f) => f.name === "okr.md"), done = files.find((f) => f.name === "okr-done.md");
       okr = { ...T.parseOKR(cur?.text || ""), loaded: true, exists: !!cur, doneExists: !!done, text: cur?.text || "", doneText: done?.text || "" };
+      okrLoadedVersion = reqVersion;
     }).catch((err) => {
       if (gen === okrGen) {
-        okrDirty = true;
         okr = { ...okr, error: err.message || String(err) };
+        okrLoadedVersion = reqVersion;
       }
     }).finally(() => {
       if (okrLoad !== request) return;
@@ -139,12 +142,25 @@ duomuApp.register(function* (shared) {
       shared.renderTopicReader?.();
       if (okrPending) {
         okrPending = false;
+        if (okr.error && reqVersion === null) return;
         if (goalsVisible()) loadGoals(true);
         else okrDirty = true;
       }
     });
   }
-  function goalsVersionChanged() {
+  function goalsVersionChanged(version) {
+    if (version !== undefined) {
+      const prev = okrVersion;
+      okrVersion = version;
+      // First SSE frame establishes the version baseline; only invalidate if a
+      // read already succeeded (or is in flight) without this version.
+      if (prev === null) {
+        if (!okr.loaded && !okrLoad) return;
+        if (okrLoadedVersion === version && !okrLoad) return;
+      } else if (prev === version) {
+        return;
+      }
+    }
     okrDirty = true;
     if (goalsVisible()) loadGoals(true);
   }
@@ -159,6 +175,8 @@ duomuApp.register(function* (shared) {
     okr = { loaded: false };
     okrDirty = true;
     okrPending = false;
+    okrVersion = null;
+    okrLoadedVersion = undefined;
     okrGen++;
     okrLoad = null;
   }

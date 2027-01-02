@@ -137,7 +137,8 @@
 .ptg { padding: 2px 0 6px; }
 .ptg-obj + .ptg-obj { border-top: var(--bw) solid var(--line); }
 .ptg-h { display: flex; align-items: baseline; gap: 8px; padding: 10px 16px 4px; }
-.ptg-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; background: none; padding: 0; font: inherit; font-weight: var(--fw-medium); color: var(--fg); text-align: left; cursor: pointer; }
+.ptg-t { flex: 1; min-width: 0; border: 0; background: none; padding: 0; font: inherit; font-weight: var(--fw-medium); color: var(--fg); text-align: left; cursor: pointer; }
+.ptg-t-txt { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ptg-h small { color: var(--t-meta); font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
 .ptg-kr { display: flex; align-items: center; gap: 8px; width: calc(100% - 16px); margin: 0 8px; padding: 6px 8px; border: 0; background: none; border-radius: calc(8px * var(--round)); text-align: left; font-size: var(--fs-meta); line-height: 1.45; color: var(--fg); cursor: pointer; }
 .ptg-kr:hover { background: var(--bg-2); }
