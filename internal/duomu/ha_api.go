@@ -42,6 +42,7 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+haVoterAskPath, s.haVoterAsks)
 	admin("POST /api/ha/health-check", s.haHealthCheck)
 	admin("POST /api/ha/failover", s.haFailover)
+	admin("POST "+haDrillPath, s.haStartDrill)
 	admin("PUT /api/ha/cold", s.setHACold)
 	admin("POST /api/ha/cold/snapshot", s.triggerHAColdSnapshot)
 

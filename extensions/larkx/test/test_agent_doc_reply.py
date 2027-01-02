@@ -47,7 +47,7 @@ class DocTests(unittest.TestCase):
             execute(self.ext, "draft_doc_reply",
                     {"token": "TOK", "feed_id": "1", "hint": "更简短", "context": "原文"}, "req-doc-1")
         self.assertEqual(draft_err.exception.code, "hub_upgrade_required")
-        self.assertIn("升级 Duomu 主站", draft_err.exception.message)
+        self.assertIn("升级 Duomu 主服", draft_err.exception.message)
         inbox = doc_inbox.DocumentInbox.__new__(doc_inbox.DocumentInbox)
         with self.assertRaises(peer.Error) as gen_err:
             inbox.action(self.backend, {"source": {"account": "feishu:u1", "token": "TOK", "feed_id": "1"},

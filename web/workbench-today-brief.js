@@ -538,7 +538,7 @@
         prevBeforeWriting.delete(dateKey);
         const code = err?.data?.code || "";
         const msg = err?.data?.error
-          || (code === "read_only" ? tx("wb.briefErrReadOnly", "当前站点只读，请到主站点更新") : "")
+          || (code === "read_only" ? tx("wb.briefErrReadOnly", "当前站点只读，请到主服更新") : "")
           || err?.message
           || tx("wb.briefErrNoPrev", "简报生成失败");
         const fallback = prev || { date: dateKey, state: "none", summary: null, finalized_at: null, notice: null, can_refresh: true };

@@ -161,7 +161,7 @@
   }
 
   // Orders fleet upgrade strictly:
-  //   Phase 1: Primary Hub (local === true)
+  //   Phase 1: Primary (local === true)
   //   Phase 2: Non-Router remote nodes (parallel)
   //   Phase 3: Router remote node (last, when Router is not on Hub)
   function planFleetRollout(machines, latest, routerMachineId = "") {
@@ -314,7 +314,7 @@
     if (code === "timeout") return tr("upd.errTimeout", null, "等待重启超时");
     if (code === "download_timeout") return tr("upd.errDownloadTimeout", null, "下载超时");
     if (code === "version_unchanged") return tr("upd.errVersionUnchanged", null, "重启后仍为旧版本");
-    if (code === "hub_restarted") return tr("upd.errHubRestarted", null, "主站重启导致下载中断");
+    if (code === "hub_restarted") return tr("upd.errHubRestarted", null, "主服重启导致下载中断");
     if (code === "offline") return tr("upd.errOffline", null, "电脑当前离线");
     return String(item?.error || "").trim();
   }

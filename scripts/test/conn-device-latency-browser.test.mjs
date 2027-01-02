@@ -1,4 +1,4 @@
-// The primary Hub's number in the connection popover is the round trip from this
+// The primary's number in the connection popover is the round trip from this
 // device to the Hub in use, shared with the Connect card. It is measured only while on screen.
 import assert from "node:assert/strict";
 import { after, before, describe, test } from "node:test";
@@ -81,8 +81,8 @@ describe("device latency", { concurrency: 3 }, () => {
     assert.equal(await page.evaluate(() => new Set(window.probe.urls).size === 1 && window.probe.urls[0] === location.origin), true);
 
     const el = page.locator("[data-device-latency]");
-    assert.equal(await el.getAttribute("title"), "这台设备到主 Hub");
-    assert.match(await el.getAttribute("aria-label"), /^这台设备到主 Hub \d+ms$/);
+    assert.equal(await el.getAttribute("title"), "这台设备到主服");
+    assert.match(await el.getAttribute("aria-label"), /^这台设备到主服 \d+ms$/);
     assert.equal(await text(page, WARM), "55ms", "the standby keeps the number the Hub reports");
     assert.equal(await text(page, '[data-pop-machine="macbook"] .ha-pop-m-ms'), "28ms");
   });
@@ -94,7 +94,7 @@ describe("device latency", { concurrency: 3 }, () => {
     assert.equal(await text(page, PRIMARY), "…");
     await measured(page);
     assert.ok(parseInt(await text(page, PRIMARY), 10) >= 899);
-    assert.equal(await page.locator("[data-device-latency]").getAttribute("title"), "This device to the primary Hub");
+    assert.equal(await page.locator("[data-device-latency]").getAttribute("title"), "This device to the primary");
   });
 
   test("a broken connection shows a dash and recovers", async (t) => {

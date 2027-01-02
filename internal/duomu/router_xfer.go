@@ -622,7 +622,7 @@ func (sp *Super) noteRouterConflicts(lines []string) {
 }
 
 const (
-	hubLabel           = "主站"
+	hubLabel           = "主服"
 	routerNoticeListed = 10
 )
 

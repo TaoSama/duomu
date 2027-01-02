@@ -4326,7 +4326,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const overdue = !!(rec?.last_ok_at && (Date.now() - new Date(rec.last_ok_at).getTime() > winMs));
         const hasAny = !!(warm || coldM);
         const sys = !hasAny ? "single"
-          : ha.failover.state === "switching" ? "switching"
+          : ["switching", "uncertain"].includes(ha.failover.state) ? "switching"
           : ha.lease.holder_id !== "primary" ? "standby"
           : warm && (!warm.reachable || warm.synced === false || warm.sync_lag_sec < 0 || warm.sync_lag_sec > 180) ? "lagging" : "healthy";
         return {
@@ -4340,6 +4340,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           grace_min: ha.grace_min,
           lease: ha.lease,
           failover: ha.failover,
+          drill: ha.drill,
           cold: {
             machine_id: ha.cold_machine_id,
             machine_name: coldM?.name || "",
@@ -4443,6 +4444,25 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (p === "/api/ha/health-check" && method === "POST") {
         const w = ha.warm_standbys.find((x) => x.id === ha.active_warm_id);
         if (w) { w.reachable = true; w.synced = true; w.sync_lag_sec = 1; w.latency_ms = 55; w.last_sync_at = new Date().toISOString(); }
+        return json({ ok: true, status: haStatus() });
+      }
+      if (p === "/api/ha/drill" && method === "POST") {
+        // The stages of a drill, much faster than in real life.
+        const w = ha.warm_standbys.find((x) => x.id === ha.active_warm_id), started = Date.now();
+        const home = ha.lease, there = { epoch: home.epoch + 1, holder: w.name, holder_id: w.id, holder_url: w.url };
+        const at = (sec, stage, role, lease, failover, more) => {
+          const apply = () => Object.assign(ha, { role, lease, failover,
+            drill: { stage, went: sec > 4, started_at: new Date(started).toISOString(), left_ms: Math.max(1, 20_000 - sec * 1000), ...more?.drill } });
+          if (sec) setTimeout(apply, sec * 1000);
+          else apply();
+        };
+        at(0, "go", "primary", home, { state: "preparing", action: "drill" });
+        at(4, "go", "fenced", home, { state: "switching", action: "drill", step: 1 });
+        at(8, "check", "fenced", there, { state: "standby", action: "drill", step: 4 });
+        at(10, "stay", "fenced", there, { state: "preparing", action: "failback" }, { drill: { stay_ms: 6000 } });
+        at(16, "back", "fenced", there, { state: "switching", action: "failback", step: 1 });
+        at(18, "done", "primary", { ...home, epoch: home.epoch + 2 }, { state: "idle", action: "failback", step: 4 },
+          { drill: { go_ms: 4600, back_ms: 1500, ended_at: new Date(started + 18_000).toISOString(), left_ms: 0 } });
         return json({ ok: true, status: haStatus() });
       }
       if (p === "/api/ha/failover" && method === "POST") {

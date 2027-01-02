@@ -33,7 +33,7 @@ var daySummaryReasons = map[string]map[string]string{
 		"final":        "这天的简报已定稿或不在今天",
 		"too_soon":     "刚更新过，稍后再试",
 		"too_many":     "今天手动更新已达上限",
-		"read_only":    "这台电脑当前只读，请到主站点更新",
+		"read_only":    "这台电脑当前只读，请到主服更新",
 	},
 	"en": {
 		"unconfigured": "Set up a small model to get written briefs",
@@ -51,7 +51,7 @@ var daySummaryReasons = map[string]map[string]string{
 		"final":        "This brief is final or isn't today's",
 		"too_soon":     "Just updated. Try again shortly",
 		"too_many":     "Today's manual update limit is reached",
-		"read_only":    "This hub is read-only. Update from the primary site",
+		"read_only":    "This hub is read-only. Update from the primary",
 	},
 }
 

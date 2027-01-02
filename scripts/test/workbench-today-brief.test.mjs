@@ -1015,7 +1015,7 @@ test("R2 Item 4: point links recognize both #/collie?entry= and #/duomu?entry= a
 
 test("R2 #t103349: 409 read_only keeps previous summary, exits writing, sends 0 extra GETs, and shows zh/en read-only message", async () => {
   for (const [lang, expectedRe] of [
-    ["zh", /只读.*主站/],
+    ["zh", /只读.*主服/],
     ["en", /read-only.*primary/i],
   ]) {
     const { brief } = loadBriefEnv(lang);

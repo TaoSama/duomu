@@ -283,7 +283,7 @@ describe("page left on a stopped primary", { concurrency: 3 }, () => {
   test("no standby address or no settled hub: no button", async (t) => {
     const page = await open(t, { width: 1440, height: 900 });
     for (const [ha, text] of [
-      [{ role: "standby" }, "这里是备站，只有主站能改。"],
+      [{ role: "standby" }, "这里是备站，只有主服能改。"],
       [{ role: "fenced" }, "主备状态还没确定，这里暂时不能改。"],
     ]) {
       await setHA(page, ha);

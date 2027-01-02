@@ -2182,18 +2182,32 @@ func (m *haManager) recordRouterHealthLocked(ws *WarmStandby, status HARouterSta
 // It claims the standby first (claimStandby), which rules out what earlier
 // switches may still have on the way.
 func (m *haManager) TriggerFailover(ctx context.Context, action string) (HAStatusResponse, error) {
+	return m.triggerFailover(ctx, action, false, nil)
+}
+
+// triggerFailover gets ready, and with mayStop does not stop the writes before it is closed.
+func (m *haManager) triggerFailover(ctx context.Context, action string, inDrill bool, mayStop <-chan struct{}) (HAStatusResponse, error) {
 	if !m.switchMu.TryLock() {
 		return m.Status(), errHASwitchBusy
 	}
 	defer m.switchMu.Unlock()
-	st, err := m.switchOnce(ctx, action)
+	// The drill also owns the intervals between switches and retries.
+	if !inDrill {
+		m.mu.RLock()
+		running := m.drill.running()
+		m.mu.RUnlock()
+		if running {
+			return m.Status(), errHASwitchBusy
+		}
+	}
+	st, err := m.switchOnce(ctx, action, mayStop)
 	if errors.Is(err, errHASwitchChanged) {
-		st, err = m.switchOnce(ctx, action)
+		st, err = m.switchOnce(ctx, action, mayStop)
 	}
 	return st, err
 }
 
-func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HAStatusResponse, retErr error) {
+func (m *haManager) switchOnce(ctx context.Context, action string, mayStop <-chan struct{}) (retStatus HAStatusResponse, retErr error) {
 	action = strings.TrimSpace(strings.ToLower(action))
 	if action != "drill" && action != "failback" && action != "promote" {
 		return m.Status(), errors.New("action must be drill, failback, or promote")
@@ -2236,7 +2250,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 		if onStandby && (pending == nil || pending.Action != action) || pending != nil && pending.Action == "failback" {
 			return m.Status(), errors.New("already running on standby")
 		}
-		if action == "drill" && pending == nil && (!standby.Reachable || !standby.Synced || standby.SyncLagSec < 0 || standby.SyncLagSec > haLagThresholdSec) {
+		if action == "drill" && pending == nil && (!standby.Reachable || !standby.caughtUp()) {
 			return m.Status(), errHANeedCatchup
 		}
 	}
@@ -2249,8 +2263,9 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 		}
 	}()
 
+	m.forgetDrill()
 	defer m.dropLiveCopy()
-	peer, copied, err := m.prepareAndClaim(ctx, action, standby, primaryWrites, onStandby && pending == nil)
+	peer, copied, err := m.prepareAndClaim(ctx, action, standby, primaryWrites, onStandby && pending == nil, mayStop)
 	// A claim only reserves an ID, even when its response is lost. Until
 	// we request finish, no peer can continue this copy on our behalf.
 	// Release exactly the acknowledged source on every earlier return.
@@ -3516,6 +3531,7 @@ func (m *haManager) Run(ctx context.Context) {
 		return
 	}
 	_ = m.ArbitrateLeaseOnce(ctx)
+	m.resumeDrill(ctx)
 	go m.runLeaseLoop(ctx)
 	go m.RefreshNodeLatencies(ctx)
 	ticker := time.NewTicker(15 * time.Second)

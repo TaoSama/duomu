@@ -174,8 +174,10 @@ test("Warm add/probe cancellation/failure blocking, Cold schedule history preser
   await page.locator("#ha-warm-form").waitFor({ state: "hidden" });
   assert.ok((await page.locator("#ha-warm-row .pick").textContent()).includes("standby-north"));
 
-  // Drill failover uses native confirm dialog with coral paw / danger button, then transitions to standby & failback works
-  await page.locator('[data-ha-act="ask-drill"]').click();
+  // Switching to the standby uses native confirm dialog with coral paw / danger button, then transitions to standby & failback works
+  await page.locator("#nav-devices").click();
+  await page.locator("#ha-pop-more").click();
+  await page.locator('#ha-pop-menu [data-ha-act="ask-switch"]').click();
   await page.locator("#ask[open]").waitFor({ state: "visible" });
   assert.equal(await page.locator("#ask-ok.warn").isVisible(), true, "drill confirm uses native danger (.warn) button");
   await page.locator("#ask-ok").click();
@@ -184,6 +186,7 @@ test("Warm add/probe cancellation/failure blocking, Cold schedule history preser
   assert.ok((await page.locator("#dev-top-alert").textContent()).includes("standby-north"));
 
   // Failback returns to primary
+  await page.keyboard.press("Escape");
   await page.locator('#dev-top-alert [data-ha-act="ask-failback"]').click();
   await page.locator("#ask[open]").waitFor({ state: "visible" });
   await page.locator("#ask-ok").click();

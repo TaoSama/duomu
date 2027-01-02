@@ -21,7 +21,7 @@ type haSwitchCopy struct {
 
 // Even when a copy fails we must check for a standby that has already
 // taken over. A newer writer fences this hub independently of the switch.
-func (m *haManager) prepareAndClaim(ctx context.Context, action string, standby WarmStandby, primaryWrites, standbyWrites bool) (haSwitchState, haSwitchCopy, error) {
+func (m *haManager) prepareAndClaim(ctx context.Context, action string, standby WarmStandby, primaryWrites, standbyWrites bool, mayStop <-chan struct{}) (haSwitchState, haSwitchCopy, error) {
 	var copied haSwitchCopy
 	claim := func() (haSwitchState, error) {
 		cctx, cancel := context.WithTimeout(ctx, haClaimTimeout)
@@ -45,6 +45,17 @@ func (m *haManager) prepareAndClaim(ctx context.Context, action string, standby 
 		if copyErr != nil {
 			m.closeLive("")
 			copyErr = haPrepareError{copyErr}
+		}
+	}
+	// Let the drill verify the standby and finish its stay before acquiring
+	// the short-lived claim. Copying can run concurrently with both.
+	if mayStop != nil {
+		select {
+		case <-mayStop:
+		case <-ctx.Done():
+		}
+		if err := ctx.Err(); err != nil {
+			return haSwitchState{}, copied, err
 		}
 	}
 	peer, err := claim()

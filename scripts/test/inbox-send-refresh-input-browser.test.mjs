@@ -169,7 +169,7 @@ for (const screen of Object.keys(SCREENS)) test(`${screen}: a reply refused by a
   await page.keyboard.press("End");
   await page.keyboard.type("，后打的");
   await release(page, "reply");
-  await page.locator("#toasts .toast", { hasText: "这里是备站，只有主站能改。" }).waitFor();
+  await page.locator("#toasts .toast", { hasText: "这里是备站，只有主服能改。" }).waitFor();
   assert.deepEqual(await box(page), { text: "第一条，后打的", same: true, focused: true });
   assert.equal(await page.evaluate(() => window.__chat.replies.length), 1, "not sent again by itself");
   await page.evaluate(() => { window.__chat.fenced = false; });

@@ -351,13 +351,13 @@ func (s *Server) standbyGoesFirst(ctx context.Context, tag string) string {
 	if !ok || !m.AcceptsBusinessWrites() { // nothing gets worse
 		return ""
 	}
-	const wayOut = "备站修不好时，先在「设备 → 连接」关闭温备，再升级主站。"
+	const wayOut = "备站修不好时，先在「设备 → 连接」关闭温备，再升级主服。"
 	probe, err := m.ProbeStandby(ctx, standby.URL)
 	if err != nil || !probe.Reachable {
-		return fmt.Sprintf("主站没有升级：联系不上备站 %s。现在升级，主站重启后会停写，直到备站恢复。%s", standby.Name, wayOut)
+		return fmt.Sprintf("主服没有升级：联系不上备站 %s。现在升级，主服重启后会停写，直到备站恢复。%s", standby.Name, wayOut)
 	}
 	if outdated(probe.Version, tag) {
-		return fmt.Sprintf("主站没有升级：请先把备站 %s 从 %s 升到 %s。否则主站重启后会停写，直到备站升级。%s", standby.Name, probe.Version, tag, wayOut)
+		return fmt.Sprintf("主服没有升级：请先把备站 %s 从 %s 升到 %s。否则主服重启后会停写，直到备站升级。%s", standby.Name, probe.Version, tag, wayOut)
 	}
 	return ""
 }

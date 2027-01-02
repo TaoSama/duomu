@@ -37,6 +37,10 @@ type upgradeRunLock struct {
 	active int // requests of cur under way, which keep it however long they take
 }
 
+func (l *upgradeRunLock) heldLocked(now time.Time) bool {
+	return l.active > 0 || now.Before(l.cur.Until)
+}
+
 type upgradeRunBusy struct{ tag string }
 
 func (e upgradeRunBusy) Error() string {
@@ -93,7 +97,7 @@ func (s *Server) claimUpgradeRun(run, tag string, requests int) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	s.loadUpgradeRunLocked()
-	if (l.cur.Run != run || l.cur.Tag != tag) && (l.active > 0 || now.Before(l.cur.Until)) {
+	if (l.cur.Run != run || l.cur.Tag != tag) && l.heldLocked(now) {
 		return upgradeRunBusy{l.cur.Tag}
 	}
 	l.cur = upgradeRun{Run: run, Tag: tag, Until: now.Add(upgradeRunLease)}

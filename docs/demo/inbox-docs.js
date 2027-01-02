@@ -10,7 +10,7 @@
     unsupported_engine: tx("doc.draftErrUnsupportedEngine", "文档评论起草仅支持 Codex、Claude 或 Antigravity 调度"),
     busy: tx("doc.draftErrBusy", "调度模型正忙，请稍后重试"),
     node_upgrade_required: tx("doc.draftErrNodeUpgrade", "调度所在电脑的 Duomu 版本过旧，请升级后再试"),
-    hub_upgrade_required: tx("doc.draftErrHubUpgrade", "文档评论 AI 起草已迁至 Duomu 主站，请升级 Duomu 主站后再使用"),
+    hub_upgrade_required: tx("doc.draftErrHubUpgrade", "文档评论 AI 起草已迁至 Duomu 主服，请升级 Duomu 主服后再使用"),
     ext_upgrade_required: tx("doc.draftErrExtUpgrade", "飞书扩展版本过旧，请升级飞书扩展后再试"),
   })[code] || fallback || tx("doc.draftFailed", "未能起草回复，请稍后重试");
   const drafts = new Map();

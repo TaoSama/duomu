@@ -3,6 +3,7 @@ duomuApp.register(function* (shared) {
   yield {
     get haStatus() { return haStatus; },
     get loadHAStatus() { return loadHAStatus; },
+    get applyHAStatus() { return applyHAStatus; },
     get renderHaCardHTML() { return renderHaCardHTML; },
     get renderHaPopover() { return renderHaPopover; },
     get placeHaPopMenu() { return placeHaPopMenu; },
@@ -216,6 +217,8 @@ duomuApp.register(function* (shared) {
   const fleetUnseen = (st = haStatus) => st?.mode === "ha" && st.role === "fenced";
   const machineUnseen = (m) => fleetUnseen() && !(m.hub || m.local || !m.id);
   const onOtherHub = (st) => st?.sys === "standby" && fleetUnseen(st);
+  // The hub that took over does not answer this one.
+  const otherHubGone = (st) => drillRunning(st) && st.drill.retry_ms > 0;
 
   // ───────────────────────────── A write this hub refused (code ha_fenced)
   const REFUSED_RAW = "hub is fenced or in standby mode; writes are only accepted on the active primary"; // haLeaseGate
@@ -363,7 +366,7 @@ duomuApp.register(function* (shared) {
     return t("ha.unfinishedHint", { state });
   }
   const unfinishedActs = (st) => (st.failover.actions || []).map((action) =>
-    action === "failback" ? ["ask-failback", t("ha.btnBackPrimary")] : ["ask-drill", t("ha.btnSwitchAgain")]);
+    action === "failback" ? ["ask-failback", t("ha.btnBackPrimary")] : ["ask-switch", t("ha.btnSwitchAgain")]);
   // Why the primary does not take writes since its restart.
   function bootWaitText(st) {
     const { reason, standby, owner } = st.boot_wait;
@@ -380,17 +383,25 @@ duomuApp.register(function* (shared) {
     return st.failover?.action === "failback" ? t("ha.statusFenced") : t("ha.pillSwitching", { n: st.failover?.step || 1 });
   }
 
-  function renderStepsHTML(st) {
+  // The database is on its way to the other hub, and nothing has stopped yet.
+  const isCopying = (st) => preparing(st) && st.sys !== "switching";
+  const drillRunning = (st) => !!shared.drillRunning?.(st);
+  // No other switch can start.
+  const switchUnderWay = (st) => drillRunning(st) || isCopying(st);
+  function renderStepsHTML(st, acts = "") {
+    const drill = shared.drillHTML?.(st, acts);
+    if (drill) return drill;
+    if (st.sys !== "switching" && !isCopying(st)) return "";
     const fo = st.failover || {};
     if (isUnfinished(st)) {
       return `<div class="ha-steps">${[unfinishedText(st), fo.error].filter(Boolean)
         .map((line) => `<div class="ha-step">${ico("triangle-alert")}<span>${esc(line)}</span></div>`).join("")}</div>`;
     }
-    const step = fo.step || 1;
+    const step = isCopying(st) ? 1 : fo.step || 1;
     const online = (st.machines || []).filter((m) => m.online).length;
     const shownNodes = step >= 4 ? (fo.reconnected_nodes ?? online) : 0;
     const items = [
-      t("haStep.1", { from: fo.from_name || st.primary?.name || "hub" }),
+      isCopying(st) ? t("haStep.copying") : t("haStep.1", { from: fo.from_name || st.primary?.name || "hub" }),
       t("haStep.2"),
       t("haStep.3", { to: fo.to_name || activeWarmOf(st)?.name || "standby" }),
       t("haStep.4", { n: shownNodes, online }),
@@ -626,12 +637,13 @@ duomuApp.register(function* (shared) {
     let headerPill = "";
     if (isSingle) headerPill = `<span class="pill plain off">${esc(t("ha.singleMode"))}</span>`;
     else if (warm && isLagging) headerPill = `<span class="pill attn">${esc(t("ha.pillLag"))}</span>`;
-    else if (warm && isStandby) headerPill = `<span class="pill attn">${esc(t("ha.pillStandby", { standby: sbName }))}</span>`;
+    else if (warm && isStandby) headerPill = `<span class="pill attn">${esc(t(otherHubGone(st) ? "haBanner.unreachableTitle" : "ha.pillStandby", { standby: sbName }))}</span>`;
     else if (warm && isUnfinished(st)) headerPill = `<span class="pill attn">${esc(t("ha.unfinishedTitle"))}</span>`;
     else if (warm && isSwitching) headerPill = `<span class="pill info busy">${esc(t("ha.pillSwitching", { n: st.failover?.step || 1 }))}</span>`;
 
     const headerAction = !warm ? ""
-      : preparing(st) ? `<button type="button" class="btn small" disabled aria-busy="true">${esc(t("ha.preparing"))}</button>`
+      : switchUnderWay(st)
+        ? `<button type="button" class="btn small" disabled aria-busy="true">${esc(t(drillRunning(st) ? "haDrill.running" : "ha.preparing"))}</button>`
       : isStandby
         ? `<button type="button" class="btn small" data-ha-act="ask-failback">${esc(t("ha.btnBackPrimary"))}</button>`
         : isUnfinished(st) ? unfinishedActs(st).map(actButton).join("")
@@ -786,7 +798,7 @@ duomuApp.register(function* (shared) {
             <div class="ha-node-end">${primaryRight}</div>
           </li>
         </ul>
-        ${isSwitching ? renderStepsHTML(st) : ""}
+        ${renderStepsHTML(st)}
 
         <div class="pref set-row-group" id="ha-warm-row">
           <div class="pl">
@@ -1057,30 +1069,31 @@ duomuApp.register(function* (shared) {
       if (warm) {
         const wRi = shared.isFleetRolloutActive?.() ? shared.getActiveRolloutItem?.(warm.id) : null;
         const wUpd = Boolean(wRi && wRi.status !== "up_to_date" && wRi.status !== "skipped");
-        const wDot = wUpd
+        const gone = otherHubGone(st), runs = isStandby && !gone;
+        const wDot = gone ? "bad" : wUpd
           ? (wRi.status === "failed" ? "bad" : wRi.status === "done" ? "online" : (shared.connDotClass?.(wRi.status, "online") || "online"))
           : (isUnfinished(st) ? (st.failover.standby_role === "primary" ? "online" : "attn") : isSwitching ? (st.failover?.action === "failback" ? "offline" : "working") : !warm.reachable ? "bad" : isLagging ? "attn" : "online");
-        const wRole = isStandby ? t("ha.roleActive") : t("ha.roleStandby");
+        const wRole = runs ? t("ha.roleActive") : t("ha.roleStandby");
         const wUnsynced = warm.synced === false || (warm.sync_lag_sec ?? 0) < 0;
-        const wSub = isSwitching
+        const wSub = gone ? t("haDrill.unreachable") : isSwitching
           ? switchingStandbyText(st)
-          : isStandby ? t("ha.statusStandbyActiveNoMs")
+          : runs ? t("ha.statusStandbyActiveNoMs")
           : !warm.reachable ? t("ha.statusUnreachable")
           : wUnsynced ? t("ha.statusUnsyncedNoMs")
           : isLagging ? t("ha.statusSyncLagNoMs", { sec: warm.sync_lag_sec || 0 })
           : t("ha.statusSyncOkNoMs", { sec: warm.sync_lag_sec || 0 });
-        const wRightHTML = wUpd && typeof shared.renderConnRightHTML === "function"
-          ? shared.renderConnRightHTML(warm.id, wRi.status === "restarting" ? "restarting" : (warm.reachable ? "online" : "offline"), warm.latency_ms, false, isStandby ? latencyHTML : "")
-          : isStandby ? latencyHTML
+        const wRightHTML = gone ? "" : wUpd && typeof shared.renderConnRightHTML === "function"
+          ? shared.renderConnRightHTML(warm.id, wRi.status === "restarting" ? "restarting" : (warm.reachable ? "online" : "offline"), warm.latency_ms, false, runs ? latencyHTML : "")
+          : runs ? latencyHTML
           : (isSwitching ? "" : esc(warm.reachable && warm.latency_ms > 0 ? `${warm.latency_ms}ms` : t("ha.statusUnreachable")));
-        const wRightCls = wUpd || isStandby ? "" : !warm.reachable ? "bad" : isLagging ? "attn" : "";
+        const wRightCls = wUpd || runs ? "" : !warm.reachable ? "bad" : isLagging ? "attn" : "";
         warmRow = `
           <div class="ha-pop-hub-row" id="ha-pop-warm-row" data-pop-warm="${esc(warm.id)}">
             <div class="ha-pop-hub-l">
               <span class="dot ${wDot}"></span>
               <div class="ha-pop-hub-text">
                 <div class="ha-pop-hub-title"><b>${esc(warm.name)}</b><span class="tag">${esc(wRole)}</span></div>
-                <small class="${!warm.reachable ? "bad" : isLagging ? "attn" : ""}">${esc(wSub)}</small>
+                <small class="${gone || !warm.reachable ? "bad" : isLagging ? "attn" : ""}">${esc(wSub)}</small>
               </div>
             </div>
             ${wRightHTML ? `<span class="ha-pop-hub-r ${wRightCls}">${wRightHTML}</span>` : ""}
@@ -1107,7 +1120,7 @@ duomuApp.register(function* (shared) {
           </div>`;
       }
 
-      if (preparing(st)) {
+      if (preparing(st) && !drillRunning(st)) {
         busyText = t("ha.preparing");
       } else if (warm && isUnfinished(st)) {
         menuHTML = unfinishedActs(st).map(([act, label]) => menuItem(act, label)).join("");
@@ -1116,7 +1129,9 @@ duomuApp.register(function* (shared) {
           busyText = probingHealth ? t("ha.checking") : "";
           menuHTML = menuItem("health-check", busyText || (isLagging ? t("ha.btnCatchup") : t("ha.btnCheck")), probingHealth)
             + (onOtherHub(st) && st.standby_url ? menuItem("open-standby", t("ha.btnOpenStandby")) : "")
-            + (isStandby ? menuItem("ask-failback", t("ha.btnBackPrimary")) : menuItem("ask-drill", t("ha.btnDrill")));
+            + (switchUnderWay(st) ? ""
+              : isStandby ? menuItem("ask-failback", t("ha.btnBackPrimary"))
+              : menuItem("ask-drill", t("ha.btnDrill")) + menuItem("ask-switch", t("ha.btnSwitch")));
         } else if (coldId) {
           busyText = coldSnapping ? t("ha.coldSnapping") : "";
           menuHTML = menuItem("cold-snap", busyText || t("ha.coldSnapBtn"), coldSnapping);
@@ -1136,7 +1151,7 @@ duomuApp.register(function* (shared) {
           </div>
           ${warmRow}
           ${coldRow}
-          ${isSwitching ? renderStepsHTML(st) : ""}
+          ${renderStepsHTML(st, actButton(["ask-failback", t("ha.btnBackPrimary")]))}
         </div>`;
     }
 
@@ -1342,12 +1357,14 @@ duomuApp.register(function* (shared) {
     const warm = activeWarmOf(st);
     const on = (st.machines || []).filter((m) => m.online).length;
     const total = (st.machines || []).length;
-    const reason = onOtherHub(st) ? t("haBanner.readOnlyHere") : t("haBanner.standbyReason", { on, total, ms: warm?.latency_ms || 1 });
+    const reason = shared.drillShort?.(st)
+      || (onOtherHub(st) ? t("haBanner.readOnlyHere") : t("haBanner.standbyReason", { on, total, ms: warm?.latency_ms || 1 }));
+    const line = drillRunning(st) ? " data-drill-short" : "";
     return `<div class="ha-ta-row warn${cls}">
         <span class="ha-ta-ico">${ico("triangle-alert")}</span>
         <div class="ha-ta-main">
           <span class="ha-ta-title">${esc(t("haBanner.standbyTitle", { standby: warm?.name || st.lease?.holder || "" }))}</span>
-          <span class="ha-ta-reason">${esc(reason)}</span>
+          <span class="ha-ta-reason"${line}>${esc(reason)}</span>
         </div>
         <div class="ha-ta-acts">${acts}</div>
       </div>`;
@@ -1375,7 +1392,7 @@ duomuApp.register(function* (shared) {
     const slot = (0, shared.$)("#dev-top-alert");
     if (!slot) return;
     const warm = activeWarmOf(st);
-    if (warm && preparing(st)) {
+    if (warm && preparing(st) && !drillRunning(st)) {
       slot.innerHTML = `<div class="ha-ta-row info" role="status">
         <span class="ha-ta-ico">${ico("loader-circle")}</span>
         <div class="ha-ta-main"><span class="ha-ta-title">${esc(t("ha.preparingWritable"))}</span></div>
@@ -1444,17 +1461,19 @@ duomuApp.register(function* (shared) {
       </div>`;
     } else if (st.sys === "switching") {
       const step = st.failover?.step || 1;
+      const title = drillRunning(st) ? shared.drillLine(st)
+        : t("haBanner.switchingTitle", { to: st.failover?.to_name || warm.name, phase: t(`haPhase.${step}`) });
       html = `<div class="ha-ta-row info">
         <span class="ha-ta-ico">${ico("loader-circle")}</span>
         <div class="ha-ta-main">
-          <span class="ha-ta-title">${esc(t("haBanner.switchingTitle", { to: st.failover?.to_name || warm.name, phase: t(`haPhase.${step}`) }))}</span>
+          <span class="ha-ta-title">${esc(title)}</span>
         </div>
         <div class="ha-ta-acts">
           <button type="button" class="btn small" data-ha-act="open-pop">${esc(t("haBanner.viewProgress"))}</button>
         </div>
       </div>`;
     } else if (st.sys === "standby") {
-      html = standbyRowHTML(st, (onOtherHub(st) ? openStandbyBtn(st) : "") + actButton(["ask-failback", t("ha.btnBackPrimary")]) + closeBtn, " standby");
+      html = standbyRowHTML(st, (onOtherHub(st) ? openStandbyBtn(st) : "") + (switchUnderWay(st) ? "" : actButton(["ask-failback", t("ha.btnBackPrimary")]) + closeBtn), " standby");
     }
     slot.innerHTML = html;
     slot.hidden = !html;
@@ -1860,7 +1879,7 @@ duomuApp.register(function* (shared) {
     const warm = activeWarmOf(st);
     const pName = st.primary?.name || "hub";
     const sbName = warm?.name || "";
-    if (action !== "promote" && (switchRequested || preparing(st))) return;
+    if (action !== "promote" && (switchRequested || switchUnderWay(st))) return;
     if (action === "drill" && st.sys === "lagging") {
       (0, shared.toast)(t("ha.needCatchup", { standby: sbName }), "attn");
       return;
@@ -1922,10 +1941,11 @@ duomuApp.register(function* (shared) {
     } else {
       const ok = await (0, shared.ask)({
         title: isBack ? t("haConfirm.backPrimaryTitle", { primary: pName })
-          : t("haConfirm.drillTitle", { standby: sbName }),
-        text: (isBack && st.sys === "standby" ? t("haConfirm.textBackPrimary", { primary: pName, standby: sbName }) : "") + t("haConfirm.textSwitch"),
+          : t("haConfirm.switchTitle"),
+        text: (isBack ? (st.sys === "standby" ? t("haConfirm.textBackPrimary", { primary: pName, standby: sbName }) : "") + t("haConfirm.textSwitch")
+          : t("haConfirm.textToStandby")) + (shared.uploadNote?.() || ""),
         ok: isBack ? t("haConfirm.okBackPrimary")
-          : t("haConfirm.okToStandby", { standby: sbName }),
+          : t("haConfirm.okToStandby"),
         warn: true,
       });
       if (!ok) {
@@ -2234,7 +2254,12 @@ duomuApp.register(function* (shared) {
         void runHealthCheck();
         break;
       case "ask-drill":
-        void runFailoverAction("drill");
+      case "ask-switch":
+        if (st.sys === "lagging") (0, shared.toast)(t("ha.needCatchup", { standby: activeWarmOf(st)?.name || "" }), "attn");
+        else void (act === "ask-drill" ? shared.startDrill() : runFailoverAction("drill"));
+        break;
+      case "close-drill":
+        shared.closeDrill();
         break;
       case "ask-failback":
         void runFailoverAction("failback");

@@ -17,9 +17,9 @@ function loadI18n() {
   return ctx.DuomuI18n;
 }
 
-test("every t(...) key referenced in web/app-ha.js exists in DuomuI18n dictionary", () => {
+test("every t(...) key referenced in web/app-ha.js and app-ha-drill.js exists in DuomuI18n dictionary", () => {
   const i18n = loadI18n();
-  const src = readFileSync(path.join(root, "web/app-ha.js"), "utf8");
+  const src = ["app-ha.js", "app-ha-drill.js"].map((f) => readFileSync(path.join(root, "web", f), "utf8")).join("\n");
   const keys = [...src.matchAll(/\bt\("([a-zA-Z0-9_.-]+)"/g)].map((m) => m[1]);
   assert.ok(keys.length >= 60);
   for (const k of new Set(keys)) {
@@ -30,7 +30,8 @@ test("every t(...) key referenced in web/app-ha.js exists in DuomuI18n dictionar
 test("HA i18n dictionary provides complete zh/en parity with zero Chinese chars in EN", () => {
   const i18n = loadI18n();
   const src = readFileSync(path.join(root, "web/i18n-ha.js"), "utf8");
-  const keyMatches = [...src.matchAll(/"(ha\.[^"]+)":/g)].map((m) => m[1]);
+  assert.doesNotMatch(src, /主站|主 Hub|主入口|primary (?:hub|site|server)\b/i);
+  const keyMatches = [...src.matchAll(/"((?:ha|haDrill)\.[^"]+)":/g)].map((m) => m[1]);
   assert.ok(keyMatches.length >= 60, `expected >= 60 HA i18n keys, got ${keyMatches.length}`);
 
   i18n.setLang("en", { persist: false });
@@ -40,7 +41,7 @@ test("HA i18n dictionary provides complete zh/en parity with zero Chinese chars 
       name: "standby-a", from: "hub-a", to: "standby-a", host: "hub.example.com",
       primary: "hub-a", standby: "standby-a", ver: "v0.2.42", step: "1",
       dir: "~/.duomu-cold-backup", when: "today 12:00", machine: "macbook",
-      free: "186", err: "timeout",
+      free: "186", err: "timeout", a: "4.6", b: "1.5", reason: "-", time: "3",
     });
     assert.notEqual(val, key, `missing EN translation for ${key}`);
     assert.equal(/[\u4e00-\u9fff]/.test(val), false, `EN translation for ${key} leaked CJK: ${val}`);
@@ -53,7 +54,7 @@ test("HA i18n dictionary provides complete zh/en parity with zero Chinese chars 
       name: "standby-a", from: "hub-a", to: "standby-a", host: "hub.example.com",
       primary: "hub-a", standby: "standby-a", ver: "v0.2.42", step: "1",
       dir: "~/.duomu-cold-backup", when: "今天 12:00", machine: "macbook",
-      free: "186", err: "timeout",
+      free: "186", err: "timeout", a: "4.6", b: "1.5", reason: "-", time: "3",
     });
     assert.notEqual(val, key, `missing ZH translation for ${key}`);
   }

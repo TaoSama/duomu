@@ -642,7 +642,7 @@ def _read_doc_comments(ext, args, rid):
     return _result(text, items=[payload])
 
 def _draft_doc_reply(ext, args, rid):
-    raise peer.Error("hub_upgrade_required", "文档评论起草已迁至 Duomu 主站，请升级 Duomu 主站后再使用")
+    raise peer.Error("hub_upgrade_required", "文档评论起草已迁至 Duomu 主服，请升级 Duomu 主服后再使用")
 
 def _reply_doc_comment(ext, args, rid, footer=None):
     comment, text = _require(args, "comment"), _require(args, "text")
