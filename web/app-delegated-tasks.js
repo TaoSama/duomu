@@ -42,7 +42,7 @@ duomuApp.register(function* (shared) {
         <button type="button" class="icon-btn" data-vc="close" autofocus data-i18n-aria="delegated.close" aria-label="${esc(t("close"))}">${icon("x")}</button>
       </header>
       <div class="vc-mobile-picker vc-task-picker"></div>
-      <div class="vc-notice" role="status" hidden></div>
+      <div class="vc-notice" data-inline-notice role="status" hidden></div>
       <div class="vc-toolbar">
         <div class="seg" role="group" aria-label="${esc(t("view"))}">
           <button type="button" data-vc="steps" data-i18n="delegated.steps">${t("steps")}</button>
@@ -349,8 +349,10 @@ duomuApp.register(function* (shared) {
     if (!task) return;
     const notice = dialog.querySelector(".vc-notice");
     const issue = task.status_note || (exceptional(task) && t(task.status === "blocked" ? "waitingNote" : "failedNote"));
-    notice.textContent = [offline() && message(), issue, log?.truncated && t("truncated")].filter(Boolean).join(" · ");
-    notice.hidden = !notice.textContent;
+    const noticeText = [offline() && message(), issue, log?.truncated && t("truncated")].filter(Boolean).join(" · ");
+    const state = globalThis.duomuInlineNotice?.("delegated", [task.id, task.status, noticeText]);
+    notice.hidden = !noticeText || !!state?.hidden;
+    if (!notice.hidden) notice.innerHTML = `<span>${esc(noticeText)}</span>${state?.button || ""}`;
     notice.dataset.status = offline() || !issue ? "" : task.status;
     dialog.querySelector(".vc-log-size").textContent = task.log_size ? size(task.log_size) : "";
     for (const tab of dialog.querySelectorAll(".vc-toolbar .seg button")) {

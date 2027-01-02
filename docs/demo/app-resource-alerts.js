@@ -229,8 +229,19 @@ duomuApp.register(function* (shared) {
     }
   }
 
+  function snoozeAlertItem(item, duration) {
+    const M = model();
+    clearInlineSnooze();
+    if (!M || !item) return;
+    M.writeSnoozed(M.snoozeItem(M.readSnoozed(), item, duration));
+    lastSignature = "";
+    renderResourceAlerts();
+  }
+
   async function dismissAlertItem(item, triggerButton) {
     if (!item || !item.canDismiss) return;
+    // A local close must never choose a recovery action or mute push notifications.
+    if (!item.dismissId && !item.dismissOnServer) return snoozeAlertItem(item, "change");
     if (triggerButton?.getAttribute?.("aria-busy") === "true") return;
     if (triggerButton) (0, shared.busy)(triggerButton, true);
     try {
@@ -512,15 +523,8 @@ duomuApp.register(function* (shared) {
     const pickBtn = event.target.closest("[data-ta-pick]");
     if (pickBtn) {
       event.stopPropagation();
-      const M = model();
       const item = lastItems.find((entry) => entry.id === pickBtn.dataset.itemId);
-      const dur = pickBtn.dataset.taPick;
-      clearInlineSnooze();
-      if (!M || !item) return true;
-      const next = M.snoozeItem(M.readSnoozed(), item, dur, Date.now());
-      M.writeSnoozed(next);
-      lastSignature = "";
-      renderResourceAlerts();
+      snoozeAlertItem(item, pickBtn.dataset.taPick);
       return true;
     }
     const muteBtn = event.target.closest("[data-resource-mute]");

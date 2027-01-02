@@ -36,7 +36,14 @@ duomuApp.register(function* (shared) {
   let popMenuHTML = ""; // rewritten only on change, so a redraw does not swallow a press
   let verifyingRouter = false;
   let coldSnapping = false;
-  let bannerDismissed = false;
+  // Keep each view's dismissal only while the same incident is active.
+  function bannerDismissed(slot, incident) {
+    if (slot._incident !== incident) {
+      slot._incident = incident;
+      slot._dismissed = false;
+    }
+    return slot._dismissed;
+  }
   const openFolds = new Set(); // user-expanded sections in #ha-connect-card; preserved across refresh
   const dismissedAutoFolds = new Map(); // fold key -> issue signature explicitly collapsed by user
   let outageActive = false;
@@ -1351,12 +1358,15 @@ duomuApp.register(function* (shared) {
   shared.narrowMQ?.addEventListener("change", renderHaTopAlert);
   function renderHaTopAlert() {
     const st = haStatus;
+    const closeBtn = `<button type="button" class="icon-btn" data-ha-act="dismiss-banner" aria-label="${esc(t("common.close"))}">${ico("x")}</button>`;
     const alert = (0, shared.$)("#ha-router-alert");
     if (alert) {
       const away = onOtherHub(st);
-      alert.hidden = !away && !canVerifyRouter(st);
+      const incident = away ? JSON.stringify(["away", st.active_warm_id, st.lease?.epoch])
+        : canVerifyRouter(st) ? JSON.stringify(["router", st.router.read_only, st.router.error]) : "";
+      alert.hidden = bannerDismissed(alert, incident) || !incident;
       const narrow = shared.narrow?.();
-      alert.innerHTML = alert.hidden ? "" : away ? standbyRowHTML(st, openStandbyBtn(st)) : `<div class="ha-ta-row warn">
+      alert.innerHTML = alert.hidden ? "" : away ? standbyRowHTML(st, openStandbyBtn(st) + closeBtn) : `<div class="ha-ta-row warn">
         <span class="ha-ta-ico">${ico("triangle-alert")}</span>
         ${narrow ? '<button type="button" class="ha-ta-main banner-detail touch-hit"><span class="banner-label">' : '<div class="ha-ta-main">'}
           <span class="ha-ta-title">${esc(t(st.router.read_only ? "ha.routerAlert" : "ha.routerSyncAlert"))}</span>
@@ -1364,6 +1374,7 @@ duomuApp.register(function* (shared) {
         ${narrow ? "</span></button>" : "</div>"}
         <div class="ha-ta-acts">
           <button type="button" class="btn small" data-ha-act="pop-goto-connect">${esc(t("haBanner.gotoConnect"))}</button>
+          ${closeBtn}
         </div>
       </div>`;
     }
@@ -1376,6 +1387,13 @@ duomuApp.register(function* (shared) {
       const voter = (st.machines || []).find((m) => m.id === st.votes.machine_id)?.name || st.votes.machine_id;
       blocked = ["ha.blockedTitle", t(st.votes.blocked === "address" ? "ha.blockedAddress" : "ha.blockedVoter", { voter, standby: warm.name }), ""];
     }
+    const incident = JSON.stringify([st?.sys, st?.active_warm_id, st?.lease?.epoch, st?.boot_wait?.reason,
+      st?.votes?.blocked, st?.votes?.machine_id, st?.failover?.state, st?.failover?.action, st?.failover?.standby_role,
+      st?.failover?.standby_old, st?.failover?.step, warm?.reachable, warm?.synced]);
+    if (bannerDismissed(slot, incident)) {
+      slot.hidden = true;
+      return;
+    }
     if (blocked) {
       const [title, reason, cls] = blocked;
       slot.innerHTML = `<div class="ha-ta-row warn${cls}">
@@ -1384,16 +1402,16 @@ duomuApp.register(function* (shared) {
           <span class="ha-ta-title">${esc(t(title))}</span>
           <span class="ha-ta-reason">${esc(reason)}</span>
         </div>
+        <div class="ha-ta-acts">${closeBtn}</div>
       </div>`;
       slot.hidden = false;
       return;
     }
-    if (!st || !warm || (bannerDismissed && !isUnfinished(st)) || st.sys === "healthy" || st.sys === "single") {
+    if (!st || !warm || st.sys === "healthy" || st.sys === "single") {
       slot.innerHTML = "";
       slot.hidden = true;
       return;
     }
-    const closeBtn = `<button type="button" class="icon-btn" data-ha-act="dismiss-banner" aria-label="${esc(t("common.close"))}">${ico("x")}</button>`;
     let html = "";
     if (st.sys === "lagging") {
       const lagThreshold = st.lag_threshold_sec > 0 ? st.lag_threshold_sec : 180;
@@ -1427,7 +1445,7 @@ duomuApp.register(function* (shared) {
           <span class="ha-ta-title">${esc(t("ha.unfinishedTitle"))}</span>
           <span class="ha-ta-reason">${esc(unfinishedText(st))}</span>
         </div>
-        <div class="ha-ta-acts">${unfinishedActs(st).map(actButton).join("")}</div>
+        <div class="ha-ta-acts">${unfinishedActs(st).map(actButton).join("")}${closeBtn}</div>
       </div>`;
     } else if (st.sys === "switching") {
       const step = st.failover?.step || 1;
@@ -1438,6 +1456,7 @@ duomuApp.register(function* (shared) {
         </div>
         <div class="ha-ta-acts">
           <button type="button" class="btn small" data-ha-act="open-pop">${esc(t("haBanner.viewProgress"))}</button>
+          ${closeBtn}
         </div>
       </div>`;
     } else if (st.sys === "standby") {
@@ -2140,7 +2159,7 @@ duomuApp.register(function* (shared) {
         location.hash = "#/devices/machines";
         break;
       case "dismiss-banner":
-        bannerDismissed = true;
+        actEl.closest(".ha-top-alert")._dismissed = true;
         renderHaTopAlert();
         break;
       case "open-warm-add":

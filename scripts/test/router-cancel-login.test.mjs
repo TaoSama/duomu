@@ -173,7 +173,8 @@ test("startup_cancelled top bar uses neutral info styling without warning triang
   assert.equal(h.bar.hidden, false);
   assert.match(h.bar.innerHTML, /data-sev="info"[^>]*data-alert-id="router:startup_cancelled"/);
   assert.doesNotMatch(h.bar.innerHTML, /data-sev="warn"/);
-  assert.doesNotMatch(h.bar.innerHTML, /ta-ico|triangle-alert/);
+  assert.doesNotMatch(h.bar.innerHTML, /\bta-ico\b|triangle-alert/);
+  assert.match(h.bar.innerHTML, /data-ta-dismiss="router:startup_cancelled"/);
   assert.match(h.bar.innerHTML, /自动拉起已暂停/);
   assert.match(h.bar.innerHTML, /data-router-picker="recovery"/);
   assert.match(h.bar.innerHTML, /data-ta-router-restart/);

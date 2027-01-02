@@ -131,10 +131,12 @@
     if (!info) return "";
     const { target, job, failure } = info;
     const dis = info.actionable ? "" : " disabled";
+    const notice = globalThis.duomuInlineNotice?.("ext-update:" + id, [target, job?.phase, failure?.status, failure?.reason, failure?.error]);
+    if (notice?.hidden) return "";
     if (job) {
-      return `<div class="ext-update-bar" data-update-bar="${esc(id)}">
+      return `<div class="ext-update-bar" data-inline-notice data-update-bar="${esc(id)}">
         <div class="ext-update-bar-t"><span class="pill info busy">${esc(jobPhaseLabel(job))}</span><span>${esc(tx("ext.upDetailJob", { ver: target }, "正在升级到 " + target + "，配置与登录态会保留"))}</span>${job.reason ? `<span class="muted ext-update-reason">${esc(job.reason)}</span>` : ""}</div>
-        <button type="button" class="btn small" aria-busy="true" disabled>${esc(tx("ext.marketUpdating", null, "更新中…"))}</button></div>`;
+        <button type="button" class="btn small" aria-busy="true" disabled>${esc(tx("ext.marketUpdating", null, "更新中…"))}</button>${notice?.button || ""}</div>`;
     }
     if (failure) {
       const rolledBack = failure.status === "rolled_back";
@@ -142,14 +144,14 @@
         ? tx("ext.upPillRolledBack", { ver: info.have }, "已回滚 " + info.have)
         : tx("ext.upPillFailed", null, "更新失败");
       const reason = failure.reason || failure.error || "";
-      return `<div class="ext-update-bar is-bad" data-update-bar="${esc(id)}">
+      return `<div class="ext-update-bar is-bad" data-inline-notice data-update-bar="${esc(id)}">
         <div class="ext-update-bar-t"><span class="pill bad">${esc(pill)}</span>${reason ? `<span class="ext-update-err">${esc(reason)}</span>` : ""}</div>
-        <button type="button" class="btn small" data-market-retry="${esc(id)}"${dis}>${esc(tx("common.retry", null, "重试"))}</button></div>`;
+        <button type="button" class="btn small" data-market-retry="${esc(id)}"${dis}>${esc(tx("common.retry", null, "重试"))}</button>${notice?.button || ""}</div>`;
     }
     if (info.newer) {
-      return `<div class="ext-update-bar" data-update-bar="${esc(id)}">
+      return `<div class="ext-update-bar" data-inline-notice data-update-bar="${esc(id)}">
         <div class="ext-update-bar-t"><span class="pill info">${esc(tx("ext.upPillUpdatable", null, "可更新"))}</span><b class="narrow-hide">${esc(tx("ext.upDetailNew", { ver: target }, "发现新版本 " + target))}</b><span class="narrow-hide muted mono">${esc(tx("ext.upDetailCurrent", { ver: info.have }, "当前 " + info.have))}</span><span class="narrow-only ver-diff">${esc(info.have)} → <span class="ver-new">${esc(target)}</span></span></div>
-        <button type="button" class="btn small primary" data-market-install="${esc(id)}"${dis}>${esc(tx("ext.marketUpdateTo", { ver: target }, "更新到 " + target))}</button></div>`;
+        <button type="button" class="btn small primary" data-market-install="${esc(id)}"${dis}>${esc(tx("ext.marketUpdateTo", { ver: target }, "更新到 " + target))}</button>${notice?.button || ""}</div>`;
     }
     return "";
   }

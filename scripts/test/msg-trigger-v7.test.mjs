@@ -940,6 +940,12 @@ test("P1-2: save validation and API errors render inside the sheet instead of hi
   await listeners.click({ target: { closest: (s) => (s === "button" ? saveBtn : null) } });
   assert.equal(ctrl.state.sheetNotice.kind, "attn");
   assert.ok(ctrl.state.sheetNotice.text.includes("500"));
+  const dismiss = { hasAttribute: (a) => a === "data-mt-notice-close", dataset: {} };
+  assert.match(slots.sheet.innerHTML, /data-mt-notice-close/);
+  await listeners.click({ target: { closest: (s) => (s === "button" ? dismiss : null) } });
+  assert.equal(ctrl.state.sheetNotice, null);
+  assert.equal(ctrl.state.draft.name, "新名字");
+  assert.ok(ctrl.state.modal);
 
   // Successful save renders an ok-toned inline notice.
   deps.api = (url) => {
@@ -953,6 +959,8 @@ test("P1-2: save validation and API errors render inside the sheet instead of hi
   await listeners.click({ target: { closest: (s) => (s === "button" ? saveBtn : null) } });
   assert.equal(ctrl.state.sheetNotice.kind, "ok");
   assert.ok(slots.sheet.innerHTML.includes("mt-sheet-notice ok"));
+  await listeners.click({ target: { closest: (s) => (s === "button" ? dismiss : null) } });
+  assert.equal(ctrl.state.sheetNotice, null);
 });
 
 test("P1-3: parent redraw and context updates reopen a detached modal without losing modal state", async () => {

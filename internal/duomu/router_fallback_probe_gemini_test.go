@@ -1313,7 +1313,7 @@ func TestRouterFallbackProbeAgyVertexAndGatewaySkipProbeRestoreAndAutoRestore(t 
 			w2 := httptest.NewRecorder()
 			sp.s.superRestorePrimaryRouter(w2, httptest.NewRequestWithContext(t.Context(), http.MethodPost, routerFallbackAPI+"restore", strings.NewReader(skipBody)))
 			var restoreRes routerQuotaProbe
-			if err := json.Unmarshal(w2.Body.Bytes(), &restoreRes); err != nil || w2.Code != http.StatusAccepted || restoreRes.Status != probeUnsupported || sp.routerSwitch == nil {
+			if err := json.Unmarshal(w2.Body.Bytes(), &restoreRes); err != nil || w2.Code != http.StatusAccepted || restoreRes.Status != restoreRequested || sp.routerSwitch == nil {
 				t.Fatalf("explicit skip-probe restore: HTTP %d %s (%v) switch=%+v", w2.Code, w2.Body.String(), err, sp.routerSwitch)
 			}
 

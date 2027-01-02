@@ -353,7 +353,7 @@
       </header>
 
       <div class="worker-error" id="worker-error" role="alert" hidden>
-        <div class="worker-error-head"><strong id="worker-error-title"></strong><span class="worker-error-acts"><button type="button" class="btn small" id="worker-error-retry" hidden aria-haspopup="listbox" aria-expanded="false"></button><span class="fv-copy"><button type="button" class="btn small ghost" id="worker-error-copy" command="--copy" commandfor="worker-error-text" data-i18n="common.copy">复制</button><span class="fv-copy-tip" role="status"></span></span></span></div>
+        <div class="worker-error-head"><strong id="worker-error-title"></strong><span class="worker-error-acts"><button type="button" class="btn small" id="worker-error-retry" hidden aria-haspopup="listbox" aria-expanded="false"></button><span class="fv-copy"><button type="button" class="btn small ghost" id="worker-error-copy" command="--copy" commandfor="worker-error-text" data-i18n="common.copy">复制</button><span class="fv-copy-tip" role="status"></span></span><button type="button" class="icon-btn" id="worker-error-dismiss" data-i18n-aria="common.close" aria-label="关闭"></button></span></div>
         <pre id="worker-error-text" tabindex="0"></pre>
       </div>
       <details class="worker-plan" id="pane-plan" hidden></details>

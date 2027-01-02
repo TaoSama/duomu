@@ -451,14 +451,19 @@
     const rules = state.rules || [];
     const providers = state.providers || [];
     const banners = [];
+    function warn(key, vars, fallback) {
+      const text = tx(key, vars, fallback);
+      const notice = globalThis.duomuInlineNotice?.(key, text);
+      if (!notice?.hidden) banners.push(`<div class="mt-banner-warn" data-inline-notice role="alert"><span>${esc(text)}</span>${notice?.button || ""}</div>`);
+    }
     const llmRules = rules.filter((r) => !isDirectRule(r));
     if (!state.smEnabled && llmRules.length) {
-      banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.warnSmOff", null, "「小模型接入」总开关已关闭：所有规则暂停小模型判别，不会唤醒大模型。"))}</div>`);
+      warn("mt.warnSmOff", null, "「小模型接入」总开关已关闭：所有规则暂停小模型判别，不会唤醒大模型。");
     }
     const nameOf = (r) => r.name || tx("mt.unnamedRule", null, "未命名规则");
     const unbound = llmRules.filter((r) => ruleModelState(r, providers).unbound);
     if (unbound.length) {
-      banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerUnbound", { n: unbound.length, names: unbound.map(nameOf).join("、") }, `有 ${unbound.length} 条规则未绑定有效小模型提供方（${unbound.map(nameOf).join("、")}），Duomu 不会静默切换其他网关，请进入编辑重新绑定。`))}</div>`);
+      warn("mt.bannerUnbound", { n: unbound.length, names: unbound.map(nameOf).join("、") }, `有 ${unbound.length} 条规则未绑定有效小模型提供方（${unbound.map(nameOf).join("、")}），Duomu 不会静默切换其他网关，请进入编辑重新绑定。`);
     }
     const modelIssue = rules.filter((r) => {
       if (isDirectRule(r)) return false;
@@ -466,7 +471,7 @@
       return !ms.unbound && (ms.noCheckedModels || ms.modelNotChecked);
     });
     if (modelIssue.length) {
-      banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerModelIssue", { n: modelIssue.length, names: modelIssue.map(nameOf).join("、") }, `有 ${modelIssue.length} 条规则的判别模型未勾选或已失效（${modelIssue.map(nameOf).join("、")}），请重新选择已勾选模型后再保存。`))}</div>`);
+      warn("mt.bannerModelIssue", { n: modelIssue.length, names: modelIssue.map(nameOf).join("、") }, `有 ${modelIssue.length} 条规则的判别模型未勾选或已失效（${modelIssue.map(nameOf).join("、")}），请重新选择已勾选模型后再保存。`);
     }
     // Group unrunnable rules by the actual readiness reason so a disabled
     // switch is not mistaken for a missing model (the global switch-off banner
@@ -474,11 +479,11 @@
     const byReason = (reason) => rules.filter((r) => state.readiness?.[r.id] === reason);
     const noFilterRules = byReason("filter_prompt_missing");
     if (noFilterRules.length) {
-      banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerNoFilter", { n: noFilterRules.length, names: noFilterRules.map(nameOf).join("、") }, `有 ${noFilterRules.length} 条规则缺少判别提示词（${noFilterRules.map(nameOf).join("、")}），消息命中时不会执行也不会消耗规则，请补全判别提示词后再启用。`))}</div>`);
+      warn("mt.bannerNoFilter", { n: noFilterRules.length, names: noFilterRules.map(nameOf).join("、") }, `有 ${noFilterRules.length} 条规则缺少判别提示词（${noFilterRules.map(nameOf).join("、")}），消息命中时不会执行也不会消耗规则，请补全判别提示词后再启用。`);
     }
     const unavailable = byReason("model_unavailable");
     if (unavailable.length) {
-      banners.push(`<div class="mt-banner-warn" role="alert">${esc(tx("mt.bannerModelUnavailable", { n: unavailable.length, names: unavailable.map(nameOf).join("、") }, `有 ${unavailable.length} 条规则缺少可用模型（${unavailable.map(nameOf).join("、")}），消息命中时不会执行也不会消耗规则，请重新绑定后再启用。`))}</div>`);
+      warn("mt.bannerModelUnavailable", { n: unavailable.length, names: unavailable.map(nameOf).join("、") }, `有 ${unavailable.length} 条规则缺少可用模型（${unavailable.map(nameOf).join("、")}），消息命中时不会执行也不会消耗规则，请重新绑定后再启用。`);
     }
     return banners.join("");
   }
@@ -938,6 +943,7 @@
     const notice = state.sheetNotice?.text
       ? `<div class="mt-sheet-notice ${state.sheetNotice.kind === "ok" ? "ok" : "attn"}" role="alert" data-mt-notice>
           <span>${esc(state.sheetNotice.text)}</span>
+          <button type="button" class="icon-btn" data-mt-notice-close aria-label="${esc(tx("alert.dismissNotice", null, "关闭提示"))}">${icon("x", "mt-ico")}</button>
         </div>`
       : "";
     const dirtyNote = `<span class="mt-dirty-note" data-mt-dirty-note${state.draftDirty ? "" : " hidden"}>${esc(tx("mt.dirtyNote", null, "有未保存修改"))}</span>`;

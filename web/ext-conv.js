@@ -15,6 +15,10 @@
     } = deps;
 
     const retryButton = () => `<button type="button" class="btn small" data-conv-retry>${esc(tx("common.retry", null, "重试"))}</button>`;
+    function bannerHTML(id, state, tone, body, attrs = 'role="status"') {
+      const notice = globalThis.duomuInlineNotice?.(id, state);
+      return notice?.hidden ? "" : `<div class="conv-banner${tone ? " " + tone : ""}" data-inline-notice ${attrs}>${body}${notice?.button || ""}</div>`;
+    }
     function convPreviewHTML(d, { linkedTopicStatus, loadError, loadSlow, skeleton = "" }) {
       const c = d?.conv, clean = c?.ext === "larkx" ? duomuInboxMessage.legacyPreview : (text) => text;
       const preview = clean(c?.preview), messages = (d?.msgs || []).map((m) => clean(m.text)).filter(Boolean);
@@ -22,7 +26,7 @@
       const status = loadError || (loadSlow ? tx("inbox.loadConvSlow", null, "比平时慢，还在读取…")
         : linkedTopicStatus || (messages.length ? tx("inbox.syncingHistory", null, "正在同步完整历史，暂显示本地已保留消息…") : tx("inbox.loadingConv", null, "正在读取会话…")));
       const retry = loadError || loadSlow ? retryButton() : "";
-      const banner = `<div class="conv-banner${loadError ? " warn" : ""}" role="${loadError ? "alert" : "status"}"><span>${esc(status)}</span>${retry}</div>`;
+      const banner = bannerHTML("conv-preview", [c?.id, status], loadError ? "warn" : "", `<span>${esc(status)}</span>${retry}`, loadError ? 'role="alert"' : 'role="status"');
       return `<div class="card conv-card" data-inbox-conv-preview${loadError ? "" : ' aria-busy="true"'}>
         <div class="card-h conv-head">
           <button type="button" class="icon-btn conv-back" data-conv-close aria-label="${esc(backLabel)}" data-tip="${esc(backLabel)}">${ico("chevron-left")}</button>
@@ -351,15 +355,16 @@
             : topicFeed ? duomuInboxLark.topicFeed(msgs, c, lark, reactions, hhmm, msg, topicFilter, unreadAnchor, unreadCount, history, opts.unreadExact)
             : chatMsgs.length || history ? `<ul class="conv-msgs" aria-label="${esc(tx("inbox.recentMsgsAria", null, "最近消息"))}">${history}${chatMsgs.map(msg).join("")}</ul>`
             : `<div class="conv-msgs conv-msgs-empty"><div class="empty-row">${esc((c.ext === "larkx" ? duomuInboxMessage.legacyPreview(c.latest_topic || msgs.length ? "" : c.preview) : c.preview || "") || (d.history_unavailable ? "" : c.on ? tx("inbox.emptyEnabled", null, "打开以后的消息会出现在这里") : tx("inbox.emptyMsgs", null, "暂无消息")))}</div></div>`}
-          ${d.history_connecting ? `<div class="conv-banner info" role="status">${esc(tx("inbox.larkConnecting", null, "正在连接飞书"))}</div>` : d.history_unavailable ? `<div class="conv-banner warn">${esc(tx("inbox.larkHistUnavail", null, "暂时无法从飞书读取最近消息"))}${d.ahead ? retryButton() : ""}</div>` : ""}
+          ${d.history_connecting ? bannerHTML("conv-history", [c.id, "connecting"], "info", esc(tx("inbox.larkConnecting", null, "正在连接飞书")))
+            : d.history_unavailable ? bannerHTML("conv-history", [c.id, "unavailable"], "warn", esc(tx("inbox.larkHistUnavail", null, "暂时无法从飞书读取最近消息")) + (d.ahead ? retryButton() : "")) : ""}
           <div class="conv-jumps" aria-label="${esc(tx("inbox.jumpsAria", null, "消息快速跳转"))}">
             ${mentionJump ? `<button type="button" class="conv-jump conv-jump-unread" data-conv-jump-mention title="${esc(tx("inbox.jumpMentionTitle", null, "跳转到第一条未读 @ 消息"))}" hidden${opts.mentionLoading ? ' aria-busy="true" disabled' : ""}>${ico("arrow-up")}<span>${esc(tx("inbox.jumpMention", null, "@ 你"))}</span></button>` : ""}
             <button type="button" class="conv-jump conv-jump-unread" data-conv-jump-unread title="${esc(opts.unreadExact ? tx("inbox.jumpUnreadExact", null, "跳转到第一条未读") : tx("inbox.jumpUnreadApprox", null, "跳转到未读范围参考"))}"${showUnreadBtn && !mentionJump ? "" : " hidden"}>${ico("arrow-up")}<span>${esc(topicFeed ? tx("inbox.unreadTopics", { n: unreadCount }, `${unreadCount} 个未读话题`) : tx("inbox.unreadMsgs", { n: unreadCount }, `${unreadCount} 条未读`))}</span></button>
             <button type="button" class="conv-jump conv-jump-bottom" data-conv-jump-bottom aria-label="${esc(tx("inbox.jumpBottom", null, "跳到最新消息"))}" data-tip="${esc(tx("inbox.jumpBottom", null, "跳到最新消息"))}" hidden>${ico("arrow-down")}</button>
           </div>
         </div>
-        ${opts.waitingDraft ? `<div class="conv-banner info" data-draft-waiting><span>${esc(tx("inbox.draftWaiting", null, "有一份草稿等你确认"))}</span><a href="${esc(opts.waitingDraft)}">${esc(tx("msg.openInboxDraft", null, "打开收件箱草稿"))}</a></div>` : ""}
-        ${opts.linkedTopicStatus ? `<div class="conv-banner" role="status">${esc(opts.linkedTopicStatus)}</div>` : `<div class="conv-dock" data-mode="${esc(mode)}">${modeTabs}<div class="conv-dock-body">${assistHead}${dockBody}</div></div>`}
+        ${opts.waitingDraft ? bannerHTML("conv-draft", [c.id, opts.waitingDraft], "info", `<span>${esc(tx("inbox.draftWaiting", null, "有一份草稿等你确认"))}</span><a href="${esc(opts.waitingDraft)}">${esc(tx("msg.openInboxDraft", null, "打开收件箱草稿"))}</a>`, "data-draft-waiting") : ""}
+        ${opts.linkedTopicStatus ? bannerHTML("conv-topic", [c.id, opts.linkedTopicStatus], "", esc(opts.linkedTopicStatus)) : `<div class="conv-dock" data-mode="${esc(mode)}">${modeTabs}<div class="conv-dock-body">${assistHead}${dockBody}</div></div>`}
       </div>`;
     }
 

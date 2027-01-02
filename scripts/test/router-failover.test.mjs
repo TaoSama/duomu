@@ -91,7 +91,7 @@ test("router failover renders progress, steady backup, ready and exhausted actio
   assert.match(display("same_alias_active").actions.join(""), /data-fallback-id="fb_2"/);
   assert.equal(display("same_alias_active", { same_alias_banner_dismiss: true }), null);
   assert.equal(display("active").tone, "active");
-  assert.match(display("active").actions.join(""), /data-fallback-action="probe-primary".*data-fallback-action="restore"/);
+  assert.match(display("active").actions.join(""), /data-fallback-action="probe-primary".*data-fallback-action="restore"[^>]*data-fallback-skip-probe="true"/);
   const readyBar = display("primary_ready", { ready_dismissed_at: "0001-01-01T00:00:00Z" });
   assert.equal(readyBar.tone, "ready");
   assert.equal(readyBar.dismissible, false);
@@ -137,11 +137,16 @@ test("an exhausted primary probe requests restore only after explicit confirmati
     ["limited", true, false, ["probe-primary"]],
   ]) {
     const calls = [];
-    const fallback = { phase: "exhausted", switch_gen: 2 };
+    const fallback = { phase: "exhausted", switch_gen: 2, primary: { kind: "codex" } };
     const { events } = fixture({
       sup: { router: { fallback } }, busy() {}, toast() {},
-      api: async (path) => {
+      api: async (path, { body }) => {
         calls.push(path.split("/").at(-1));
+        if (path.endsWith("/restore")) {
+          assert.equal(body.skip_probe, true);
+          assert.equal(body.switch_gen, 2);
+          assert.deepEqual(body.primary, fallback.primary);
+        }
         return { status };
       },
       ask: async () => {
@@ -156,16 +161,40 @@ test("an exhausted primary probe requests restore only after explicit confirmati
   }
 });
 
+test("direct restore can run while an early quota probe is still pending", async () => {
+  const primary = { kind: "codex", alias: "pool" };
+  const calls = [];
+  const messages = [];
+  let finishProbe;
+  const { events } = fixture({
+    sup: { router: { fallback: { phase: "active", switch_gen: 4, primary } } },
+    busy() {}, toast(msg) { messages.push(msg); },
+    api: async (path, { body }) => {
+      calls.push([path.split("/").at(-1), body]);
+      if (path.endsWith("/probe-primary")) return new Promise(resolve => { finishProbe = resolve; });
+      return { status: "requested" };
+    },
+  });
+  const click = dataset => events.click({ target: { closest: selector => selector === "[data-fallback-action]" ? { dataset } : null } });
+  const probe = click({ fallbackAction: "probe-primary" });
+  await click({ fallbackAction: "restore", fallbackSkipProbe: "true" });
+  finishProbe({ status: "limited" });
+  await probe;
+  assert.deepEqual(messages, ["fallback.restoreRequested"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ["probe-primary", {}], ["restore", { skip_probe: true, switch_gen: 4, primary }],
+  ]);
+});
+
 test("unsupported primary probe prompts to skip probe and restore directly without error toast", async () => {
   const primary = { kind: "antigravity", machine: "mac", model: "gemini-4-neon" };
   for (const [initialAction, phase, confirm, expectedCalls, expectedToasts] of [
     ["probe-primary", "active", true, ["probe-primary:{}", "confirm", "restore:skip"], [["fallback.restoreRequested", ""]]],
     ["probe-primary", "active", false, ["probe-primary:{}", "confirm"], []],
     ["probe-primary", "exhausted", true, ["probe-primary:{}", "confirm", "restore:skip"], [["fallback.restoreRequested", ""]]],
-    // Unknown capability on "probe and restore" / "restore" must ask before submitting skip_probe.
+    // Only the explicit "probe and restore" action asks again when probing is unsupported.
     ["restore", "primary_ready", true, ["restore:{}", "confirm", "restore:skip"], [["fallback.restoreRequested", ""]]],
     ["restore", "primary_ready", false, ["restore:{}", "confirm"], []],
-    ["restore", "active", true, ["restore:{}", "confirm", "restore:skip"], [["fallback.restoreRequested", ""]]],
   ]) {
     const calls = [];
     const toasts = [];

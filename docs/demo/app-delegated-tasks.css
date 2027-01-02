@@ -95,6 +95,7 @@ dialog.vc-modal[open] {
 .vc-toolbar .btn { flex: none; gap: 4px; }
 .vc-toolbar .seg { min-width: 0; }
 .vc-toolbar .seg button { white-space: nowrap; }
+.vc-notice:not([hidden]) { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .vc-notice {
   padding: 6px 8px; margin: 0 16px 8px; border-radius: calc(6px * var(--round));
   font-size: var(--fs-small); color: var(--t-desc); background: var(--bg-2);

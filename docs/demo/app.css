@@ -429,6 +429,7 @@ a { color: inherit; }
    Horizontal inset defaults to 0px; add .touch-hit-none to opt out. */
 @media (pointer: coarse) {
   :root { --hit-gap-default: 18px; }
+  [data-notice-close], [data-search-dismiss], [data-mt-notice-close], .conv-banner .icon-btn { --hit-inset-x: calc((var(--icon-btn-h) - var(--hit-min)) / 2); }
   :where(.touch-hit, .btn, .icon-btn, .seg > button, .pick, .chip-btn):not(.touch-hit-none) {
     position: relative;
   }

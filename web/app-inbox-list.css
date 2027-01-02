@@ -185,7 +185,7 @@
   gap: 4px 8px; flex: none; border: 0; border-radius: calc(9px * var(--round));
 }
 .inbox-channel-banner a { color: inherit; text-decoration: underline; white-space: nowrap; }
-.conv-banner .icon-btn { width: 24px; height: 24px; flex: none; }
+.conv-banner .icon-btn { margin-inline-start: auto; }
 .conv-banner .icon-btn > svg { width: 13px; height: 13px; }
 .inbox-ava > .src-logo { position: absolute; right: -3px; bottom: -3px; width: 16px; height: 16px; border-radius: 5px; box-shadow: 0 0 0 2px var(--bg); }
 .inbox-ava.sq, .inbox-ava.sq > .inbox-pic, .conv-ava.sq, .conv-ava.sq > .inbox-pic { border-radius: 22%; }
