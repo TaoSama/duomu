@@ -48,11 +48,11 @@
     return validColor(color) || savedColorOf(savedColors, name) || colorOf(name);
   }
 
-  // Progress rule: an explicit progress cue governing a number decides first;
-  // target/limit and short-date filters apply only to numbers without such a cue.
-  // Unstarted [ ] ignores bare numbers; otherwise n/m beats bare %, else neutral.
+  // Progress rule:
+  // 1. Explicit: a progress cue before the number in the same clause always wins.
+  // 2. Otherwise drop targets and short dates; on [~], bare % beats bare n/m.
+  // 3. Otherwise return null (neutral ring; unstarted [ ] ignores bare numbers).
   const PROG_PRE_RE = /.*(?:进度|进展|已完成|完成|推进|\b(?:progress|done|completed?)\b)([^0-9%]*)$/i;
-  const PROG_POST_RE = /^\s*(?:已完成|完成|\b(?:done|completed?)\b)/i;
   const BOUND_PRE_RE = /(?:降到|压到|降至|降为|提升到|提高到|控制在|保持在|不超过|不低于|低于|高于|小于|大于|少于|超过|至少|最多|目标|阈值|[<>≤≥]=?|\b(?:under|below|above|over|within|at\s+least|at\s+most|less\s+than|more\s+than|up\s+to|target|goal)\b)/i;
   const BOUND_POST_RE = /^\s*(?:以下|以内|以上|目标|阈值)/;
   const REACH_PRE_RE = /(?:达到|\breach(?:ed|ing)?\b)/i;
@@ -77,8 +77,7 @@
         const clamped = Math.min(1, val);
         const pre = before.match(PROG_PRE_RE);
         const boundPost = isPct && BOUND_POST_RE.test(after);
-        const governed = (pre && !BOUND_PRE_RE.test(pre[1]) && !boundPost) || (PROG_POST_RE.test(after) && !boundPost);
-        if (governed) { if (explicit === null) explicit = clamped; continue; }
+        if (pre && !BOUND_PRE_RE.test(pre[1]) && !boundPost) { if (explicit === null) explicit = clamped; continue; }
         if (isPct) {
           if (BOUND_PRE_RE.test(before) || REACH_PRE_RE.test(before) || boundPost) continue;
           if (barePct === null) barePct = clamped;
@@ -89,7 +88,7 @@
         }
       }
     }
-    return explicit ?? (status === "todo" ? null : bareFrac ?? barePct);
+    return explicit ?? (status === "todo" ? null : barePct ?? bareFrac);
   }
 
   function buildOKRItem(title, detail, status, line, topic, extraTrig = "") {
