@@ -216,12 +216,6 @@ func codexQueuedRaw(screen string) []string {
 				blanks++
 				continue
 			}
-			if i > 0 {
-				prev := strings.TrimSpace(lines[i-1])
-				if strings.HasPrefix(prev, "↳ ") || strings.HasPrefix(prev, "▸ ") || isCodexQueueHeader(prev) {
-					continue
-				}
-			}
 			break
 		}
 		if isCodexQueueEditHint(line) {

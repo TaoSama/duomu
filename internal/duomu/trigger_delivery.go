@@ -718,10 +718,11 @@ func (sp *Super) deliveryInFlightLocked(target string) int {
 func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, live map[string]liveAgent) {
 	type destination struct{ target, pane string }
 	type recoveryItem struct {
-		trigger   *Trigger
-		at        time.Time
-		outcome   string
-		outcomeAt time.Time
+		trigger      *Trigger
+		at           time.Time
+		outcome      string
+		outcomeAt    time.Time
+		queuedSeenAt time.Time
 	}
 	pending := map[destination][]recoveryItem{}
 	sp.mu.Lock()
@@ -736,7 +737,7 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 			}
 			dest := destination{target, attempt.Pane}
 			pending[dest] = append(pending[dest], recoveryItem{
-				trigger: t, at: attempt.At, outcome: attempt.Outcome, outcomeAt: attempt.OutcomeAt,
+				trigger: t, at: attempt.At, outcome: attempt.Outcome, outcomeAt: attempt.OutcomeAt, queuedSeenAt: attempt.QueuedSeenAt,
 			})
 		}
 	}
@@ -810,7 +811,7 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 			kind = agent.Kind
 		}
 		now := sp.now()
-		var confirmed, retryable, uncertain []recoveryItem
+		var confirmed, retryable, uncertain, queuedUpdated []recoveryItem
 		for _, item := range candidates {
 			holdWindow := awayGrace
 			holdSince := item.at
@@ -820,7 +821,14 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 					holdSince = item.outcomeAt
 				}
 			}
-			inHoldWindow := agent.Pane == dest.pane && now.Sub(holdSince) < holdWindow
+			queuedSeenAt := item.queuedSeenAt
+			holdUntil := holdSince.Add(holdWindow)
+			if item.outcome == deliveryOutcomeAmbiguous {
+				if qUntil := queuedReadBackDeadline(holdSince, queuedSeenAt); qUntil.After(holdUntil) {
+					holdUntil = qUntil
+				}
+			}
+			inHoldWindow := agent.Pane == dest.pane && now.Before(holdUntil)
 			if err != nil && inHoldWindow {
 				continue // the pane is still present, so try reading it again next tick
 			}
@@ -840,17 +848,26 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 				continue
 			}
 			queuedSign := err == nil && agent.Pane == dest.pane && agent.Status != "blocked" &&
-				look.typed == 0 && screenHasQueued(kind, res.Text)
-			if item.outcome == deliveryOutcomeAmbiguous && (inHoldWindow ||
-				queuedSign && (agent.Status == "working" || screenWorking(kind, res.Text)) &&
-					now.Sub(holdSince) < receiptQueuedReadBackWait) {
-				continue // wait up to receiptReadBackWait (or receiptQueuedReadBackWait while queued) for late arrival before deciding
+				look.typed == 0 && (agent.Status == "working" || screenWorking(kind, res.Text)) &&
+				screenHasQueued(kind, res.Text)
+			if item.outcome == deliveryOutcomeAmbiguous && queuedSign && now.After(queuedSeenAt) {
+				queuedSeenAt = now
+				if qUntil := queuedReadBackDeadline(holdSince, queuedSeenAt); qUntil.After(holdUntil) {
+					holdUntil = qUntil
+				}
+				inHoldWindow = agent.Pane == dest.pane && now.Before(holdUntil)
+				if inHoldWindow {
+					queuedUpdated = append(queuedUpdated, item)
+				}
+			}
+			if item.outcome == deliveryOutcomeAmbiguous && inHoldWindow {
+				continue // wait up to 15s (or 15s after last queued sign, capped at 60s) before deciding
 			}
 			if item.outcome == deliveryOutcomeAmbiguous &&
 				item.trigger.RetryCount < maxTimeoutDeliveryRetries &&
 				err == nil && agent.Pane == dest.pane &&
 				(agent.Status == "idle" || agent.Status == "done") &&
-				!screenWorking(kind, res.Text) && !screenAsks(res.Text) && !queuedSign &&
+				!screenWorking(kind, res.Text) && !screenAsks(res.Text) && queuedSeenAt.IsZero() &&
 				look.seen == 0 && look.queued == 0 && look.typed == 0 && look.queuedTotal == 0 &&
 				logOK {
 				retryable = append(retryable, item)
@@ -864,6 +881,15 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 		if sp.delivering[dest.target] != 0 {
 			sp.mu.Unlock()
 			continue
+		}
+		if updated := current(queuedUpdated); len(updated) > 0 {
+			sp.updateDeliveryLocked(asTriggers(updated), nil, func(t *Trigger) {
+				attempt := t.Deliveries[dest.target]
+				if now.After(attempt.QueuedSeenAt) {
+					attempt.QueuedSeenAt = now
+					t.Deliveries[dest.target] = attempt
+				}
+			})
 		}
 		sp.finishDeliveryLocked(dest.target, asTriggers(current(confirmed)), false, "", deliveryReceipt{Confirmed: receiptTime(), PaneID: dest.pane})
 		sp.retryRecoveredDeliveryLocked(dest.target, asTriggers(current(retryable)))

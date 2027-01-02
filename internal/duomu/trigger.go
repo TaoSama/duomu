@@ -313,6 +313,7 @@ type deliveryAttempt struct {
 	Recall                *routerRecallAttempt `json:"recall,omitempty"`
 	Outcome               string               `json:"outcome,omitempty"`
 	OutcomeAt             time.Time            `json:"outcome_at,omitempty"`
+	QueuedSeenAt          time.Time            `json:"queued_seen_at,omitzero"`
 }
 
 // deliveryBaseline records the pre-submit terminal and log state for a retry

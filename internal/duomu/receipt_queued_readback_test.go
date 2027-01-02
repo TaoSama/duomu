@@ -19,15 +19,16 @@ func busyQueuedScreen(kind string) string {
 			"",
 			"  gpt-5 · 90% left",
 		}, "\n")
-	case "codex-multiline-blank":
+	case "codex-multiline":
 		return strings.Join([]string{
 			"• Working (18s • esc to interrupt)",
 			"",
-			"  ↳ [collie] 1 new event",
+			"• Messages to be submitted after next tool call (press esc to interrupt and send immediately)",
+			"  ↳ [collie] Session start. Read ROUTER.md first.",
+			"    Then handle the events below.",
+			"    …",
 			"",
-			"    Reply when ready.",
-			"",
-			"› ",
+			"› Ask Codex to do anything",
 			"",
 			"  gpt-5 · 90% left",
 		}, "\n")
@@ -78,7 +79,7 @@ func TestAmbiguousBusyQueuedReadBackExtendsAndConfirms(t *testing.T) {
 		screen string
 	}{
 		{"codex", "codex", busyQueuedScreen("codex")},
-		{"codex_multiline_blank", "codex", busyQueuedScreen("codex-multiline-blank")},
+		{"codex_multiline", "codex", busyQueuedScreen("codex-multiline")},
 		{"claude", "claude", busyQueuedScreen("claude")},
 		{"claude_composer_placeholder", "claude", busyQueuedScreen("claude-composer-placeholder")},
 		{"claude_footer_only", "claude", busyQueuedScreen("claude-footer-only")},
@@ -272,6 +273,7 @@ func TestAmbiguousBusyQueuedRealFailureStillSettlesBounded(t *testing.T) {
 
 func TestUntrackedAmbiguousBusyQueuedWaitsBeforeFailing(t *testing.T) {
 	f, sp, pane := simAgent(t)
+	withLog(t, sp, pane)
 	advance := newTestFakeClock(sp)
 	const target, paneID = "worker-1", "wA:p1"
 	sp.st.Workers[target] = &Worker{Name: target, Kind: "codex", Thread: mainThread, Status: "working", PaneID: paneID}
@@ -303,4 +305,186 @@ func TestUntrackedAmbiguousBusyQueuedWaitsBeforeFailing(t *testing.T) {
 	if tr.Status != "delivered" || f.count("agent.prompt") != 0 {
 		t.Fatalf("untracked queued message did not confirm: status=%q prompts=%d", tr.Status, f.count("agent.prompt"))
 	}
+}
+
+func TestQuotedCodexArrowInOutputDoesNotConfirmDelivery(t *testing.T) {
+	// Item 1: a quoted "↳ [collie] 1 new event #t789" in Codex output above a
+	// blank line and indented output must never be parsed as a queued prompt or
+	// confirm delivery.
+	screen := strings.Join([]string{
+		"• Working (12s • esc to interrupt)",
+		"  ↳ [collie] 1 new event #t789 · chat:main",
+		"",
+		"  quoted line from tool output",
+		"",
+		"› Ask Codex to do anything",
+		"",
+		"  gpt-5 · 90% left",
+	}, "\n")
+	if raw := codexQueuedRaw(screen); len(raw) != 0 {
+		t.Fatalf("codexQueuedRaw parsed quoted output across blank line: %q", raw)
+	}
+	if receiptOnScreenWithBaseline(screen, "codex", "t789", nil) {
+		t.Fatal("receiptOnScreenWithBaseline falsely confirmed delivery from quoted output")
+	}
+}
+
+func TestUntrackedAmbiguousQueuedSurvivesSingleMissingFrame(t *testing.T) {
+	// Item 2: untracked ambiguous delivery sees a queued sign at +20s, then one
+	// frame misses the sign at +21s -> must NOT fail immediately; settles 15s
+	// after last sighting (+35s) without retrying.
+	f, sp, pane := simAgent(t)
+	withLog(t, sp, pane)
+	advance := newTestFakeClock(sp)
+	const target, paneID = "worker-1", "wA:p1"
+	sp.st.Workers[target] = &Worker{Name: target, Kind: "codex", Thread: mainThread, Status: "working", PaneID: paneID}
+	pane.kind, pane.sim, pane.status, pane.screen = "codex", false, "working", busyQueuedScreen("codex")
+
+	tr := sp.Ingest("timer", mainThread, "timer", "untracked missing frame", "", target, "")
+	if !sp.beginDeliveryLocked(target, paneID, []*Trigger{tr}, false) {
+		t.Fatal("could not journal delivery")
+	}
+	tracker := &promptAttemptTracker{}
+	tracker.wrote.Store(true)
+	sp.recordInterruptedDeliveryLocked(target, []*Trigger{tr}, tracker)
+
+	live := map[string]liveAgent{target: {Pane: paneID, Kind: "codex", Status: "working"}}
+
+	// Sighting at +10s and +20s updates last-seen time to +20s (deadline +35s).
+	advance(10 * time.Second)
+	sp.recoverDeliveries(t.Context(), nil, live)
+	advance(10 * time.Second)
+	sp.recoverDeliveries(t.Context(), nil, live)
+	if tr.Status != "queued" {
+		t.Fatalf("settled early at +20s: status=%q", tr.Status)
+	}
+
+	// Single frame at +21s misses the queued sign: must keep waiting, not fail.
+	advance(time.Second)
+	pane.screen = "• Working (21s • esc to interrupt)\n\n› \n"
+	sp.recoverDeliveries(t.Context(), nil, live)
+	if tr.Status != "queued" || f.count("agent.prompt") != 0 {
+		t.Fatalf("single missing frame at +21s failed untracked delivery: status=%q prompts=%d", tr.Status, f.count("agent.prompt"))
+	}
+
+	// Even if agent goes idle with readable log at +35s (15s after +20s), it
+	// must settle as failed/unknown without auto-retrying because a queued sign
+	// was already seen in this attempt.
+	advance(14 * time.Second)
+	pane.status = "idle"
+	pane.screen = "› Ask Codex to do anything\n"
+	live[target] = liveAgent{Pane: paneID, Kind: "codex", Status: "idle"}
+	sp.recoverDeliveries(t.Context(), nil, live)
+	if tr.Status != "failed" || tr.RetryCount != 0 || f.count("agent.prompt") != 0 {
+		t.Fatalf("at +35s got status=%q retry=%d prompts=%d, want failed with 0 retries", tr.Status, tr.RetryCount, f.count("agent.prompt"))
+	}
+}
+
+func TestQueuedReadBackExtensionDoesNotExtendRecoveryEnter(t *testing.T) {
+	// Item 3: a queued sign extends read-back only; recovery Enter must keep its
+	// original 15s limit and must NOT be sent at +18s.
+	f, sp, pane := simAgent(t)
+	advance := newTestFakeClock(sp)
+	const paneID, worker = "wA:p1", "worker-1"
+	tr := queueBatchReceipt(t, sp, paneID)
+	pane.kind, pane.sim, pane.status, pane.screen = "claude", false, "working", busyQueuedScreen("claude-composer-placeholder")
+
+	if !sp.beginDeliveryLocked(worker, paneID, []*Trigger{tr}, false) {
+		t.Fatal("could not journal delivery")
+	}
+	tracker := &promptAttemptTracker{}
+	tracker.wrote.Store(true)
+	sp.recordInterruptedDeliveryLocked(worker, []*Trigger{tr}, tracker)
+
+	live := map[string]liveAgent{worker: {Pane: paneID, Kind: "claude", Status: "working"}}
+	sp.recoverDeliveries(t.Context(), nil, live)
+
+	// Sighting at +10s extends read-back to +25s, but Enter limit remains +15s.
+	advance(10 * time.Second)
+	sp.reconcilePendingReceipts(t.Context(), sp.now(), live, nil)
+	if tr.Status != "queued" {
+		t.Fatalf("settled early at +10s: %+v", tr.Receipt)
+	}
+
+	// At +18s (past original 15s limit), the message ID appears in the input box:
+	// must NOT press Enter.
+	advance(8 * time.Second)
+	pane.screen = "────────\n❯ " + receiptProbe(tr.ID) + "chat:main\n────────\n"
+	sp.reconcilePendingReceipts(t.Context(), sp.now(), live, nil)
+	if n := f.count("pane.send_keys"); n != 0 {
+		t.Fatalf("sent recovery Enter %d times at +18s, want 0", n)
+	}
+	if rb := tr.Deliveries[worker].ReadBack; rb != nil && rb.EnterSent {
+		t.Fatal("EnterSent was claimed at +18s past original 15s limit")
+	}
+}
+
+func TestQueuedSignEverSeenNeverAutoRetriesOrDuplicatePrompts(t *testing.T) {
+	// Item 4: once a queued sign is seen in an attempt, a missing frame at +25s
+	// must never schedule an auto-retry; and even if the footer returns at +30s,
+	// agent.prompt must never be sent again.
+	t.Run("missing_frame_at_25s_never_schedules_retry", func(t *testing.T) {
+		f, sp, pane := simAgent(t)
+		advance := newTestFakeClock(sp)
+		const paneID, worker = "wA:p1", "worker-1"
+		tr := queueBatchReceipt(t, sp, paneID)
+		pane.kind, pane.sim, pane.status, pane.screen = "claude", false, "working", busyQueuedScreen("claude-footer-only")
+
+		if !sp.beginDeliveryLocked(worker, paneID, []*Trigger{tr}, false) {
+			t.Fatal("could not journal delivery")
+		}
+		tracker := &promptAttemptTracker{}
+		tracker.wrote.Store(true)
+		sp.recordInterruptedDeliveryLocked(worker, []*Trigger{tr}, tracker)
+
+		live := map[string]liveAgent{worker: {Pane: paneID, Kind: "claude", Status: "working"}}
+		sp.recoverDeliveries(t.Context(), nil, live)
+
+		// Sighting at +10s extends read-back deadline to +25s.
+		advance(10 * time.Second)
+		sp.reconcilePendingReceipts(t.Context(), sp.now(), live, nil)
+		if tr.Status != "queued" {
+			t.Fatalf("settled early at +10s: %+v", tr.Receipt)
+		}
+
+		// At +25s (deadline reached) the footer is absent in this frame: must
+		// settle as unknown without scheduling any retry.
+		advance(15 * time.Second)
+		pane.status = "idle"
+		pane.screen = "────────\n❯ \n────────\n"
+		live[worker] = liveAgent{Pane: paneID, Kind: "claude", Status: "idle"}
+		sp.reconcilePendingReceipts(t.Context(), sp.now(), live, nil)
+		if tr.Status != "failed" || tr.Receipt.State != "unknown" || tr.RetryCount != 0 {
+			t.Fatalf("at +25s got status=%q state=%q retry=%d, want failed/unknown with retry=0",
+				tr.Status, tr.Receipt.State, tr.RetryCount)
+		}
+		if n := f.count("agent.prompt"); n != 0 {
+			t.Fatalf("agent.prompt called %d times, want 0", n)
+		}
+	})
+
+	t.Run("pre_retry_gate_holds_when_footer_or_placeholder_returns", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			screen string
+		}{
+			{"claude_footer_only", busyQueuedScreen("claude-footer-only")},
+			{"claude_composer_placeholder", busyQueuedScreen("claude-composer-placeholder")},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				f, sp, pane := simAgent(t)
+				withLog(t, sp, pane)
+				const paneID, worker = "wA:p1", "worker-1"
+				tr := queueBatchReceipt(t, sp, paneID)
+				tr.RetryCount = 1
+				pane.kind, pane.sim, pane.status, pane.screen = "claude", false, "working", tc.screen
+				if !sp.checkBeforeRetry(t.Context(), worker, paneID, []*Trigger{tr}) {
+					t.Fatal("checkBeforeRetry allowed duplicate prompt while queued footer/placeholder was visible")
+				}
+				if n := f.count("agent.prompt"); n != 0 {
+					t.Fatalf("agent.prompt called %d times, want 0", n)
+				}
+			})
+		}
+	})
 }
