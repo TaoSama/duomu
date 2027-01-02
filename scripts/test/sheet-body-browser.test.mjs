@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { launchChromium, openMobile5TabDemo } from "./mobile-5tab-browser-harness.mjs";
 
 const engines = { Chromium: launchChromium };
-if (process.env.COLLIE_TEST_WEBKIT) {
+if (process.env.COLLIE_TEST_WEBKIT && process.env.COLLIE_TEST_PLAYWRIGHT) {
   const { webkit } = createRequire(import.meta.url)(process.env.COLLIE_TEST_PLAYWRIGHT);
   engines.WebKit = () => webkit.launch({ executablePath: process.env.COLLIE_TEST_WEBKIT });
 }
