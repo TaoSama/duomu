@@ -369,6 +369,27 @@ func (sp *Super) taskTopicLocked(task *TaskFollowup) string {
 	return ""
 }
 
+// taskTopicFromInventoryLocked resolves a task's current topic from an already
+// loaded organize inventory without issuing a second-connection DB query.
+func (sp *Super) taskTopicFromInventoryLocked(task *TaskFollowup, inv topicInventory) string {
+	if task == nil {
+		return ""
+	}
+	if topic := cleanTopic(task.Topic); topic != "" {
+		return topic
+	}
+	if w := sp.taskTopicWorkerLocked(task); w != nil && w.Topic != "" {
+		return w.Topic
+	}
+	if task.Decision == "" {
+		return ""
+	}
+	if row, ok := inv.entries[task.Decision]; ok && row.ask && isMainThread(row.thread) {
+		return row.topic
+	}
+	return ""
+}
+
 // taskTopicWorkerLocked finds the worker a task is bound to. A resumed worker
 // has a new creation time and no first session; it still counts, while a fresh
 // worker that only reuses the name does not.
@@ -403,7 +424,12 @@ func (sp *Super) syncTaskTopicLocked(dst, current *TaskFollowup, change taskTopi
 		return "", false
 	}
 	stored := cleanTopic(current.Topic)
-	cur := sp.taskTopicLocked(current)
+	var cur string
+	if org := change.organize; org != nil {
+		cur = sp.taskTopicFromInventoryLocked(current, org.inv)
+	} else {
+		cur = sp.taskTopicLocked(current)
+	}
 	next := cur
 	if org := change.organize; org != nil {
 		next = sp.organizedTaskTopicLocked(current, cur, org.req, org.inv, org.plan)
