@@ -14,9 +14,15 @@ func (e haPrepareError) Error() string {
 	return "pre-transfer failed, writes continue; please try again: " + e.cause.Error()
 }
 
+type haSwitchCopy struct {
+	ready    bool
+	sourceID string // only the outbound copy acknowledged by the standby
+}
+
 // Even when a copy fails we must check for a standby that has already
 // taken over. A newer writer fences this hub independently of the switch.
-func (m *haManager) prepareAndClaim(ctx context.Context, action string, standby WarmStandby, primaryWrites, standbyWrites bool) (haSwitchState, bool, error) {
+func (m *haManager) prepareAndClaim(ctx context.Context, action string, standby WarmStandby, primaryWrites, standbyWrites bool) (haSwitchState, haSwitchCopy, error) {
+	var copied haSwitchCopy
 	claim := func() (haSwitchState, error) {
 		cctx, cancel := context.WithTimeout(ctx, haClaimTimeout)
 		defer cancel()
@@ -27,13 +33,12 @@ func (m *haManager) prepareAndClaim(ctx context.Context, action string, standby 
 		// copy first and renew the short-lived claim afterwards.
 		peer, err := claim()
 		if err != nil {
-			return peer, false, m.switchNotStarted(err)
+			return peer, copied, m.switchNotStarted(err)
 		}
 		if peer.Role != "primary" {
-			return peer, false, nil
+			return peer, copied, nil
 		}
 	}
-	var copied bool
 	var copyErr error
 	if action == "failback" || primaryWrites {
 		copied, copyErr = m.copyBeforeSwitch(ctx, action, standby)
@@ -44,33 +49,34 @@ func (m *haManager) prepareAndClaim(ctx context.Context, action string, standby 
 	}
 	peer, err := claim()
 	if err == nil && primaryWrites && peer.Role == "primary" {
-		return peer, false, m.twoHubsWrite(standby, peer.Epoch)
+		return peer, copied, m.twoHubsWrite(standby, peer.Epoch)
 	}
 	if err = errors.Join(err, copyErr); err != nil {
-		return peer, false, m.switchNotStarted(err)
+		return peer, copied, m.switchNotStarted(err)
 	}
 	return peer, copied, nil
 }
 
-func (m *haManager) copyBeforeSwitch(ctx context.Context, action string, standby WarmStandby) (bool, error) {
+func (m *haManager) copyBeforeSwitch(ctx context.Context, action string, standby WarmStandby) (haSwitchCopy, error) {
 	now := m.now()
 	m.mu.Lock()
 	m.preparing = &HAFailoverState{State: "preparing", Action: action, TargetID: standby.ID, StartedAt: now, UpdatedAt: now}
 	m.mu.Unlock()
 	defer func() { m.mu.Lock(); m.preparing = nil; m.mu.Unlock() }()
 
+	var out haLiveAnswer
 	var err error
 	if action == "failback" {
 		err = m.prepareLive(ctx, standby.URL, m.peerTokenFor(standby))
 	} else {
-		_, err = m.callLive(ctx, standby, haLivePreparePath)
+		out, err = m.callLive(ctx, standby, haLivePreparePath)
 		if isPeerTooOld(err) {
 			err = errHALiveUnsupported
 		}
 	}
 	if errors.Is(err, errHALiveUnsupported) {
 		log.Printf("ha: %s without a copy made before: %v", action, err)
-		return false, nil
+		return haSwitchCopy{}, nil
 	}
-	return err == nil, err
+	return haSwitchCopy{ready: err == nil, sourceID: out.SourceID}, err
 }

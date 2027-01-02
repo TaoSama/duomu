@@ -2251,6 +2251,14 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 
 	defer m.dropLiveCopy()
 	peer, copied, err := m.prepareAndClaim(ctx, action, standby, primaryWrites, onStandby && pending == nil)
+	// A claim only reserves an ID, even when its response is lost. Until
+	// we request finish, no peer can continue this copy on our behalf.
+	// Release exactly the acknowledged source on every earlier return.
+	defer func() {
+		if copied.sourceID != "" {
+			m.closeLive(copied.sourceID)
+		}
+	}()
 	if err != nil {
 		return m.Status(), err
 	}
@@ -2473,7 +2481,10 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 				snapEpoch = nextEpoch - 1
 			}
 			var err error
-			if copied {
+			if copied.ready {
+				// From here a lost response can hide ongoing work. The receiver
+				// releases the source, or giveUp reconciles the roles first.
+				copied.sourceID = ""
 				finalSeq, finalSHA, err = m.finishLiveOnStandby(ctx, standby)
 			} else {
 				pushMS, _, finalSeq, finalSHA, err = m.pushSnapshotToStandby(ctx, standby, snapEpoch)
@@ -2625,7 +2636,7 @@ func (m *haManager) switchOnce(ctx context.Context, action string) (retStatus HA
 			pulled  pulledSnapshotFile
 			pullErr error
 		)
-		if copied {
+		if copied.ready {
 			pulled, pullErr = m.finishLive(ctx, &m.watch)
 		} else {
 			pulled, pullErr = m.pullSnapshotToFile(ctx, standby.URL, m.peerTokenFor(standby), "", 0, revDir)

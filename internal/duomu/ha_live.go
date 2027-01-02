@@ -191,7 +191,11 @@ func (c *haLiveCopy) applyLog(ctx context.Context, frames int) (err error) {
 }
 
 // prepareLive gets a checked copy while the peer takes writes.
-func (m *haManager) prepareLive(ctx context.Context, peer, token string) (err error) {
+func (m *haManager) prepareLive(ctx context.Context, peer, token string) error {
+	return m.prepareLiveCopy(ctx, &haLiveCopy{peer: peer, token: token})
+}
+
+func (m *haManager) prepareLiveCopy(ctx context.Context, c *haLiveCopy) (err error) {
 	if !m.liveReceiveMu.TryLock() {
 		return errHASwitchBusy
 	}
@@ -200,7 +204,7 @@ func (m *haManager) prepareLive(ctx context.Context, peer, token string) (err er
 	if err != nil {
 		return err
 	}
-	c := &haLiveCopy{peer: peer, token: token, path: filepath.Join(dir, "herd.db")}
+	c.path = filepath.Join(dir, "herd.db")
 	defer func() {
 		if err != nil {
 			err = errors.Join(err, m.disposeCopy(c))
@@ -249,7 +253,7 @@ func (m *haManager) prepareLive(ctx context.Context, peer, token string) (err er
 	if err := verifySQLiteQuickCheck(ctx, c.path); err != nil {
 		return err
 	}
-	if err := m.pullUploadsEarly(ctx, peer, token); err != nil {
+	if err := m.pullUploadsEarly(ctx, c.peer, c.token); err != nil {
 		return err
 	}
 	if _, err := c.catchUp(ctx, client, copied); err != nil {
@@ -350,16 +354,21 @@ func (s *Server) haPeerLivePrepare(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return haLiveAnswer{}, err
 		}
-		return haLiveAnswer{}, m.prepareLive(r.Context(), primary, m.PeerToken())
+		c := &haLiveCopy{peer: primary, token: m.PeerToken()}
+		if err := m.prepareLiveCopy(r.Context(), c); err != nil {
+			return haLiveAnswer{}, err
+		}
+		return haLiveAnswer{SourceID: c.id}, nil
 	})
 }
 
 // haLiveAnswer comes with status 200, whatever the result.
 type haLiveAnswer struct {
-	Error  string         `json:"error,omitempty"`
-	SHA256 string         `json:"sha256,omitempty"`
-	Seq    uint64         `json:"seq,omitempty"`
-	Steps  []HASwitchStep `json:"steps,omitempty"`
+	SourceID string         `json:"source_id,omitempty"`
+	Error    string         `json:"error,omitempty"`
+	SHA256   string         `json:"sha256,omitempty"`
+	Seq      uint64         `json:"seq,omitempty"`
+	Steps    []HASwitchStep `json:"steps,omitempty"`
 }
 
 // answerLive sends spaces until there is a result, since a gateway in between
