@@ -87,12 +87,12 @@ var kbTopicMergeResponsesOutput = kbStrictOutput("knowledge_base_topic_merge", 1
           "required": ["op", "id", "from", "path", "kind", "text", "why"],
           "properties": {
             "op": {"type": "string", "enum": ["add", "update", "drop"]},
-            "id": {"type": "string"},
+            "id": {"type": ["string", "null"]},
             "from": {"type": "array", "items": {"type": "string"}},
             "path": {"type": ["array", "null"], "items": {"type": "string"}},
-            "kind": {"type": "string"},
-            "text": {"type": "string"},
-            "why": {"type": "string"}
+            "kind": {"type": ["string", "null"]},
+            "text": {"type": ["string", "null"]},
+            "why": {"type": ["string", "null"]}
           }
         }
       }
