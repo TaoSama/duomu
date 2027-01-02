@@ -84,7 +84,7 @@ func nextOfSwitch(action string, lease HALease, pending *HATransition, peer haSw
 		if back && peer.Epoch >= lease.Epoch {
 			return haNextDemote // once more, this hub does not know of the first time
 		}
-	case toStandby && peer.Epoch < pending.Epoch, // it was not promoted
+	case toStandby && peer.Epoch < pending.Epoch && (pending.OpID == "" || peer.SettledOpID != pending.OpID), // it was not promoted
 		pending == nil && lease.HolderID == "primary" && peer.Epoch <= lease.Epoch: // only the arbiter stopped this hub
 		if back {
 			return haNextWrite
@@ -205,6 +205,12 @@ func (m *haManager) startWriting(ctx context.Context, epoch uint64, reason strin
 	if msg := m.bootLoadError(); msg != "" {
 		return 0, fmt.Errorf("%w: %s", errHABootLoadFailed, msg)
 	}
+	m.mu.RLock()
+	lost := m.configLost
+	m.mu.RUnlock()
+	if lost {
+		return 0, errHAConfigLost
+	}
 	if reason == haLeaseRollback {
 		if err := m.restoreRouterBase(); err != nil {
 			log.Printf("ha: restore the Router checkpoint: %v", err) // memory stays read-only until it is verified
@@ -259,13 +265,16 @@ func (m *haManager) commitWriting(epoch uint64, deadline time.Time, until time.D
 	if err := unchanged(); err != nil {
 		return err
 	}
-	role, cfg, failover := m.role, m.cfg, m.failover
+	role, cfg, failover, prevInstalled := m.role, m.cfg, m.failover, m.installed
 	m.role, m.cfg.PersistedRole = "primary", "primary"
 	m.cfg.Lease = HALease{Epoch: epoch, Holder: m.primaryName(), HolderID: "primary", HolderURL: m.opts.AdvertiseURL, UpdatedAt: m.now()}
 	if role == "fenced" {
 		m.cfg.Lease.HolderURL = m.primaryURL()
 	}
 	m.cfg.Pending = nil
+	m.installed = nil
+	m.autoFailedSnapSHA = ""
+	m.autoWaitReason = ""
 	m.startWritingLocked()
 	m.primaryDownSince = time.Time{}
 	m.setLeaseDeadlineLocked(deadline)
@@ -278,7 +287,7 @@ func (m *haManager) commitWriting(epoch uint64, deadline time.Time, until time.D
 		m.stopLeaseTimerLocked()
 		m.setCommitLeaseLocked(time.Time{})
 		m.leaseExpiresAt = time.Time{}
-		m.role, m.cfg, m.failover = role, cfg, failover
+		m.role, m.cfg, m.failover, m.installed = role, cfg, failover, prevInstalled
 		return fmt.Errorf("save the lease: %w", errors.Join(err, m.saveLocalStateLocked()))
 	}
 	return nil
@@ -345,9 +354,15 @@ func (m *haManager) undoFailback(ctx context.Context, standby WarmStandby, cause
 	epoch := peer.Epoch
 	if peer.Role != "primary" {
 		// From here on it may take writes at any time, even if its answer gets
-		// lost, so what was installed here from it is no longer good.
+		// lost, so what was installed here from it is no longer good. Durably
+		// void any installed receipt BEFORE sending /api/ha/undo.
 		m.mu.Lock()
-		m.cfg.Pending = &HATransition{Epoch: epoch, Action: "failback", TargetID: standby.ID, TargetURL: standby.URL, Holder: m.primaryName(), Stage: "failback_uncertain", StartedAt: m.now()}
+		opID := ""
+		if m.cfg.Pending != nil {
+			opID = m.cfg.Pending.OpID
+		}
+		m.installed = nil
+		m.cfg.Pending = &HATransition{Epoch: epoch, Action: "failback", OpID: opID, TargetID: standby.ID, TargetURL: standby.URL, Holder: m.primaryName(), Stage: "failback_uncertain", StartedAt: m.now()}
 		err := m.saveLocalStateLocked()
 		m.mu.Unlock()
 		if err != nil {

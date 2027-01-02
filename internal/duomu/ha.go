@@ -42,6 +42,10 @@ const (
 	haProtocolVersion       = "duomu-ha-v1"
 	nodePingPath            = "/api/node/ping"
 	nodeHAColdSnapshotPath  = "/api/node/ha/cold-snapshot"
+
+	haReceiptTTL             = 30 * time.Second
+	haRestartWaitDeadline    = 15 * time.Second
+	haFailbackResumeDeadline = 20 * time.Second
 )
 
 // HAOptions holds CLI startup options for Hub high-availability roles.
@@ -110,21 +114,60 @@ type HALease struct {
 // HATransition persists in-flight or committed failover transitions so retries
 // are idempotent and lost responses never un-fence an old primary.
 type HATransition struct {
-	Epoch       uint64    `json:"epoch"`
-	Action      string    `json:"action"` // "drill" | "promote" | "failback" | "demote"
-	TargetID    string    `json:"target_id,omitempty"`
-	TargetURL   string    `json:"target_url,omitempty"`
-	Holder      string    `json:"holder,omitempty"`
-	Stage       string    `json:"stage,omitempty"` // "fenced" | "promote_uncertain" | "demoting_standby" | "failback_sync_pending" | "committed"
-	StartedAt   time.Time `json:"started_at,omitempty"`
-	CommittedAt time.Time `json:"committed_at,omitempty"`
-	WasActive   bool      `json:"was_active,omitempty"` // the demoted hub has all writes
+	Epoch       uint64         `json:"epoch"`
+	Action      string         `json:"action"` // "drill" | "promote" | "failback" | "demote"
+	OpID        string         `json:"op_id,omitempty"`
+	TargetID    string         `json:"target_id,omitempty"`
+	TargetURL   string         `json:"target_url,omitempty"`
+	Holder      string         `json:"holder,omitempty"`
+	Stage       string         `json:"stage,omitempty"` // "fenced" | "install_sent" | "promote_sent" | "promote_uncertain" | "demoting_standby" | "failback_sync_pending" | "failback_installing" | "failback_installed" | "failback_uncertain" | "committed"
+	ExpectedSHA string         `json:"expected_sha,omitempty"`
+	ExpectedSeq uint64         `json:"expected_seq,omitempty"`
+	StoppedAt   time.Time      `json:"stopped_at,omitzero"`
+	Steps       []HASwitchStep `json:"steps,omitempty"`
+	StartedAt   time.Time      `json:"started_at,omitempty"`
+	CommittedAt time.Time      `json:"committed_at,omitempty"`
+	WasActive   bool           `json:"was_active,omitempty"` // the demoted hub has all writes
+}
+
+// HAInstalledReceipt records a passive, single-use receipt for a swapped
+// herd.db copy before the process restarts. It NEVER authorizes writing by
+// itself: promotion always requires a fresh post-restart claim/ticket/lease.
+type HAInstalledReceipt struct {
+	State           string    `json:"state"` // "installing" | "installed"
+	OpID            string    `json:"op_id"`
+	Action          string    `json:"action"` // "promote" | "drill" | "failback" | "outage-promote" | "auto-promote"
+	Source          string    `json:"source,omitempty"`
+	Epoch           uint64    `json:"epoch"`
+	Seq             uint64    `json:"seq"`
+	SHA256          string    `json:"sha256"`
+	RouterDigest    string    `json:"router_digest,omitempty"`
+	KeysVersion     string    `json:"keys_version,omitempty"`
+	DoubtDrafts     bool      `json:"doubt_drafts,omitempty"`
+	PrevDBPath      string    `json:"prev_db_path,omitempty"`
+	Warnings        []string  `json:"warnings,omitempty"`
+	InstalledAt     time.Time `json:"installed_at,omitzero"`
+	InstalledBootNS int64     `json:"installed_boot_ns,omitempty"`
+	ExpiresAt       time.Time `json:"expires_at,omitzero"`
+	ExpiresBootNS   int64     `json:"expires_boot_ns,omitempty"`
+}
+
+// HALastOp persists the outcome of the latest HA switch operation so an
+// interrupted HTTP request can poll /api/ha/status by op_id.
+type HALastOp struct {
+	ID         string    `json:"id"`
+	Action     string    `json:"action,omitempty"`
+	State      string    `json:"state"` // "restarting" | "done" | "failed" | "uncertain"
+	Error      string    `json:"error,omitempty"`
+	Warnings   []string  `json:"warnings,omitempty"`
+	FinishedAt time.Time `json:"finished_at,omitzero"`
 }
 
 // HAFailoverState tracks an in-progress or completed failover transition.
 type HAFailoverState struct {
 	State            string    `json:"state"` // "idle" | "preparing" | "switching" | "standby" | "lagging" | "uncertain"
 	Action           string    `json:"action,omitempty"`
+	OpID             string    `json:"op_id,omitempty"`
 	FromName         string    `json:"from_name,omitempty"`
 	ToName           string    `json:"to_name,omitempty"`
 	TargetID         string    `json:"target_id,omitempty"`
@@ -132,8 +175,9 @@ type HAFailoverState struct {
 	ReconnectedNodes int       `json:"reconnected_nodes,omitempty"`
 	TotalNodes       int       `json:"total_nodes,omitempty"`
 	Error            string    `json:"error,omitempty"`
-	StandbyRole      string    `json:"standby_role,omitempty"` // when uncertain: "standby", "primary" or "" for no answer
+	StandbyRole      string    `json:"standby_role,omitempty"` // when uncertain: "standby", "primary", "unknown" or "" for no answer
 	Actions          []string  `json:"actions,omitempty"`
+	Warnings         []string  `json:"warnings,omitempty"`
 	StartedAt        time.Time `json:"started_at,omitempty"`
 	UpdatedAt        time.Time `json:"updated_at,omitempty"`
 }
@@ -261,6 +305,8 @@ type HAStatusResponse struct {
 	LoadWarnings       []string                  `json:"load_warnings,omitempty"`
 	ConfigLost         bool                      `json:"config_lost,omitempty"`
 	StateReason        string                    `json:"state_reason,omitempty"`
+	LastOp             *HALastOp                 `json:"last_op,omitempty"`
+	AutoWaitReason     string                    `json:"auto_wait_reason,omitempty"`
 }
 
 type verifiedSnapStamp struct {
@@ -362,6 +408,16 @@ type haManager struct {
 	allowInsecureHTTP             bool
 	bootLoadErr                   string
 	loadWarnings                  []string
+	installed                     *HAInstalledReceipt
+	lastOp                        *HALastOp
+	lastClaimAt                   time.Time
+	lastClaimBoot                 time.Duration
+	autoFailedSnapSHA             string
+	autoWaitReason                string
+	restarting                    bool
+	restartWaitDeadlineOverride   time.Duration
+	receiptTTLOverride            time.Duration
+	failbackOpNotify              func(opID string)
 }
 
 func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haManager {
@@ -406,6 +462,19 @@ func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haMa
 	m.cfg = m.defaultConfig()
 	hadDB := m.loadConfig()
 	hadLocal := m.loadLocalState()
+	// Restore conservative quiet-window anchor from persisted claim timestamps
+	// so planned outage-promote restarts do not force a false 60s wait while
+	// preserving full haClaimQuiet protection whenever clocks skew or are absent.
+	if !m.lastClaimAt.IsZero() && m.lastClaimBoot > 0 {
+		nowBoot := m.clock()
+		nowWall := m.now()
+		if nowBoot >= m.lastClaimBoot && !nowWall.Before(m.lastClaimAt) {
+			elapsed := min(nowBoot-m.lastClaimBoot, nowWall.Sub(m.lastClaimAt))
+			if elapsed >= 0 {
+				m.claim.at = nowBoot - elapsed
+			}
+		}
+	}
 	m.cleanKeyTemps()
 	m.cleanDeltaDir()
 	m.tidyDeltaBases()
@@ -575,14 +644,101 @@ func (m *haManager) setLoadWarnings(warnings []string) {
 }
 
 // notePrimaryContactLocked records that this standby has been in contact with
-// its primary, voiding any outstanding manual outage isolation ticket.
+// its primary, voiding any outstanding manual outage isolation ticket and
+// clearing any stale auto-promote/outage installed receipt.
 func (m *haManager) notePrimaryContactLocked() {
 	m.contactGen++
 	m.takeover = haTakeover{}
+	if m.installed != nil && (m.installed.Action == "outage-promote" || m.installed.Action == "auto-promote") {
+		m.installed = nil
+	}
+}
+
+func (m *haManager) effectiveRestartWaitDeadline() time.Duration {
+	m.mu.RLock()
+	ov := m.restartWaitDeadlineOverride
+	m.mu.RUnlock()
+	if ov > 0 {
+		return ov
+	}
+	return haRestartWaitDeadline
+}
+
+func (m *haManager) effectiveReceiptTTL() time.Duration {
+	if m.receiptTTLOverride > 0 {
+		return m.receiptTTLOverride
+	}
+	return haReceiptTTL
+}
+
+func (m *haManager) receiptExpiredLocked(r *HAInstalledReceipt) bool {
+	if r == nil || r.State != "installed" {
+		return true
+	}
+	nowWall := m.now()
+	nowBoot := m.clock()
+	if r.ExpiresAt.IsZero() || nowWall.After(r.ExpiresAt) {
+		return true
+	}
+	if r.InstalledAt.IsZero() || nowWall.Before(r.InstalledAt.Add(-time.Second)) {
+		return true
+	}
+	if r.ExpiresBootNS <= 0 || r.InstalledBootNS <= 0 {
+		return true
+	}
+	bootNS := int64(nowBoot)
+	// Rebooted or monotonic clock went backwards, or deadline elapsed.
+	if bootNS < r.InstalledBootNS || bootNS > r.ExpiresBootNS {
+		return true
+	}
+	return false
+}
+
+func (m *haManager) receiptMatchesLocked(r *HAInstalledReceipt, action, opID, source string, epoch, seq uint64, sha string, doubtDrafts bool) error {
+	if r == nil {
+		return errors.New("no installed snapshot receipt")
+	}
+	if r.State != "installed" {
+		return fmt.Errorf("installed receipt is incomplete (%s)", r.State)
+	}
+	if m.receiptExpiredLocked(r) {
+		return errors.New("installed snapshot receipt expired")
+	}
+	if opID != "" && r.OpID != opID {
+		return fmt.Errorf("installed receipt op %q != want %q", r.OpID, opID)
+	}
+	if action != "" && r.Action != action {
+		return fmt.Errorf("installed receipt action %q != want %q", r.Action, action)
+	}
+	if source != "" && r.Source != source {
+		return fmt.Errorf("installed receipt source %q != want %q", r.Source, source)
+	}
+	if epoch > 0 && r.Epoch != epoch {
+		return fmt.Errorf("installed receipt epoch %d != want %d", r.Epoch, epoch)
+	}
+	if seq > 0 && r.Seq != seq {
+		return fmt.Errorf("installed receipt seq %d != want %d", r.Seq, seq)
+	}
+	if sha != "" && !strings.EqualFold(r.SHA256, strings.TrimSpace(sha)) {
+		return fmt.Errorf("%w: installed %s != want %s", errHASnapMismatch, r.SHA256, sha)
+	}
+	if r.DoubtDrafts != doubtDrafts {
+		return fmt.Errorf("installed receipt draft mode mismatch (got %v, want %v)", r.DoubtDrafts, doubtDrafts)
+	}
+	return nil
+}
+
+func (m *haManager) cloneInstalledLocked() *HAInstalledReceipt {
+	if m.installed == nil {
+		return nil
+	}
+	cp := *m.installed
+	cp.Warnings = append([]string(nil), m.installed.Warnings...)
+	return &cp
 }
 
 func (m *haManager) acceptsBusinessWritesLocked() bool {
-	if m.bootLoadErr != "" || m.configLost || m.role == "unknown" {
+	if m.restarting || m.bootLoadErr != "" || m.configLost || m.role == "unknown" {
 		return false
 	}
 	if m.role != "primary" || m.cfg.Lease.Fenced || m.needsBootArbitration {
@@ -1205,6 +1361,8 @@ func (m *haManager) Status() HAStatusResponse {
 		LoadWarnings:       append([]string(nil), m.loadWarnings...),
 		ConfigLost:         m.configLost,
 		StateReason:        m.configLostReason,
+		LastOp:             func() *HALastOp { if m.lastOp == nil { return nil }; cp := *m.lastOp; return &cp }(),
+		AutoWaitReason:     m.autoWaitReason,
 		ColdRecovery: HAColdRecoveryGuide{
 			PrimaryName: pName,
 			PrimaryHost: pHost,

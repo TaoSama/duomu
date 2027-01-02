@@ -120,10 +120,20 @@ func (w *haStopwatch) end() (t HASwitchTiming, stopped bool) {
 	return t, stopped
 }
 
+func (w *haStopwatch) snapshot() (startedAt, stoppedAt time.Time, steps []HASwitchStep) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cur == nil {
+		return time.Time{}, time.Time{}, nil
+	}
+	return w.cur.StartedAt, w.stopped, append([]HASwitchStep(nil), w.cur.Steps...)
+}
+
 // haPromoted is the answer of a standby that has taken over. That it has is what
 // counts, so the switch goes on without the steps if they cannot be read.
 type haPromoted struct {
-	Steps []HASwitchStep `json:"steps"`
+	Steps    []HASwitchStep `json:"steps"`
+	Warnings []string       `json:"warnings,omitempty"`
 }
 
 const haStepsWait = 2 * time.Second

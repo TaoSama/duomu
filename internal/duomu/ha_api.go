@@ -59,6 +59,7 @@ func (s *Server) haRoutes(mux *http.ServeMux) {
 	// A downgrade between the health probe and the command must fail closed.
 	// DB-only peers implement only POST and would silently ignore a new header.
 	peer("PUT /api/ha/sync/push", s.haPeerSyncPush)
+	peer("PUT "+haInstallPath, s.haPeerInstall)
 	peer("PUT /api/ha/promote", s.haPeerPromote)
 	peer("PUT /api/ha/demote", s.haPeerDemote)
 	peer("POST "+haSwitchPath, s.haPeerClaimSwitch)
@@ -154,10 +155,13 @@ func writeHAError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "prepare_failed"})
 	case errors.Is(err, errHAPeerTooOld):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "code": "standby_old"})
+	case errors.Is(err, errHARestarting):
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "ha_restarting"})
 	case errors.Is(err, errHANotStandby), errors.Is(err, errHALeaseLocked), errors.Is(err, errHANeedCatchup), errors.Is(err, errHASwitchBusy),
 		errors.Is(err, errHAStaleConfig), errors.Is(err, errHAUncertainState), errors.Is(err, errHANoVerifiedSnap),
 		errors.Is(err, errHALeaseHeld), errors.Is(err, errHAOutOfBandReq), errors.Is(err, errHASnapMismatch), errors.Is(err, errHAStaleSwitch),
-		errors.Is(err, errHAOwnerLost), errors.Is(err, errHAVoterInUse):
+		errors.Is(err, errHAOwnerLost), errors.Is(err, errHAVoterInUse),
+		errors.Is(err, errHABootLoadFailed), errors.Is(err, errHAConfigLost), errors.Is(err, errHAStateUnknown):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 	case errors.Is(err, errHAProbeFailed):
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error(), "reachable": false})
@@ -295,6 +299,7 @@ func (s *Server) haHealthCheck(w http.ResponseWriter, r *http.Request) {
 func (s *Server) haFailover(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Action    string `json:"action"`
+		OpID      string `json:"op_id"`
 		KeepAlive bool   `json:"keep_alive"`
 	}
 	if !decode(w, r, &body) {
@@ -305,25 +310,82 @@ func (s *Server) haFailover(w http.ResponseWriter, r *http.Request) {
 	ctx := context.WithoutCancel(r.Context())
 	// Only callers that understand errors in a streamed 200 response opt in.
 	if body.KeepAlive {
-		answerSwitch(w, func() any {
-			st, err := ha.TriggerFailover(ctx, body.Action)
-			if err != nil {
-				var prepare haPrepareError
-				if errors.As(err, &prepare) {
-					return map[string]any{"ok": false, "error": err.Error(), "prepare_error": prepare.cause.Error()}
-				}
-				return map[string]any{"ok": false, "error": err.Error()}
+		flushed := make(chan struct{})
+		restartedCh := make(chan string, 1)
+		onRestart := func(opID string) {
+			select {
+			case restartedCh <- opID:
+			default:
 			}
-			return map[string]any{"ok": true, "status": st}
+			select {
+			case <-flushed:
+			case <-time.After(time.Second):
+			}
+		}
+		answerSwitch(w, func() any {
+			done := make(chan any, 1)
+			go func() {
+				st, err := ha.TriggerFailoverWithOp(ctx, body.Action, body.OpID, onRestart)
+				if err != nil {
+					var prepare haPrepareError
+					if errors.As(err, &prepare) {
+						done <- map[string]any{"ok": false, "error": err.Error(), "prepare_error": prepare.cause.Error()}
+						return
+					}
+					done <- map[string]any{"ok": false, "error": err.Error()}
+					return
+				}
+				done <- map[string]any{"ok": true, "status": st}
+			}()
+			select {
+			case opID := <-restartedCh:
+				return map[string]any{"ok": true, "restarting": true, "op_id": opID}
+			case res := <-done:
+				return res
+			}
 		})
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		close(flushed)
 		return
 	}
-	st, err := ha.TriggerFailover(ctx, body.Action)
-	if err != nil {
-		writeHAError(w, err)
-		return
+	flushed := make(chan struct{})
+	restartedCh := make(chan string, 1)
+	onRestart := func(opID string) {
+		select {
+		case restartedCh <- opID:
+		default:
+		}
+		select {
+		case <-flushed:
+		case <-time.After(time.Second):
+		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": st})
+	type failRes struct {
+		st  HAStatusResponse
+		err error
+	}
+	done := make(chan failRes, 1)
+	go func() {
+		st, err := ha.TriggerFailoverWithOp(ctx, body.Action, body.OpID, onRestart)
+		done <- failRes{st: st, err: err}
+	}()
+	select {
+	case opID := <-restartedCh:
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "restarting": true, "op_id": opID})
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		close(flushed)
+	case res := <-done:
+		close(flushed)
+		if res.err != nil {
+			writeHAError(w, res.err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": res.st})
+	}
 }
 
 func (s *Server) setHACold(w http.ResponseWriter, r *http.Request) {
@@ -405,6 +467,7 @@ func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
 		Action          string `json:"action"`
 		OutOfBandFenced bool   `json:"out_of_band_fenced"`
 		Ticket          string `json:"ticket"`
+		OpID            string `json:"op_id"`
 	}
 	if !decodeOptional(w, r, &body) {
 		return
@@ -420,6 +483,7 @@ func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
 		writeHAError(w, errHANotStandby)
 		return
 	}
+	var warnings []string
 	if standby {
 		// Confirm configured primary is actually unreachable before promoting to prevent split-brain.
 		if primaryURL := strings.TrimSpace(ha.opts.PrimaryURL); primaryURL != "" {
@@ -438,19 +502,64 @@ func (s *Server) haOutagePromote(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		var err error
-		lease, err = ha.takeOver(body.Ticket)
-		if err != nil {
-			writeHAError(w, err)
-			return
+		opID := strings.TrimSpace(body.OpID)
+		if opID != "" {
+			// Call 2 (after restart): promote the already-installed copy with a fresh ticket.
+			var err error
+			lease, warnings, err = ha.takeOverPromoteInstalled(body.Ticket, opID)
+			if err != nil {
+				writeHAError(w, err)
+				return
+			}
+		} else if s.haReexec != nil {
+			// Call 1 (before restart): install & restart without acquiring lease or opening writes.
+			resp, restarting, existingLease, alreadyPrimary, err := ha.takeOverInstall(body.Ticket, randomToken())
+			if err != nil {
+				writeHAError(w, err)
+				return
+			}
+			if alreadyPrimary {
+				lease = existingLease
+			} else {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"ok":            true,
+					"restarting":    restarting,
+					"op_id":         resp.OpID,
+					"installed_sha": resp.InstalledSHA,
+					"installed_seq": resp.InstalledSeq,
+					"warnings":      resp.Warnings,
+					"standby_url":   adv,
+				})
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				if restarting {
+					go s.haReexec("ha_outage_install")
+				}
+				return
+			}
+		} else {
+			var err error
+			lease, err = ha.takeOver(body.Ticket)
+			if err != nil {
+				writeHAError(w, err)
+				return
+			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"ok":          true,
 		"role":        "primary",
 		"lease":       lease,
 		"standby_url": adv,
-	})
+	}
+	if len(warnings) > 0 {
+		out["warnings"] = warnings
+	}
+	if opID := strings.TrimSpace(body.OpID); opID != "" {
+		out["op_id"] = opID
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // ---------------------------------------------------------------- peer HA handlers
@@ -692,29 +801,47 @@ func (s *Server) haPeerSyncPush(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) haPeerPromote(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Epoch           uint64 `json:"epoch"`
-		Action          string `json:"action"`
-		Holder          string `json:"holder"`
-		HolderURL       string `json:"holder_url"`
-		ExpectedSnapSHA string `json:"expected_snap_sha"`
-		ExpectedSnapSeq uint64 `json:"expected_snap_seq"`
-		KeysVersion     string `json:"keys_version"`
-		SwitchID        string `json:"switch_id"`
+		Epoch             uint64 `json:"epoch"`
+		Action            string `json:"action"`
+		OpID              string `json:"op_id"`
+		Holder            string `json:"holder"`
+		HolderURL         string `json:"holder_url"`
+		ExpectedSnapEpoch uint64 `json:"expected_snap_epoch"`
+		ExpectedSnapSHA   string `json:"expected_snap_sha"`
+		ExpectedSnapSeq   uint64 `json:"expected_snap_seq"`
+		KeysVersion       string `json:"keys_version"`
+		SwitchID          string `json:"switch_id"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	ha := s.ensureHA()
-	var lease HALease
+	var (
+		lease    HALease
+		warnings []string
+	)
 	err := ha.forSwitch(body.SwitchID, func() (err error) {
-		lease, err = ha.promoteLocalLocked(body.Epoch, body.Action, body.Holder, body.HolderURL, body.ExpectedSnapSHA, body.ExpectedSnapSeq, body.KeysVersion)
+		lease, warnings, err = ha.promoteInstalledLocked(body.Epoch, body.Action, body.OpID, body.Holder, body.HolderURL, body.ExpectedSnapEpoch, body.ExpectedSnapSHA, body.ExpectedSnapSeq, body.KeysVersion, false)
 		return err
 	})
 	if err != nil {
+		if errors.Is(err, errHARestarting) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "ha_restarting"})
+			return
+		}
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "role": "primary", "lease": lease, "steps": ha.lastSteps(cmp.Or(body.Action, "promote"))})
+	out := map[string]any{
+		"ok":    true,
+		"role":  "primary",
+		"lease": lease,
+		"steps": ha.lastSteps(cmp.Or(body.Action, "promote")),
+	}
+	if len(warnings) > 0 {
+		out["warnings"] = warnings
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) haPeerPolicy(w http.ResponseWriter, r *http.Request) {
@@ -742,6 +869,7 @@ func (s *Server) haPeerDemote(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Epoch       uint64 `json:"epoch"`
 		Action      string `json:"action"`
+		OpID        string `json:"op_id"`
 		Holder      string `json:"holder"`
 		KeysVersion string `json:"keys_version"`
 		SwitchID    string `json:"switch_id"`
@@ -752,10 +880,14 @@ func (s *Server) haPeerDemote(w http.ResponseWriter, r *http.Request) {
 	ha := s.ensureHA()
 	var lease HALease
 	err := ha.forSwitch(body.SwitchID, func() (err error) {
-		lease, err = ha.demoteLocalLocked(body.Epoch, body.Action, body.Holder, body.KeysVersion)
+		lease, err = ha.demoteLocalLocked(body.Epoch, body.Action, body.OpID, body.Holder, body.KeysVersion)
 		return err
 	})
 	if err != nil {
+		if errors.Is(err, errHARestarting) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "ha_restarting"})
+			return
+		}
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 		return
 	}

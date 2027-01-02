@@ -3,12 +3,14 @@ package duomu
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -521,6 +523,80 @@ func (sp *Super) doubtUnsentDrafts() error {
 		}
 	}
 	return nil
+}
+
+// doubtUnsentDraftsOnPath marks unsent drafts as uncertain directly on a staged
+// candidate herd.db file BEFORE it is renamed into place for an unasked takeover.
+func doubtUnsentDraftsOnPath(ctx context.Context, dbPath string, now time.Time) error {
+	dsn, err := sqliteFileDSN(dbPath, "_pragma=busy_timeout(2000)")
+	if err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return err
+	}
+	db.SetMaxOpenConns(1)
+	defer func() {
+		_ = db.Close()
+		_ = os.Remove(dbPath + "-wal")
+		_ = os.Remove(dbPath + "-shm")
+	}()
+	rows, err := db.QueryContext(ctx, `SELECT id, data FROM entries WHERE COALESCE(data->>'$.inbox_reminder.draft', '') <> ''
+		AND COALESCE(data->>'$.inbox_reminder.send.state', '') NOT IN (?, ?, ?)`, draftSent, draftUncertain, draftReplaced)
+	if err != nil {
+		return err
+	}
+	type rawEntry struct {
+		id   string
+		data string
+	}
+	var list []rawEntry
+	for rows.Next() {
+		var r rawEntry
+		if err := rows.Scan(&r.id, &r.data); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		list = append(list, r)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if len(list) == 0 {
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, r := range list {
+		var e Entry
+		if err := json.Unmarshal([]byte(r.data), &e); err != nil {
+			return fmt.Errorf("decode draft entry %s: %w", r.id, err)
+		}
+		if e.InboxReminder == nil {
+			continue
+		}
+		e.InboxReminder.Send = draftSend{State: draftUncertain, At: now}
+		b, err := json.Marshal(&e)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE entries SET data = ? WHERE id = ?`, string(b), r.id); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if _, err := walCheckpointCtx(ctx, db, "TRUNCATE"); err != nil {
+		return err
+	}
+	return db.Close()
 }
 
 func draftStateOf(delivery string) string {

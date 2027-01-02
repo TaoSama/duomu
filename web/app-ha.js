@@ -268,7 +268,7 @@ duomuApp.register(function* (shared) {
     if (!data || typeof data !== "object" || Array.isArray(data)) return false;
     if (data.error) return false;
     if (data.mode !== "single" && data.mode !== "ha") return false;
-    if (data.role !== "primary" && data.role !== "standby" && data.role !== "fenced") return false;
+    if (data.role !== "primary" && data.role !== "standby" && data.role !== "fenced" && data.role !== "unknown") return false;
     if (!data.primary || typeof data.primary !== "object" || Array.isArray(data.primary)) return false;
     return true;
   }
@@ -1978,9 +1978,32 @@ duomuApp.register(function* (shared) {
     }
     try {
       if (isPromote) {
-        const data = await askStandby("/api/ha/outage-promote", {
+        let data = await askStandby("/api/ha/outage-promote", {
           action: "promote", ticket, ...(outOfBandFenced ? { out_of_band_fenced: true } : {}),
         });
+        if (data.restarting && data.op_id) {
+          const opId = data.op_id;
+          const deadline = Date.now() + 25_000;
+          let ticket2 = "";
+          let lastErr = null;
+          while (Date.now() < deadline) {
+            await new Promise((r) => (globalThis.setTimeout ? globalThis.setTimeout(r, 300) : r()));
+            try {
+              const tr = await askStandby("/api/ha/outage-ticket", {});
+              if (tr?.ticket) {
+                ticket2 = tr.ticket;
+                break;
+              }
+            } catch (err) {
+              lastErr = err;
+              if (err.status && err.status !== 503 && err.status < 500) throw err;
+            }
+          }
+          if (!ticket2) throw (lastErr || new Error(t("ha.warmProbeFail")));
+          data = await askStandby("/api/ha/outage-promote", {
+            action: "promote", ticket: ticket2, op_id: opId, ...(outOfBandFenced ? { out_of_band_fenced: true } : {}),
+          });
+        }
         outagePromoting = false;
         outagePromotedURL = data.standby_url || standbyBase;
         renderHaRecoveryShell();
@@ -1991,18 +2014,60 @@ duomuApp.register(function* (shared) {
       switchRequested = true;
       syncHaUI();
       (0, shared.toast)(t(isUnfinished(st) ? "ha.preparing" : "ha.preparingWritable"));
-      const res = await (0, shared.api)("/api/ha/failover", { method: "POST", body: { action, keep_alive: true } });
-      if (!res.ok) throw new Error(res.prepare_error ? t("ha.prepareFailed", { reason: res.prepare_error }) : res.error);
+      const opId = (globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`);
+      let res = null;
+      let pollOpId = "";
+      try {
+        res = await (0, shared.api)("/api/ha/failover", { method: "POST", body: { action, keep_alive: true, op_id: opId } });
+      } catch (err) {
+        if (isBack && !err?.status) {
+          pollOpId = opId;
+        } else {
+          throw err;
+        }
+      }
+      if (res) {
+        if (!res.ok) throw new Error(res.prepare_error ? t("ha.prepareFailed", { reason: res.prepare_error }) : res.error);
+        if (res.restarting) pollOpId = res.op_id || opId;
+      }
+      let finalStatus = res?.status;
+      if (pollOpId) {
+        const deadline = Date.now() + 25_000;
+        let lastErr = null;
+        while (Date.now() < deadline) {
+          await new Promise((r) => (globalThis.setTimeout ? globalThis.setTimeout(r, 300) : r()));
+          try {
+            const cur = await loadHAStatus({ force: true, throwOnError: true });
+            const op = cur?.last_op;
+            if (op && op.id === pollOpId) {
+              if (op.state === "restarting") continue;
+              if (op.state === "done") {
+                finalStatus = cur;
+                break;
+              }
+              throw new Error(op.error || cur?.failover?.error || t("ha.warmProbeFail"));
+            }
+            if (cur?.role === "primary" && cur?.sys !== "switching") {
+              finalStatus = cur;
+              break;
+            }
+          } catch (err) {
+            if (err?.status && err.status !== 503 && err.status < 500) throw err;
+            lastErr = err;
+          }
+        }
+        if (!finalStatus) throw (lastErr || new Error(t("ha.warmProbeFail")));
+      }
       switchRequested = false;
       outagePromoting = false;
-      applyHAStatus(res.status);
-      const fo = res.status?.failover || {};
+      applyHAStatus(finalStatus);
+      const fo = finalStatus?.failover || {};
       const on = typeof fo.reconnected_nodes === "number"
         ? fo.reconnected_nodes
-        : (res.status?.machines || []).filter((m) => m.online).length;
+        : (finalStatus?.machines || []).filter((m) => m.online).length;
       const total = typeof fo.total_nodes === "number" && fo.total_nodes > 0
         ? fo.total_nodes
-        : (res.status?.machines || []).length;
+        : (finalStatus?.machines || []).length;
       (0, shared.toast)(isBack
         ? t("haToast.switchedPrimary", { primary: pName, on, total })
         : t("haToast.switchedStandby", { standby: sbName, on, total }));

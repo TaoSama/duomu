@@ -32,6 +32,7 @@ type Server struct {
 	webBuildCache   webBuildCache
 	sup             *Super
 	ha              *haManager // hub only: warm/cold HA failover & latency aggregation
+	haReexec        func(reason string) // hub only: in-place exec after HA DB swap (set in serve(); nil in legacy unit tests)
 	kbOwnerEngine   *kbEngine
 	kbSourceHost    *Server
 	kbRemoteSources *kbRemoteSources

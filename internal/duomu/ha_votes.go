@@ -87,6 +87,10 @@ func (s *Server) haPeerVote(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.ensureHA().promiseTo(ask)
 	if err != nil {
+		if errors.Is(err, errHARestarting) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "ha_restarting"})
+			return
+		}
 		writeHAError(w, err)
 		return
 	}
@@ -99,10 +103,24 @@ func (m *haManager) promiseTo(ask haVoteRequest) (haSwitchState, error) {
 	defer m.syncCommitMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.restarting {
+		return haSwitchState{}, errHARestarting
+	}
+	if m.configLost || m.role == "unknown" {
+		return haSwitchState{}, errHAStateUnknown
+	}
 	if owner := m.cfg.Owner; owner == nil || owner.ID == "" || owner.ID != ask.ID {
 		return haSwitchState{}, errHAStaleSwitch
 	}
 	if m.role == "standby" {
+		prevInstalled := m.installed
+		if m.installed != nil && (m.installed.Action == "auto-promote" || m.installed.Action == "outage-promote") {
+			m.installed = nil
+			if err := m.saveLocalStateLocked(); err != nil {
+				m.installed = prevInstalled
+				return haSwitchState{}, fmt.Errorf("void installed receipt before vote: %w", err)
+			}
+		}
 		m.promised = m.clock() + time.Duration(ask.TTLMS)*time.Millisecond
 		m.primaryDownSince = time.Time{}
 		m.notePrimaryContactLocked()

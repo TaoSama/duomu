@@ -72,7 +72,20 @@ func (s *Server) haOutageTicket(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "ticket": m.takeover.ticket})
 }
 
+func (m *haManager) consumeTakeoverTicketLocked(ticket string) (haTakeover, bool) {
+	got := m.takeover
+	good := got.ticket != "" && subtle.ConstantTimeCompare([]byte(got.ticket), []byte(ticket)) == 1 &&
+		got.claim == m.claim && got.epoch == m.cfg.Lease.Epoch && got.contactGen == m.contactGen &&
+		m.clock() <= got.at+haTicketValid
+	if good {
+		m.takeover = haTakeover{}
+	}
+	return got, good
+}
+
 // takeOver promotes this hub because a person said that the primary is off.
+// Used when in-place exec is unavailable (in-process tests): still runs the
+// separated install + promote receipt path end-to-end.
 func (m *haManager) takeOver(ticket string) (HALease, error) {
 	m.syncCommitMu.Lock()
 	defer m.syncCommitMu.Unlock()
@@ -81,16 +94,72 @@ func (m *haManager) takeOver(ticket string) (HALease, error) {
 		defer m.mu.Unlock()
 		return m.cfg.Lease, nil
 	}
-	got := m.takeover
-	good := got.ticket != "" && subtle.ConstantTimeCompare([]byte(got.ticket), []byte(ticket)) == 1 &&
-		got.claim == m.claim && got.epoch == m.cfg.Lease.Epoch && got.contactGen == m.contactGen &&
-		m.clock() <= got.at+haTicketValid
-	if good {
-		m.takeover = haTakeover{}
-	}
+	got, good := m.consumeTakeoverTicketLocked(ticket)
 	m.mu.Unlock()
 	if !good {
 		return HALease{}, errHAStaleTicket
 	}
-	return m.promoteUnasked(got.epoch+1, "outage-promote", m.primaryName(), m.opts.AdvertiseURL, "", 0)
+	opID := randomToken()
+	resp, _, err := m.installUnaskedTakeoverLocked("outage-promote", opID, m.effectiveReceiptTTL())
+	if err != nil {
+		return HALease{}, err
+	}
+	lease, _, err := m.promoteInstalledLocked(got.epoch+1, "outage-promote", opID, m.primaryName(), m.opts.AdvertiseURL, 0, resp.InstalledSHA, resp.InstalledSeq, "", true)
+	if err == nil {
+		m.mu.Lock()
+		m.claim.id = randomToken()
+		m.mu.Unlock()
+	}
+	return lease, err
+}
+
+// takeOverInstall runs Phase 1 (Install) of manual outage promotion before
+// restarting the standby Hub. It validates and consumes the outage ticket,
+// installs the verified snapshot with doubted drafts, writes a passive
+// Installed receipt (keeping role="standby" and acquiring NO lease), and
+// returns restarting=true for exec.
+func (m *haManager) takeOverInstall(ticket, opID string) (haInstallResponse, bool, HALease, bool, error) {
+	m.syncCommitMu.Lock()
+	defer m.syncCommitMu.Unlock()
+	m.mu.Lock()
+	if m.acceptsBusinessWritesLocked() {
+		lease := m.cfg.Lease
+		m.mu.Unlock()
+		return haInstallResponse{}, false, lease, true, nil
+	}
+	if _, good := m.consumeTakeoverTicketLocked(ticket); !good {
+		m.mu.Unlock()
+		return haInstallResponse{}, false, HALease{}, false, errHAStaleTicket
+	}
+	m.mu.Unlock()
+	resp, restarting, err := m.installUnaskedTakeoverLocked("outage-promote", opID, m.effectiveReceiptTTL())
+	return resp, restarting, HALease{}, false, err
+}
+
+// takeOverPromoteInstalled runs Phase 2 (Promote) of manual outage promotion
+// after the standby Hub has restarted onto the installed DB. It requires a
+// fresh post-restart outage ticket AND a valid, matching, unexpired Installed
+// receipt for opID, then acquires any arbiter lease and opens writes.
+func (m *haManager) takeOverPromoteInstalled(ticket, opID string) (HALease, []string, error) {
+	m.syncCommitMu.Lock()
+	defer m.syncCommitMu.Unlock()
+	m.mu.Lock()
+	if m.acceptsBusinessWritesLocked() {
+		lease := m.cfg.Lease
+		warns := append([]string(nil), m.loadWarnings...)
+		m.mu.Unlock()
+		return lease, warns, nil
+	}
+	got, good := m.consumeTakeoverTicketLocked(ticket)
+	m.mu.Unlock()
+	if !good {
+		return HALease{}, nil, errHAStaleTicket
+	}
+	lease, warnings, err := m.promoteInstalledLocked(got.epoch+1, "outage-promote", opID, m.primaryName(), m.opts.AdvertiseURL, 0, "", 0, "", true)
+	if err == nil {
+		m.mu.Lock()
+		m.claim.id = randomToken()
+		m.mu.Unlock()
+	}
+	return lease, warnings, err
 }

@@ -66,9 +66,15 @@ type HALocalState struct {
 	Voter         string                    `json:"voter,omitempty"`
 	VotesOn       bool                      `json:"votes_on,omitempty"`
 	PrimaryVotes  bool                      `json:"primary_votes,omitempty"`
-	SwitchTimings map[string]HASwitchTiming `json:"switch_timings,omitempty"`
-	Drill         *HADrill                  `json:"drill,omitempty"`
-	UpdatedAt     time.Time                 `json:"updated_at,omitempty"`
+	SwitchTimings     map[string]HASwitchTiming `json:"switch_timings,omitempty"`
+	Drill             *HADrill                  `json:"drill,omitempty"`
+	Installed         *HAInstalledReceipt       `json:"installed,omitempty"`
+	LastOp            *HALastOp                 `json:"last_op,omitempty"`
+	LastClaimAt       time.Time                 `json:"last_claim_at,omitzero"`
+	LastClaimBootNS   int64                     `json:"last_claim_boot_ns,omitempty"`
+	AutoFailedSnapSHA string                    `json:"auto_failed_snap_sha,omitempty"`
+	AutoWaitReason    string                    `json:"auto_wait_reason,omitempty"`
+	UpdatedAt         time.Time                 `json:"updated_at,omitempty"`
 }
 
 func (m *haManager) localStatePath() string {
@@ -184,6 +190,23 @@ func (m *haManager) loadLocalState() bool {
 	m.primaryVotes = st.PrimaryVotes
 	m.timings = st.SwitchTimings
 	m.drill = st.Drill
+	if st.Installed != nil && st.Installed.State == "installed" {
+		cp := *st.Installed
+		cp.Warnings = append([]string(nil), st.Installed.Warnings...)
+		m.installed = &cp
+	} else {
+		// Incomplete "installing" receipt (or nil) never vouches for herd.db.
+		m.installed = nil
+	}
+	if st.LastOp != nil {
+		cp := *st.LastOp
+		cp.Warnings = append([]string(nil), st.LastOp.Warnings...)
+		m.lastOp = &cp
+	}
+	m.lastClaimAt = st.LastClaimAt
+	m.lastClaimBoot = time.Duration(st.LastClaimBootNS)
+	m.autoFailedSnapSHA = st.AutoFailedSnapSHA
+	m.autoWaitReason = st.AutoWaitReason
 	// The arbiter rejects a changed policy at the same version. Invalidate an
 	// old grant on first boot before a DB-only standby can be re-authorized.
 	if active := m.activeWarmLocked(); !m.opts.Standby && active != nil && !active.Router.Supported && m.cfg.GraceMin > 0 {
@@ -191,16 +214,29 @@ func (m *haManager) loadLocalState() bool {
 		active.PolicySyncPending = true
 	}
 	m.failover = HAFailoverState{State: "idle"} // not what the copy in the database says
+	if m.lastOp != nil {
+		m.failover.OpID = m.lastOp.ID
+		m.failover.Warnings = append([]string(nil), m.lastOp.Warnings...)
+	}
 	if m.role == "fenced" {
 		if m.cfg.Pending != nil && m.cfg.Pending.Stage != "" {
 			m.failover.State = "uncertain"
-			m.failover.Error = "unfinished failover transition: " + m.cfg.Pending.Stage
 			m.failover.Action = m.cfg.Pending.Action
 			m.failover.TargetID = m.cfg.Pending.TargetID
+			m.failover.OpID = m.cfg.Pending.OpID
+			if m.cfg.Pending.Stage == "promote_sent" || m.cfg.Pending.Stage == "promote_uncertain" {
+				m.failover.Error = fmt.Sprintf("promotion outcome unknown (op %s): reconnect with standby to settle", m.cfg.Pending.OpID)
+			} else {
+				m.failover.Error = "unfinished failover transition: " + m.cfg.Pending.Stage
+			}
 		} else if m.cfg.Lease.HolderID != "" && m.cfg.Lease.HolderID != "primary" {
 			m.failover.State = "standby"
 			m.failover.TargetID = m.cfg.Lease.HolderID
 		}
+	} else if m.role == "standby" && m.autoWaitReason != "" {
+		m.failover.State = "uncertain"
+		m.failover.Action = "auto-promote"
+		m.failover.Error = m.autoWaitReason
 	}
 	return true
 }
@@ -244,6 +280,12 @@ func (m *haManager) saveLocalStateLocked() error {
 		PrimaryVotes:         m.primaryVotes,
 		SwitchTimings:        m.timings,
 		Drill:                m.drill,
+		Installed:            m.cloneInstalledLocked(),
+		LastOp:               func() *HALastOp { if m.lastOp == nil { return nil }; cp := *m.lastOp; return &cp }(),
+		LastClaimAt:          m.lastClaimAt,
+		LastClaimBootNS:      int64(m.lastClaimBoot),
+		AutoFailedSnapSHA:    m.autoFailedSnapSHA,
+		AutoWaitReason:       m.autoWaitReason,
 		ArbiterPolicyPending: m.arbiterPolicyPending,
 		UpdatedAt:            m.now(),
 	}

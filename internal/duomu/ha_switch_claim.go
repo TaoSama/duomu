@@ -28,7 +28,8 @@ import (
 //
 // The ID is never saved, so a restart of the standby voids it too.
 const (
-	haSwitchPath = "/api/ha/switch"
+	haSwitchPath  = "/api/ha/switch"
+	haInstallPath = "/api/ha/install"
 
 	haClaimTimeout = 10 * time.Second
 	haClaimValid   = 30 * time.Second
@@ -36,12 +37,13 @@ const (
 )
 
 var (
-	errHAStaleSwitch = errors.New("this belongs to an earlier switch")
-	errHAPeerTooOld  = errors.New("the standby has an older version and cannot confirm that an earlier request is void: update the standby first")
-	errHAOwnerLost   = errors.New("this standby was paired before, but the record of its primary is gone: see the runbook")
+	errHAStaleSwitch  = errors.New("this belongs to an earlier switch")
+	errHAPeerTooOld   = errors.New("the standby has an older version and cannot confirm that an earlier request is void: update the standby first")
+	errHAOwnerLost    = errors.New("this standby was paired before, but the record of its primary is gone: see the runbook")
 	errHAForeignSnap  = errors.New("the snapshot here is not from the primary of this standby: sync with that first")
 	errHAConfigLost   = errors.New("the record of the standby is missing or unreadable")
 	errHAStateUnknown = errors.New("the peer cannot prove its HA role because its local switch record is missing or unreadable")
+	errHARestarting   = errors.New("hub is restarting after database swap")
 )
 
 // haOwner is the primary that a standby obeys. Without an ID a person has
@@ -69,7 +71,16 @@ type haClaim struct {
 // know about votes, so it does not say that it writes only with them.
 type haClaimRequest struct {
 	haOwner
-	Votes bool `json:"votes"`
+	Votes        bool   `json:"votes"`
+	ContinueOpID string `json:"continue_op_id,omitempty"`
+	SettleOpID   string `json:"settle_op_id,omitempty"`
+	PrimaryEpoch uint64 `json:"primary_epoch,omitempty"`
+}
+
+type haClaimOpts struct {
+	ContinueOpID string
+	SettleOpID   string
+	PrimaryEpoch uint64
 }
 
 // haSwitchState is a hub answering a claim, or the undoing of its demotion.
@@ -81,10 +92,13 @@ type haSwitchState struct {
 	Latest bool   `json:"latest,omitempty"`
 	Hub    string `json:"hub,omitempty"` // which one it is, see identity
 	// Only with a vote: why it could not take over by itself, see blockedLocked.
-	Blocked       string   `json:"blocked,omitempty"`
-	BootLoadError string   `json:"boot_load_error,omitempty"`
-	Warnings      []string `json:"warnings,omitempty"`
-	Error         string   `json:"error,omitempty"`
+	Blocked       string              `json:"blocked,omitempty"`
+	BootLoadError string              `json:"boot_load_error,omitempty"`
+	Warnings      []string            `json:"warnings,omitempty"`
+	Error         string              `json:"error,omitempty"`
+	Installed     *HAInstalledReceipt `json:"installed,omitempty"`
+	HandoverOpID  string              `json:"handover_op_id,omitempty"`
+	SettledOpID   string              `json:"settled_op_id,omitempty"`
 }
 
 // HABootWait is why a primary does not take writes since its restart.
@@ -121,6 +135,10 @@ func (s *Server) haPeerClaimSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 	out, err := s.ensureHA().claimSwitch(primary)
 	if err != nil {
+		if errors.Is(err, errHARestarting) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": err.Error(), "code": "ha_restarting"})
+			return
+		}
 		writeHAError(w, err)
 		return
 	}
@@ -141,6 +159,9 @@ func (m *haManager) claimSwitch(primary haClaimRequest) (haSwitchState, error) {
 	if err != nil {
 		return haSwitchState{}, err
 	}
+	if m.restarting {
+		return haSwitchState{}, errHARestarting
+	}
 	if m.configLost || m.role == "unknown" {
 		return haSwitchState{
 			Role:  "unknown",
@@ -157,16 +178,45 @@ func (m *haManager) claimSwitch(primary haClaimRequest) (haSwitchState, error) {
 		return haSwitchState{}, haOwnedError{owner.Name}
 	}
 	votes := m.primaryVotes
+	prevInstalled := m.installed
+	prevClaimAt, prevClaimBoot := m.lastClaimAt, m.lastClaimBoot
 	m.cfg.Owner = &haOwner{ID: primary.ID, Name: primary.Name}
 	// Its answer to a probe may never get here. Only a probe sets this again, as a
 	// claim may come late.
 	m.primaryVotes = votes && primary.Votes
+	m.lastClaimAt = m.now()
+	m.lastClaimBoot = m.clock()
+	// Durably void any installed receipt unless this claim is explicitly
+	// continuing that exact unexpired operation at a non-superseded epoch.
+	if m.installed != nil {
+		keep := primary.ContinueOpID != "" &&
+			m.installed.State == "installed" &&
+			m.installed.OpID == primary.ContinueOpID &&
+			!m.receiptExpiredLocked(m.installed) &&
+			(primary.PrimaryEpoch == 0 || primary.PrimaryEpoch <= m.installed.Epoch)
+		if !keep {
+			m.installed = nil
+		}
+	}
 	if err := m.saveConfigLocked(); err != nil {
 		m.cfg.Owner, m.primaryVotes = owner, votes
+		m.installed = prevInstalled
+		m.lastClaimAt, m.lastClaimBoot = prevClaimAt, prevClaimBoot
 		return haSwitchState{}, fmt.Errorf("save the state: %w", err)
 	}
 	m.claim = haClaim{randomToken(), m.clock()}
 	m.notePrimaryContactLocked()
+	var handoverOpID, settledOpID string
+	if m.hasLatestLocked() && m.cfg.LastTransition != nil {
+		handoverOpID = m.cfg.LastTransition.OpID
+	}
+	if m.cfg.LastTransition != nil && m.cfg.LastTransition.Stage == "committed" {
+		settledOpID = m.cfg.LastTransition.OpID
+	}
+	var inst *HAInstalledReceipt
+	if m.installed != nil && m.installed.State == "installed" && !m.receiptExpiredLocked(m.installed) {
+		inst = m.cloneInstalledLocked()
+	}
 	return haSwitchState{
 		ID:            m.claim.id,
 		Role:          m.role,
@@ -175,6 +225,9 @@ func (m *haManager) claimSwitch(primary haClaimRequest) (haSwitchState, error) {
 		Hub:           self.ID,
 		BootLoadError: m.bootLoadErr,
 		Warnings:      append([]string(nil), m.loadWarnings...),
+		Installed:     inst,
+		HandoverOpID:  handoverOpID,
+		SettledOpID:   settledOpID,
 	}, nil
 }
 
@@ -189,8 +242,11 @@ func (m *haManager) forSwitch(id string, do func() error) error {
 	m.syncCommitMu.Lock()
 	defer m.syncCommitMu.Unlock()
 	m.mu.RLock()
-	last, owner := m.claim.id, m.cfg.Owner
+	last, owner, restarting := m.claim.id, m.cfg.Owner, m.restarting
 	m.mu.RUnlock()
+	if restarting {
+		return errHARestarting
+	}
 	if id != last || id == "" && owner != nil {
 		return errHAStaleSwitch
 	}
@@ -199,11 +255,22 @@ func (m *haManager) forSwitch(id string, do func() error) error {
 
 // askAsPrimary tells the standby which hub it is that asks.
 func (m *haManager) askAsPrimary(ctx context.Context, standby WarmStandby, path string, out any) error {
+	return m.askAsPrimaryOpts(ctx, standby, path, haClaimOpts{}, out)
+}
+
+func (m *haManager) askAsPrimaryOpts(ctx context.Context, standby WarmStandby, path string, opts haClaimOpts, out any) error {
 	self, err := m.identity()
 	if err != nil {
 		return err
 	}
-	err = m.callPeer(ctx, m.httpClient, standby, http.MethodPost, standby.URL+path, haClaimRequest{self, m.votesOn()}, out)
+	req := haClaimRequest{
+		haOwner:      self,
+		Votes:        m.votesOn(),
+		ContinueOpID: opts.ContinueOpID,
+		SettleOpID:   opts.SettleOpID,
+		PrimaryEpoch: opts.PrimaryEpoch,
+	}
+	err = m.callPeer(ctx, m.httpClient, standby, http.MethodPost, standby.URL+path, req, out)
 	if isPeerTooOld(err) {
 		return errHAPeerTooOld
 	}
@@ -214,8 +281,12 @@ func (m *haManager) askAsPrimary(ctx context.Context, standby WarmStandby, path 
 // on the way. A standby of an older version cannot rule those out, so there is
 // no switch with it.
 func (m *haManager) claimStandby(ctx context.Context, standby WarmStandby) (peer haSwitchState, err error) {
+	return m.claimStandbyWithOpts(ctx, standby, haClaimOpts{})
+}
+
+func (m *haManager) claimStandbyWithOpts(ctx context.Context, standby WarmStandby, opts haClaimOpts) (peer haSwitchState, err error) {
 	sent := m.clock()
-	if err := m.askAsPrimary(ctx, standby, haSwitchPath, &peer); err != nil {
+	if err := m.askAsPrimaryOpts(ctx, standby, haSwitchPath, opts, &peer); err != nil {
 		return haSwitchState{}, err
 	}
 	if peer.Role == "unknown" {

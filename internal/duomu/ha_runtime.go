@@ -203,18 +203,31 @@ func (s *Server) reloadFromHASnapshotWithSHA(snapPath, wantSHA string) error {
 }
 
 func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRouterSnapshot) error {
+	_, _, err := s.installHASnapshot(snapPath, wantSHA, router, false, time.Now(), false)
+	return err
+}
+
+// installHASnapshotForRestart verifies snapPath before touching live herd.db,
+// preserves the pre-swap DB, installs the router tree and herd.db, and either
+// leaves herd.db closed for an imminent syscall.Exec (when s.haReexec != nil)
+// or reloads in-process cleanly (when s.haReexec == nil in legacy unit tests).
+func (s *Server) installHASnapshotForRestart(snapPath, wantSHA string, router haRouterSnapshot, doubtDrafts bool, now time.Time) (prevDBPath string, warnings []string, err error) {
+	return s.installHASnapshot(snapPath, wantSHA, router, doubtDrafts, now, s.haReexec != nil)
+}
+
+func (s *Server) installHASnapshot(snapPath, wantSHA string, router haRouterSnapshot, doubtDrafts bool, now time.Time, forExec bool) (prevDBPath string, loadWarnings []string, retErr error) {
 	if s == nil || s.ha == nil {
-		return errors.New("server HA unavailable")
+		return "", nil, errors.New("server HA unavailable")
 	}
 	if strings.TrimSpace(snapPath) == "" {
-		return errors.New("snapshot path is empty")
+		return "", nil, errors.New("snapshot path is empty")
 	}
 	dataDir := s.dataDir
 	if dataDir == "" {
 		dataDir = s.ha.dataDir
 	}
 	if dataDir == "" {
-		return errors.New("data directory is empty")
+		return "", nil, errors.New("data directory is empty")
 	}
 
 	// Stop active background loops and drain in-flight HTTP business writes.
@@ -234,19 +247,19 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 	watch := &s.ha.watch
 	watch.lap("stop_tasks")
 	if _, err := statLocalRegularFile(snapPath); err != nil {
-		return fmt.Errorf("verify snapshot file before install: %w", err)
+		return "", nil, fmt.Errorf("verify snapshot file before install: %w", err)
 	}
 	known, checked := s.ha.justChecked(snapPath)
 	if !checked {
 		if err := verifySQLiteQuickCheck(ctx, snapPath); err != nil {
-			return fmt.Errorf("verify snapshot before install: %w", err)
+			return "", nil, fmt.Errorf("verify snapshot before install: %w", err)
 		}
 	}
 	watch.lap("check")
 
 	realDir, err := evalExistingOrCreateDir(dataDir)
 	if err != nil {
-		return err
+		return "", nil, err
 	}
 
 	// Keep the controller registered with the HTTP mux. Drain ongoing KB
@@ -255,13 +268,13 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		p.mu.Lock()
 		defer p.mu.Unlock()
 		if err := p.prepareHASnapshot(ctx, snapPath); err != nil {
-			return fmt.Errorf("verify knowledge-base placement: %w", err)
+			return "", nil, fmt.Errorf("verify knowledge-base placement: %w", err)
 		}
 	}
 
 	// Ensure the pre-swap backup directory is safe before touching the live DB.
 	if _, err := ensureNoSymlinkSubdir(realDir, haPrevDBDir); err != nil {
-		return fmt.Errorf("prepare pre-swap database directory: %w", err)
+		return "", nil, fmt.Errorf("prepare pre-swap database directory: %w", err)
 	}
 
 	// Close any lingering live-copy read transaction so TRUNCATE checkpointing
@@ -273,7 +286,6 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		preSwapPrevDir    string
 		preSwapBackupPath string
 		swapCommitted     bool
-		loadWarnings      []string
 	)
 	defer func() {
 		if !swapCommitted && preSwapBackupPath != "" {
@@ -284,7 +296,7 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 	// Pre-verify candidate DB tables BEFORE checkpointing/closing or touching
 	// the live herd.db so a bad copy can never replace a good one.
 	if _, err := verifyInstallableDB(ctx, snapPath); err != nil {
-		return fmt.Errorf("verify candidate herd.db before install: %w", err)
+		return "", nil, fmt.Errorf("verify candidate herd.db before install: %w", err)
 	}
 
 	var preSwapDB *sql.DB
@@ -299,10 +311,10 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 	if requirePreSwapDB {
 		fi, statErr := os.Lstat(dbPath)
 		if statErr != nil {
-			return fmt.Errorf("pre-swap herd.db unavailable: %w", statErr)
+			return "", nil, fmt.Errorf("pre-swap herd.db unavailable: %w", statErr)
 		}
 		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
-			return fmt.Errorf("refusing non-regular pre-swap database %q", dbPath)
+			return "", nil, fmt.Errorf("refusing non-regular pre-swap database %q", dbPath)
 		}
 	}
 	if !backfillIdle {
@@ -310,14 +322,14 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		preSwapPrevDir, preSwapBackupPath, err = preservePreSwapDBVacuum(vCtx, realDir, dbPath, requirePreSwapDB)
 		vCancel()
 		if err != nil {
-			return fmt.Errorf("preserve pre-swap herd.db: %w", err)
+			return "", nil, fmt.Errorf("preserve pre-swap herd.db: %w", err)
 		}
 	} else if preSwapDB != nil {
 		cpCtx, cpCancel := context.WithTimeout(ctx, 10*time.Second)
 		res, cpErr := walCheckpointCtx(cpCtx, preSwapDB, "TRUNCATE")
 		cpCancel()
 		if cpErr != nil {
-			return fmt.Errorf("checkpoint pre-swap herd.db: %w", cpErr)
+			return "", nil, fmt.Errorf("checkpoint pre-swap herd.db: %w", cpErr)
 		}
 		if res.Busy != 0 || res.Checkpointed < res.Log {
 			// A concurrent reader prevented WAL truncation; fall back to VACUUM INTO
@@ -326,7 +338,7 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 			preSwapPrevDir, preSwapBackupPath, err = preservePreSwapDBVacuum(vCtx, realDir, dbPath, requirePreSwapDB)
 			vCancel()
 			if err != nil {
-				return fmt.Errorf("checkpoint pre-swap herd.db incomplete (busy=%d log=%d checkpointed=%d) and vacuum fallback failed: %w", res.Busy, res.Log, res.Checkpointed, err)
+				return "", nil, fmt.Errorf("checkpoint pre-swap herd.db incomplete (busy=%d log=%d checkpointed=%d) and vacuum fallback failed: %w", res.Busy, res.Log, res.Checkpointed, err)
 			}
 		}
 	}
@@ -338,7 +350,7 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		defer unlock()
 		if err := installHARouterTree(ctx, realDir, router.data, router.origin); err != nil {
 			s.ha.rejectRouterSnapshot(err)
-			return fmt.Errorf("install router: %w", err)
+			return "", nil, fmt.Errorf("install router: %w", err)
 		}
 	}
 	watch.lap("router")
@@ -395,6 +407,7 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 			return err
 		}
 		swapCommitted = true
+		prevDBPath = backupPath
 		if prevDir != "" {
 			prunePreSwapDBs(prevDir, haPrevDBKeep)
 		}
@@ -434,20 +447,34 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 				return err
 			}
 		}
+		if doubtDrafts {
+			if err := doubtUnsentDraftsOnPath(ctx, tmpPath, now); err != nil {
+				return fmt.Errorf("mark drafts of the lost hub: %w", err)
+			}
+		}
 		var verifyErr error
 		loadWarnings, verifyErr = verifyInstallableDB(ctx, tmpPath)
 		return verifyErr
 	}); err != nil {
-		return fmt.Errorf("install restored herd.db: %w", err)
+		return "", nil, fmt.Errorf("install restored herd.db: %w", err)
 	}
 	s.ha.setLoadWarnings(loadWarnings)
 	watch.lap("check_copy")
+	if forExec {
+		// Release the live lock cleanly before syscall.Exec; the newly exec'd
+		// process will open and load herd.db through the normal startup path.
+		if oldSup := s.sup; oldSup != nil {
+			oldSup.endLifetime()
+			oldSup.releaseHubLiveLock()
+		}
+		return prevDBPath, loadWarnings, nil
+	}
 	defer watch.lap("load")
 
 	if oldSup := s.sup; oldSup != nil {
 		newSup, err := newSuper(s, realDir)
 		if err != nil {
-			return fmt.Errorf("reload super from snapshot: %w", err)
+			return prevDBPath, loadWarnings, fmt.Errorf("reload super from snapshot: %w", err)
 		}
 		s.setSuper(newSup)
 		oldSup.endLifetime()
@@ -455,42 +482,53 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		oldSup.releaseHubLiveLock()
 		if p := s.kbPlacement; p != nil {
 			if err := p.reloadHAPlacement(newSup); err != nil {
-				return fmt.Errorf("reload knowledge-base placement: %w", err)
+				return prevDBPath, loadWarnings, fmt.Errorf("reload knowledge-base placement: %w", err)
 			}
 		}
 		if s.ext != nil {
-			s.ext.reloadFromDB(newSup)
+			newExt, extWarn, extErr := newExtHostChecked(s, newSup, realDir)
+			if extErr != nil {
+				s.ha.setBootLoadError(extErr)
+				return prevDBPath, loadWarnings, fmt.Errorf("reload extensions from snapshot: %w", extErr)
+			}
+			s.ext = newExt
 			newSup.wb.ext = s.ext
 			newSup.reconcileStaleConvErrors()
+			if len(extWarn) > 0 {
+				loadWarnings = extWarn
+				s.ha.setLoadWarnings(extWarn)
+			}
 		}
 		s.ha.mu.Lock()
 		s.ha.db = newSup.db
+		s.ha.bootLoadErr = ""
 		s.ha.mu.Unlock()
 		if s.auths != nil {
 			if err := s.auths.reloadFromDB(newSup.db); err != nil {
-				return fmt.Errorf("reload auths: %w", err)
+				return prevDBPath, loadWarnings, fmt.Errorf("reload auths: %w", err)
 			}
 		}
 		if s.herdr != nil {
 			loadAgentNames(newSup.db, s.herdr)
 			loadAgentRuns(newSup.db, s.herdr)
 		}
-		return nil
+		return prevDBPath, loadWarnings, nil
 	}
 
 	newDB, err := openDB(dbPath)
 	if err != nil {
-		return fmt.Errorf("reopen herd.db: %w", err)
+		return prevDBPath, loadWarnings, fmt.Errorf("reopen herd.db: %w", err)
 	}
 	s.ha.mu.Lock()
 	s.ha.db = newDB
+	s.ha.bootLoadErr = ""
 	s.ha.mu.Unlock()
 	if s.auths != nil {
 		if err := s.auths.reloadFromDB(newDB); err != nil {
-			return fmt.Errorf("reload auths: %w", err)
+			return prevDBPath, loadWarnings, fmt.Errorf("reload auths: %w", err)
 		}
 	}
-	return nil
+	return prevDBPath, loadWarnings, nil
 }
 
 // evalExistingOrCreateDir creates baseDir if needed and returns its

@@ -176,6 +176,19 @@ func serve() {
 		PeerToken:    strings.TrimSpace(*haToken),
 		LeaseURL:     strings.TrimSpace(*leaseURL),
 	})
+	srv.haReexec = func(reason string) {
+		exe, err := executablePath()
+		if err != nil {
+			log.Printf("ha: locate executable for restart (%s): %v", reason, err)
+			os.Exit(1)
+		}
+		srv.beginRestart("ha_switch")
+		clearServiceReady(dir, "hub")
+		log.Printf("ha: restarting in place after database swap (%s)", reason)
+		err = syscall.Exec(exe, os.Args, append(os.Environ(), updatedEnv+"=1"))
+		log.Printf("ha: exec after database swap (%s) failed: %v", reason, err)
+		os.Exit(1)
+	}
 	if extLoadErr != nil {
 		srv.ha.setBootLoadError(extLoadErr)
 	} else if len(extWarnings) > 0 {

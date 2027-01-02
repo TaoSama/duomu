@@ -173,6 +173,12 @@ func (m *haManager) resumeDrill(ctx context.Context) {
 	}
 	if d.Stage == haDrillGo { // it may have come to nothing, or half way
 		m.setDrill(func(d *HADrill) { m.drillLeftLocked(d, false) })
+	} else if d.Stage == haDrillBack && m.AcceptsBusinessWrites() {
+		// Failback completed across an in-place exec and resumed before resumeDrill.
+		m.setDrill(func(d *HADrill) {
+			d.Stage, d.RetryFrom = haDrillCheckBack, time.Time{}
+			d.BackMS = m.timings["failback"].StoppedMS
+		})
 	}
 	go m.runDrill(ctx)
 }
@@ -202,7 +208,7 @@ func (m *haManager) runDrill(ctx context.Context) {
 }
 
 func (m *haManager) drillGo(ctx context.Context) HADrill {
-	_, err := m.triggerFailover(ctx, "drill", true, nil)
+	_, err := m.triggerFailoverWithOp(ctx, "drill", "", true, nil, nil)
 	if err != nil {
 		log.Printf("ha: the drill did not get to the standby: %v", err)
 	}
@@ -225,6 +231,12 @@ func (m *haManager) drillLeftLocked(d *HADrill, there bool) {
 // drillBack prepares the way back while the drill checks the standby and stays,
 // so the data has been sent by then.
 func (m *haManager) drillBack(ctx context.Context) HADrill {
+	if m.AcceptsBusinessWrites() {
+		return m.setDrill(func(d *HADrill) {
+			d.Stage, d.RetryFrom = haDrillCheckBack, time.Time{}
+			d.BackMS = m.timings["failback"].StoppedMS
+		})
+	}
 	checkCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	ready := make(chan struct{})
@@ -232,7 +244,7 @@ func (m *haManager) drillBack(ctx context.Context) HADrill {
 		defer close(ready)
 		m.drillCheckAndStay(checkCtx)
 	}()
-	_, err := m.triggerFailover(ctx, "failback", true, ready)
+	_, err := m.triggerFailoverWithOp(ctx, "failback", "", true, ready, nil)
 	cancel()
 	<-ready
 	if m.AcceptsBusinessWrites() {
