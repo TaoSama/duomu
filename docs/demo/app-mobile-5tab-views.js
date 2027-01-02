@@ -249,17 +249,24 @@ duomuApp.register(function* (shared) {
     else if (act === "logout") (0, shared.$)("#logout")?.click();
   });
 
+  let todayMetaFmt = {}, todayMetaTz = "";
+  function formatTodayMeta(now) {
+    const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+    if (tz !== todayMetaTz) { todayMetaFmt = {}; todayMetaTz = tz; }
+    const locale = globalThis.DuomuI18n?.isEn?.() ? "en-US" : "zh-CN";
+    const fmt = todayMetaFmt[locale] || (todayMetaFmt[locale] = new Intl.DateTimeFormat(locale, {
+      month: "long", day: "numeric", weekday: "short",
+    }));
+    return fmt.format(now);
+  }
+
   function renderTodayFallback() {
     if (!todayBody) return;
     const headTitle = (0, shared.$)("#v-today > .d-head .d-name");
     const headMeta = (0, shared.$)("#v-today > .d-head .d-meta");
     if (headTitle) headTitle.textContent = t("mob.todayTitle", "今日");
     if (headMeta) {
-      const now = new Date();
-      const fmt = new Intl.DateTimeFormat(globalThis.DuomuI18n?.isEn?.() ? "en-US" : "zh-CN", {
-        month: "long", day: "numeric", weekday: "short",
-      });
-      headMeta.textContent = fmt.format(now);
+      headMeta.textContent = formatTodayMeta(new Date());
     }
 
     const pending = [];

@@ -1,5 +1,20 @@
 (() => {
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
+  const triageDateFmt = new Map();
+  let triageDateTz = "";
+  const formatTriageDate = (at) => {
+    const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+    if (tz !== triageDateTz) { triageDateFmt.clear(); triageDateTz = tz; }
+    const locale = globalThis.DuomuI18n?.locale?.() || "zh-CN";
+    let fmt = triageDateFmt.get(locale);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat(locale, {
+        month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+      });
+      triageDateFmt.set(locale, fmt);
+    }
+    return fmt.format(at);
+  };
   const hour = 60 * 60 * 1000;
   const validID = (id) => /^[a-z0-9-]+$/.test(id || "");
 
@@ -169,9 +184,7 @@
     const assistant = () => $("#wb-assistant");
     const snooze = () => $("#wb-snooze");
     const answers = mountAnswers({ api, $, esc });
-    const formatDate = (at) => new Intl.DateTimeFormat(globalThis.DuomuI18n?.locale?.() || "zh-CN", {
-      month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-    }).format(at);
+    const formatDate = formatTriageDate;
 
     const failed = (err) => toast(globalThis.DuomuI18n?.localizeServerError?.(err) ?? err.message, "attn");
 

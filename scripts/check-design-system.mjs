@@ -24,6 +24,12 @@ const VIEWPORT_HEIGHT_PROPERTIES = new Set([
   "block-size",
   "min-block-size",
   "max-block-size",
+  "flex",
+  "flex-basis",
+  "grid",
+  "grid-template",
+  "grid-template-rows",
+  "grid-auto-rows",
 ]);
 const TOUCH_SIZE = /\b44px\b/i;
 const MOBILE_MAX_WIDTH_PX = 760;
@@ -289,7 +295,8 @@ export function findBareViewportHeights(source, file = "fixture.css") {
     const match = statement.slice(leading).match(/^([a-zA-Z-]+)\s*:\s*([\s\S]*?)\s*$/);
     if (!match) return;
     const property = match[1].toLowerCase();
-    if (!VIEWPORT_HEIGHT_PROPERTIES.has(property)) return;
+    const isCustomHeightVar = property.startsWith("--") && property !== "--vh";
+    if (!VIEWPORT_HEIGHT_PROPERTIES.has(property) && !isCustomHeightVar) return;
     const value = match[2].trim().replace(/\s+/g, " ");
     // Strip valid var(--vh, 100vh/100dvh) fallbacks and keyboard-lift delta math (100dvh - var(--vh)).
     const stripped = value

@@ -76,11 +76,23 @@ duomuApp.register(function* (shared) {
     return tx("tsearch.badgeAssistant", "回答");
   }
 
-  const FALLBACK_TIME = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const fallbackTime = (() => {
+    let fmt, fmtTz = "";
+    return (n) => {
+      const d = new Date(n);
+      if (isNaN(d)) return "Invalid Date";
+      const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+      if (!fmt || fmtTz !== tz) {
+        fmtTz = tz;
+        fmt = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      }
+      return fmt.format(d);
+    };
+  })();
   function formatTurnTime(ms) {
     const n = Number(ms || 0);
     if (!n) return "";
-    return typeof shared.sepTime === "function" ? (0, shared.sepTime)(n) : FALLBACK_TIME.format(new Date(n));
+    return typeof shared.sepTime === "function" ? (0, shared.sepTime)(n) : fallbackTime(n);
   }
 
   // Highlight text nodes inside a rendered Markdown container without breaking HTML tags.

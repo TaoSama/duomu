@@ -66,7 +66,7 @@ func collectDirStringConsts(files []*ast.File) map[string]string {
 	return consts
 }
 
-func resolveGuardedWriteMethod(expr ast.Expr, consts map[string]string) (string, bool) {
+func resolveGuardedWriteMethod(expr ast.Expr, consts map[string]string, isShadowed func(string) bool) (string, bool) {
 	switch v := expr.(type) {
 	case *ast.BasicLit:
 		if v.Kind == token.STRING {
@@ -77,6 +77,9 @@ func resolveGuardedWriteMethod(expr ast.Expr, consts map[string]string) (string,
 			}
 		}
 	case *ast.Ident:
+		if isShadowed(v.Name) {
+			return "", false
+		}
 		if s, ok := consts[v.Name]; ok {
 			if _, ok := guardedHerdrWriteMethods[s]; ok {
 				return s, true
@@ -91,23 +94,189 @@ func isWritePaneCall(call *ast.CallExpr) bool {
 	return ok && sel.Sel.Name == "writePane"
 }
 
+func addFieldListNames(scope map[string]bool, list *ast.FieldList) {
+	if list == nil {
+		return
+	}
+	for _, f := range list.List {
+		for _, id := range f.Names {
+			if id.Name != "_" {
+				scope[id.Name] = true
+			}
+		}
+	}
+}
+
+func addShortDeclNames(scope map[string]bool, exprs []ast.Expr) {
+	for _, e := range exprs {
+		if id, ok := e.(*ast.Ident); ok && id.Name != "_" {
+			scope[id.Name] = true
+		}
+	}
+}
+
 func checkHerdrWritesInFile(fset *token.FileSet, file *ast.File, rel string, consts map[string]string) []herdrWriteViolation {
 	var out []herdrWriteViolation
+	var scopes []map[string]bool
+
+	pushScope := func() map[string]bool {
+		s := map[string]bool{}
+		scopes = append(scopes, s)
+		return s
+	}
+	popScope := func() {
+		scopes = scopes[:len(scopes)-1]
+	}
+	curScope := func() map[string]bool {
+		if len(scopes) == 0 {
+			return nil
+		}
+		return scopes[len(scopes)-1]
+	}
+	isShadowed := func(name string) bool {
+		for i := len(scopes) - 1; i >= 0; i-- {
+			if scopes[i][name] {
+				return true
+			}
+		}
+		return false
+	}
+
 	var walk func(n ast.Node, insideWritePane bool)
 	walk = func(n ast.Node, insideWritePane bool) {
 		if n == nil {
 			return
 		}
-		if call, ok := n.(*ast.CallExpr); ok {
-			if isWritePaneCall(call) {
-				for _, arg := range call.Args {
+		switch x := n.(type) {
+		case *ast.FuncDecl:
+			s := pushScope()
+			addFieldListNames(s, x.Recv)
+			if x.Type != nil {
+				addFieldListNames(s, x.Type.Params)
+				addFieldListNames(s, x.Type.Results)
+			}
+			walk(x.Body, insideWritePane)
+			popScope()
+			return
+		case *ast.FuncLit:
+			s := pushScope()
+			if x.Type != nil {
+				addFieldListNames(s, x.Type.Params)
+				addFieldListNames(s, x.Type.Results)
+			}
+			walk(x.Body, insideWritePane)
+			popScope()
+			return
+		case *ast.BlockStmt:
+			pushScope()
+			for _, stmt := range x.List {
+				walk(stmt, insideWritePane)
+			}
+			popScope()
+			return
+		case *ast.IfStmt:
+			pushScope()
+			walk(x.Init, insideWritePane)
+			walk(x.Cond, insideWritePane)
+			walk(x.Body, insideWritePane)
+			walk(x.Else, insideWritePane)
+			popScope()
+			return
+		case *ast.ForStmt:
+			pushScope()
+			walk(x.Init, insideWritePane)
+			walk(x.Cond, insideWritePane)
+			walk(x.Post, insideWritePane)
+			walk(x.Body, insideWritePane)
+			popScope()
+			return
+		case *ast.RangeStmt:
+			s := pushScope()
+			walk(x.X, insideWritePane)
+			if x.Tok == token.DEFINE {
+				addShortDeclNames(s, []ast.Expr{x.Key, x.Value})
+			} else {
+				walk(x.Key, insideWritePane)
+				walk(x.Value, insideWritePane)
+			}
+			walk(x.Body, insideWritePane)
+			popScope()
+			return
+		case *ast.SwitchStmt:
+			pushScope()
+			walk(x.Init, insideWritePane)
+			walk(x.Tag, insideWritePane)
+			walk(x.Body, insideWritePane)
+			popScope()
+			return
+		case *ast.TypeSwitchStmt:
+			pushScope()
+			walk(x.Init, insideWritePane)
+			walk(x.Assign, insideWritePane)
+			walk(x.Body, insideWritePane)
+			popScope()
+			return
+		case *ast.CaseClause:
+			pushScope()
+			for _, e := range x.List {
+				walk(e, insideWritePane)
+			}
+			for _, stmt := range x.Body {
+				walk(stmt, insideWritePane)
+			}
+			popScope()
+			return
+		case *ast.CommClause:
+			pushScope()
+			walk(x.Comm, insideWritePane)
+			for _, stmt := range x.Body {
+				walk(stmt, insideWritePane)
+			}
+			popScope()
+			return
+		case *ast.AssignStmt:
+			for _, rhs := range x.Rhs {
+				walk(rhs, insideWritePane)
+			}
+			if x.Tok == token.DEFINE {
+				if s := curScope(); s != nil {
+					addShortDeclNames(s, x.Lhs)
+				}
+			} else {
+				for _, lhs := range x.Lhs {
+					walk(lhs, insideWritePane)
+				}
+			}
+			return
+		case *ast.DeclStmt:
+			if gen, ok := x.Decl.(*ast.GenDecl); ok && (gen.Tok == token.VAR || gen.Tok == token.CONST) {
+				s := curScope()
+				for _, spec := range gen.Specs {
+					if vs, ok := spec.(*ast.ValueSpec); ok {
+						for _, val := range vs.Values {
+							walk(val, insideWritePane)
+						}
+						if s != nil {
+							for _, id := range vs.Names {
+								if id.Name != "_" {
+									s[id.Name] = true
+								}
+							}
+						}
+					}
+				}
+				return
+			}
+		case *ast.CallExpr:
+			if isWritePaneCall(x) {
+				for _, arg := range x.Args {
 					walk(arg, true)
 				}
 				return
 			}
-			if sel, ok := call.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Call" || sel.Sel.Name == "call") && len(call.Args) >= 2 {
-				if method, guarded := resolveGuardedWriteMethod(call.Args[1], consts); guarded && !insideWritePane {
-					pos := fset.Position(call.Pos())
+			if sel, ok := x.Fun.(*ast.SelectorExpr); ok && (sel.Sel.Name == "Call" || sel.Sel.Name == "call") && len(x.Args) >= 2 {
+				if method, guarded := resolveGuardedWriteMethod(x.Args[1], consts, isShadowed); guarded && !insideWritePane {
+					pos := fset.Position(x.Pos())
 					out = append(out, herdrWriteViolation{
 						file:   rel,
 						line:   pos.Line,
@@ -117,6 +286,7 @@ func checkHerdrWritesInFile(fset *token.FileSet, file *ast.File, rel string, con
 				}
 			}
 		}
+
 		ast.Inspect(n, func(child ast.Node) bool {
 			if child == nil || child == n {
 				return true
@@ -137,7 +307,7 @@ func findDirectHerdrWrites(root string) ([]herdrWriteViolation, error) {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case ".git", ".claude", "vendor", "node_modules", "dist", "docs", "web":
+			case ".git", ".claude", "vendor", "node_modules", "dist", "docs", "web", "testdata":
 				return filepath.SkipDir
 			}
 			return nil
@@ -259,11 +429,14 @@ func bad(ctx context.Context, x *h) {
 		}
 	})
 
-	t.Run("allows guarded writePane calls and read-only RPCs", func(t *testing.T) {
+	t.Run("allows guarded writePane calls, read-only RPCs, testdata, and shadowed local names", func(t *testing.T) {
 		root := writeFiles(t, map[string]string{
+			"pkg/consts.go": `package sample
+const sendKeysMethod = "pane.send_keys"
+const sendTextMethod = "pane.send_text"
+`,
 			"pkg/good.go": `package sample
 import "context"
-const sendKeysMethod = "pane.send_keys"
 type h struct{}
 func (x *h) Call(ctx context.Context, method string, params any, out any) error { return nil }
 func (x *h) writePane(ctx context.Context, id string, fn func() error) error { return fn() }
@@ -276,12 +449,27 @@ func good(ctx context.Context, x *h) error {
 		return x.Call(ctx, "pane.close", nil, nil)
 	})
 }
+func shadowedParam(ctx context.Context, x *h, sendTextMethod string) {
+	_ = x.Call(ctx, sendTextMethod, nil, nil)
+}
+func shadowedLocal(ctx context.Context, x *h) {
+	sendTextMethod := "pane.list"
+	_ = x.Call(ctx, sendTextMethod, nil, nil)
+	{
+		const sendKeysMethod = "pane.capture"
+		_ = x.Call(ctx, sendKeysMethod, nil, nil)
+	}
+}
 `,
 			"pkg/sample_test.go": `package sample
 import "context"
 func testOnly(ctx context.Context, x *h) {
 	_ = x.Call(ctx, "pane.close", nil, nil)
 }
+`,
+			"pkg/testdata/fixture.go": `package fixture
+// Intentionally direct call and non-building fixture in Go testdata must be skipped.
+func fixture() { x.Call(ctx, "pane.close", nil, nil)
 `,
 		})
 		violations, err := findDirectHerdrWrites(root)

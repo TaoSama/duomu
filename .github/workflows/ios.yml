@@ -41,6 +41,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check public-repo comments
+        run: node scripts/check-public-comments.mjs
+
       - name: Select Xcode and enforce minimum Xcode and iOS SDK versions
         shell: bash
         env:

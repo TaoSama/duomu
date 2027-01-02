@@ -18,8 +18,14 @@
   const statusIcon = { ok: "circle-check", bad: "circle-x", warn: "triangle-alert", skip: "circle-dot", run: "loader-circle", off: "wifi-off" };
   const checkStates = new Set(["ok", "bad", "warn", "skip"]);
   const icon = (name) => window.duomuIcons.svg(name);
+  const tzKey = () => `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
   const reportStampFmt = new Map();
+  let reportStampTz = "";
   const formatReportStamp = (at) => {
+    const d = new Date(at);
+    if (isNaN(d)) return "Invalid Date";
+    const tz = tzKey();
+    if (tz !== reportStampTz) { reportStampFmt.clear(); reportStampTz = tz; }
     const loc = globalThis.DuomuI18n?.locale?.() || undefined;
     const key = loc || "";
     let fmt = reportStampFmt.get(key);
@@ -30,16 +36,20 @@
       });
       reportStampFmt.set(key, fmt);
     }
-    return fmt.format(new Date(at));
+    return fmt.format(d);
   };
-  const clockFmt = {};
+  let clockFmt = {}, clockTz = "";
   const clock = (at) => {
+    const d = new Date(at);
+    if (isNaN(d)) return "Invalid Date";
+    const tz = tzKey();
+    if (tz !== clockTz) { clockFmt = {}; clockTz = tz; }
     const en = !!globalThis.DuomuI18n?.isEn?.();
     const key = en ? "en" : "zh";
     const fmt = clockFmt[key] || (clockFmt[key] = new Intl.DateTimeFormat(en ? "en-US" : "zh-CN", {
       hour: "2-digit", minute: "2-digit", hourCycle: "h23",
     }));
-    return fmt.format(new Date(at));
+    return fmt.format(d);
   };
   const normalizeSub = (id, sub) => (id === "proxy" && sub === "Collie 进程的代理环境") ? "Duomu 进程的代理环境" : sub;
   const normalizeEvidence = (id, evidence) => (id === "heartbeat" && Array.isArray(evidence))

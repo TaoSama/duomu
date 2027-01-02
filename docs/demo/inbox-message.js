@@ -2,6 +2,19 @@
   const { esc, createRenderer } = window.duomuMarkdown;
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const loc = () => globalThis.DuomuI18n?.locale?.() || "zh-CN";
+  const dateFmtCache = new Map();
+  let dateFmtTz = "";
+  function getDateFmt(locale, key, opts) {
+    const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+    if (tz !== dateFmtTz) { dateFmtCache.clear(); dateFmtTz = tz; }
+    const cacheKey = `${locale}|${key}`;
+    let fmt = dateFmtCache.get(cacheKey);
+    if (!fmt) {
+      fmt = new Intl.DateTimeFormat(locale, opts);
+      dateFmtCache.set(cacheKey, fmt);
+    }
+    return fmt;
+  }
   const markdown = createRenderer({ externalContent: true, detectCodeLang: () => null });
   const marks = { bold: "strong", italic: "em", underline: "u", strike: "s" };
   const FAILED_POSTER_MAX = 256;
@@ -195,13 +208,14 @@
     const d = new Date(iso);
     if (!Number.isFinite(+d)) return null;
     const now = new Date();
-    const shortOpts = d.getFullYear() === now.getFullYear()
+    const sameYear = d.getFullYear() === now.getFullYear();
+    const shortOpts = sameYear
       ? { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
       : { year: "numeric", month: "numeric", day: "numeric" };
     const fullOpts = { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
     const locale = loc();
-    const short = new Intl.DateTimeFormat(locale, shortOpts).format(d);
-    const full = new Intl.DateTimeFormat(locale, fullOpts).format(d);
+    const short = getDateFmt(locale, sameYear ? "linkShort" : "linkYear", shortOpts).format(d);
+    const full = getDateFmt(locale, "linkFull", fullOpts).format(d);
     const label = tx("im.updatedAt", "更新于 {time}", { time: full });
     return { short, full, label };
   }
@@ -484,7 +498,7 @@
       const opts = withWeekday
         ? { month: "numeric", day: "numeric", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
         : { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
-      return new Intl.DateTimeFormat(loc(), opts).format(date);
+      return getDateFmt(loc(), withWeekday ? "evWd" : "evPlain", opts).format(date);
     };
     const start = format(view.start, view.all_day, true);
     if (!start) return "";
@@ -493,7 +507,7 @@
       sDate.getFullYear() === eDate.getFullYear() && sDate.getMonth() === eDate.getMonth() && sDate.getDate() === eDate.getDate();
     const end = view.end
       ? (sameDay && !view.all_day
-        ? new Intl.DateTimeFormat(loc(), { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(eDate)
+        ? getDateFmt(loc(), "evHHMM", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(eDate)
         : format(view.end, view.all_day, false))
       : "";
     const clock = window.duomuIcons?.svg ? window.duomuIcons.svg("clock") : "";

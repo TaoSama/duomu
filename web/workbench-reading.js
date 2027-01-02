@@ -6,6 +6,23 @@
   const { dayLabel, readingDay } = window.duomuTime;
   const tx = (k, zh, vars) => globalThis.DuomuI18n?.t(k, vars, zh) ?? (vars ? String(zh).replace(/\{(\w+)\}/g, (_, n) => vars[n] ?? "") : zh);
   const locale = () => globalThis.DuomuI18n?.locale?.() || "zh-CN";
+  const numFmtCache = new Map();
+  const NUM_OPTS = {
+    sci: { notation: "scientific", maximumSignificantDigits: 3 },
+    small: { maximumSignificantDigits: 2 },
+    std: { maximumFractionDigits: 2 },
+    compact: { notation: "compact", maximumFractionDigits: 1 },
+  };
+  function getNumFmt(kind) {
+    const loc = locale();
+    const key = `${loc}|${kind}`;
+    let fmt = numFmtCache.get(key);
+    if (!fmt) {
+      fmt = new Intl.NumberFormat(loc, NUM_OPTS[kind]);
+      numFmtCache.set(key, fmt);
+    }
+    return fmt;
+  }
   const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
   const STALE_AFTER = 6 * HOUR;
   const COMPACT_FROM = 100_000, HUGE = 1e15, TINY = 1e-6; // beyond them a number is written as a power of ten
@@ -31,11 +48,11 @@
     const [, head, of = "", unit] = match;
     const n = Number(head.replaceAll(",", ""));
     if (of) return { number: head + of, unit };
-    const size = Math.abs(n), format = (options) => new Intl.NumberFormat(locale(), options).format(n);
-    if (size && (size < TINY || size >= HUGE)) return { number: format({ notation: "scientific", maximumSignificantDigits: 3 }), unit };
-    if (size && size < 0.01) return { number: format({ maximumSignificantDigits: 2 }), unit };
-    if (size < COMPACT_FROM) return { number: format({ maximumFractionDigits: 2 }), unit };
-    const parts = new Intl.NumberFormat(locale(), { notation: "compact", maximumFractionDigits: 1 }).formatToParts(n);
+    const size = Math.abs(n);
+    if (size && (size < TINY || size >= HUGE)) return { number: getNumFmt("sci").format(n), unit };
+    if (size && size < 0.01) return { number: getNumFmt("small").format(n), unit };
+    if (size < COMPACT_FROM) return { number: getNumFmt("std").format(n), unit };
+    const parts = getNumFmt("compact").formatToParts(n);
     const scale = parts.filter((part) => part.type === "compact").map((part) => part.value).join("");
     return { number: parts.filter((part) => part.type !== "compact").map((part) => part.value).join("").trim(), unit: [scale, unit].filter(Boolean).join(" ") };
   }

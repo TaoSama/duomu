@@ -18,10 +18,14 @@
   const RING = { doing: 0.55, ready: 0.3 };
   const CUE_MAX = 8;
   const SUMMARY_MAX = 64;
-  const runDateFmt = {};
-  const runDateFormatter = (en) => {
+  let runDateFmt = {}, runDateTz = "";
+  const formatRunDate = (en, d) => {
+    if (isNaN(d)) return "Invalid Date";
+    const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+    if (tz !== runDateTz) { runDateFmt = {}; runDateTz = tz; }
     const key = en ? "en" : "zh";
-    return runDateFmt[key] || (runDateFmt[key] = new Intl.DateTimeFormat(en ? "en" : "zh-CN", { dateStyle: "medium" }));
+    const fmt = runDateFmt[key] || (runDateFmt[key] = new Intl.DateTimeFormat(en ? "en" : "zh-CN", { dateStyle: "medium" }));
+    return fmt.format(d);
   };
 
   // The color a topic's name hashes to (the hub's FNV-1a), used as fallback
@@ -506,8 +510,7 @@
       const at = showDates && validTime(e.at);
       if (at && at.toDateString() !== day) {
         day = at.toDateString();
-        const fmt = runDateFormatter(!!globalThis.DuomuI18n?.isEn?.());
-        html += `<time class="pt-run-date" datetime="${esc(e.at)}">${esc(fmt.format(at))}</time>`;
+        html += `<time class="pt-run-date" datetime="${esc(e.at)}">${esc(formatRunDate(!!globalThis.DuomuI18n?.isEn?.(), at))}</time>`;
       }
       if (e.role === "event") {
         const toneCls = { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";

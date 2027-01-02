@@ -4,85 +4,176 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 const CODE_EXTS = new Set([".go", ".js", ".mjs", ".css", ".kt", ".swift", ".py"]);
-const SKIP_DIRS = new Set([".git", ".claude", "bin", "dist", "docs", "node_modules", "vendor"]);
+const SKIP_DIRS = new Set([".git", ".claude", "bin", "dist", "docs", "node_modules", "testdata", "vendor"]);
 const INTERNAL_ID_RE = /#t\d{5,}\b/g;
 const READ_CONCURRENCY = 64;
 
-// Extract comment spans (preserving line numbers) for C-style and Python source files.
-export function extractComments(source, ext) {
+function extractPythonComments(source) {
   const comments = [];
-  if (ext === ".py") {
-    const lines = source.split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      let inStr = "";
-      for (let j = 0; j < line.length; j++) {
-        const ch = line[j];
-        if (inStr) {
-          if (ch === "\\") {
-            j++;
-            continue;
-          }
-          if (ch === inStr) inStr = "";
-          continue;
-        }
-        if (ch === "'" || ch === '"') {
-          inStr = ch;
-        } else if (ch === "#") {
-          comments.push({ line: i + 1, text: line.slice(j) });
-          break;
-        }
-      }
-    }
-    return comments;
-  }
-
-  let state = "normal";
+  let state = "normal"; // normal | string | triple | comment
   let quote = "";
   let lineNo = 1;
   let spanStart = 0;
-  let spanLine = 1;
-  const allowBacktick = ext === ".js" || ext === ".mjs" || ext === ".go";
-  const backtickHasEscape = ext !== ".go";
 
   for (let i = 0; i < source.length; i++) {
     const ch = source[i];
     const next = source[i + 1];
 
-    if (ch === "\n") {
-      if (state === "line-comment") {
-        comments.push({ line: spanLine, text: source.slice(spanStart, i) });
+    if (state === "comment") {
+      if (ch === "\n") {
+        comments.push({ line: lineNo, text: source.slice(spanStart, i) });
         state = "normal";
-      } else if (state === "block-comment") {
-        comments.push({ line: spanLine, text: source.slice(spanStart, i) });
-        spanStart = i + 1;
-        spanLine = lineNo + 1;
-      } else if (state === "string" && quote !== "`") {
-        state = "normal";
+        lineNo++;
       }
-      lineNo++;
       continue;
     }
-
-    if (state === "line-comment") continue;
-    if (state === "block-comment") {
-      if (ch === "*" && next === "/") {
-        comments.push({ line: spanLine, text: source.slice(spanStart, i + 2) });
+    if (state === "triple") {
+      if (ch === "\\" && next !== undefined) {
+        if (next === "\n") lineNo++;
         i++;
+        continue;
+      }
+      if (ch === "\n") {
+        lineNo++;
+        continue;
+      }
+      if (ch === quote && source[i + 1] === quote && source[i + 2] === quote) {
+        i += 2;
         state = "normal";
       }
       continue;
     }
     if (state === "string") {
-      if (ch === "\\" && (quote !== "`" || backtickHasEscape)) {
+      if (ch === "\\" && next !== undefined) {
+        if (next === "\n") lineNo++;
         i++;
+        continue;
+      }
+      if (ch === "\n") {
+        state = "normal";
+        lineNo++;
         continue;
       }
       if (ch === quote) state = "normal";
       continue;
     }
 
-    if (ch === "/" && next === "/" && ext !== ".css") {
+    if (ch === "\n") {
+      lineNo++;
+    } else if (ch === "#") {
+      state = "comment";
+      spanStart = i;
+    } else if (ch === "'" || ch === '"') {
+      if (source[i + 1] === ch && source[i + 2] === ch) {
+        state = "triple";
+        quote = ch;
+        i += 2;
+      } else {
+        state = "string";
+        quote = ch;
+      }
+    }
+  }
+  if (state === "comment") {
+    comments.push({ line: lineNo, text: source.slice(spanStart) });
+  }
+  return comments;
+}
+
+// Extract comment spans (preserving line numbers) for C-style and Python source files.
+export function extractComments(source, ext) {
+  if (ext === ".py") return extractPythonComments(source);
+
+  const comments = [];
+  let state = "normal"; // normal | line-comment | block-comment | string | triple | template
+  let quote = "";
+  let lineNo = 1;
+  let spanStart = 0;
+  let spanLine = 1;
+  const allowBacktick = ext === ".js" || ext === ".mjs" || ext === ".go";
+  const isJsTemplate = ext === ".js" || ext === ".mjs";
+  const allowTripleQuote = ext === ".kt" || ext === ".swift";
+  const tripleHasEscape = ext === ".swift";
+  const templateBraceDepths = [];
+
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    const next = source[i + 1];
+
+    if (state === "line-comment") {
+      if (ch === "\n") {
+        comments.push({ line: spanLine, text: source.slice(spanStart, i) });
+        state = "normal";
+        lineNo++;
+      }
+      continue;
+    }
+    if (state === "block-comment") {
+      if (ch === "\n") {
+        comments.push({ line: spanLine, text: source.slice(spanStart, i) });
+        spanStart = i + 1;
+        spanLine = lineNo + 1;
+        lineNo++;
+      } else if (ch === "*" && next === "/") {
+        comments.push({ line: spanLine, text: source.slice(spanStart, i + 2) });
+        i++;
+        state = "normal";
+      }
+      continue;
+    }
+    if (state === "triple") {
+      if (tripleHasEscape && ch === "\\" && next !== undefined) {
+        if (next === "\n") lineNo++;
+        i++;
+        continue;
+      }
+      if (ch === "\n") {
+        lineNo++;
+        continue;
+      }
+      if (ch === '"' && source[i + 1] === '"' && source[i + 2] === '"') {
+        i += 2;
+        state = "normal";
+      }
+      continue;
+    }
+    if (state === "template") {
+      if (ch === "\\" && next !== undefined) {
+        if (next === "\n") lineNo++;
+        i++;
+        continue;
+      }
+      if (ch === "\n") {
+        lineNo++;
+        continue;
+      }
+      if (ch === "`") {
+        state = "normal";
+      } else if (ch === "$" && next === "{") {
+        templateBraceDepths.push(0);
+        i++;
+        state = "normal";
+      }
+      continue;
+    }
+    if (state === "string") {
+      if (ch === "\\" && quote !== "`" && next !== undefined) {
+        if (next === "\n") lineNo++;
+        i++;
+        continue;
+      }
+      if (ch === "\n") {
+        if (quote !== "`") state = "normal";
+        lineNo++;
+        continue;
+      }
+      if (ch === quote) state = "normal";
+      continue;
+    }
+
+    if (ch === "\n") {
+      lineNo++;
+    } else if (ch === "/" && next === "/" && ext !== ".css") {
       state = "line-comment";
       spanStart = i;
       spanLine = lineNo;
@@ -92,9 +183,23 @@ export function extractComments(source, ext) {
       spanStart = i;
       spanLine = lineNo;
       i++;
+    } else if (allowTripleQuote && ch === '"' && source[i + 1] === '"' && source[i + 2] === '"') {
+      state = "triple";
+      i += 2;
+    } else if (isJsTemplate && ch === "`") {
+      state = "template";
     } else if (ch === '"' || ch === "'" || (ch === "`" && allowBacktick)) {
       state = "string";
       quote = ch;
+    } else if (ch === "{" && templateBraceDepths.length > 0) {
+      templateBraceDepths[templateBraceDepths.length - 1]++;
+    } else if (ch === "}" && templateBraceDepths.length > 0) {
+      if (templateBraceDepths[templateBraceDepths.length - 1] === 0) {
+        templateBraceDepths.pop();
+        state = "template";
+      } else {
+        templateBraceDepths[templateBraceDepths.length - 1]--;
+      }
     }
   }
   if (state === "line-comment" || state === "block-comment") {

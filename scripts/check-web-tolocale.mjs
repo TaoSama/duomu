@@ -111,12 +111,12 @@ function lineIndex(source) {
   };
 }
 
-function findMatchingParen(source, openIndex) {
+function findMatching(source, openIndex, openChar, closeChar) {
   let depth = 0;
   for (let i = openIndex; i < source.length; i++) {
     const ch = source[i];
-    if (ch === "(") depth++;
-    else if (ch === ")") {
+    if (ch === openChar) depth++;
+    else if (ch === closeChar) {
       depth--;
       if (depth === 0) return i;
     }
@@ -124,10 +124,33 @@ function findMatchingParen(source, openIndex) {
   return -1;
 }
 
-function isDateReceiver(prefix) {
-  const trimmed = prefix.trimEnd();
-  if (/new\s+Date\s*\([^)]*\)$/.test(trimmed)) return true;
-  if (/(?:^|[^\w$])(?:at|date|d|when|ts|time)$/i.test(trimmed)) return true;
+function braceDepthAndEnclosingBlock(masked, offset) {
+  const openBraces = [];
+  for (let i = 0; i < offset; i++) {
+    const ch = masked[i];
+    if (ch === "{") openBraces.push(i);
+    else if (ch === "}" && openBraces.length > 0) openBraces.pop();
+  }
+  const depth = openBraces.length;
+  const blockStart = depth > 0 ? openBraces[depth - 1] : 0;
+  const blockEnd = depth > 0 ? findMatching(masked, blockStart, "{", "}") : masked.length;
+  return { depth, blockStart, blockEnd: blockEnd === -1 ? masked.length : blockEnd };
+}
+
+function isExplicitDateReceiver(prefix) {
+  return /new\s+Date\s*\([^)]*\)\s*$/.test(prefix);
+}
+
+function escapeRegExp(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isLocalFormatterCached(tail, name) {
+  const id = escapeRegExp(name);
+  // Stored in a Map/cache, assigned to a property/slot, or returned from a factory.
+  if (new RegExp(`\\.set\\s*\\([^;\\n]*\\b${id}\\b`).test(tail)) return true;
+  if (new RegExp(`(?:\\.|\\])\\s*=\\s*${id}\\b`).test(tail)) return true;
+  if (new RegExp(`\\breturn\\s+${id}\\b`).test(tail)) return true;
   return false;
 }
 
@@ -136,18 +159,19 @@ export function findPerCallToLocale(source, file = "fixture.js") {
   const lineAt = lineIndex(source);
   const rawLines = source.split("\n");
   const violations = [];
-  const callRe = /\.\s*(toLocale(?:Time|Date)?String)\s*\(/g;
 
-  for (const match of masked.matchAll(callRe)) {
+  // 1. Per-call Date/Number .toLocale*String() allocations.
+  const toLocaleRe = /\.\s*(toLocale(?:Time|Date)?String)\s*\(/g;
+  for (const match of masked.matchAll(toLocaleRe)) {
     const method = match[1];
     const openParen = match.index + match[0].length - 1;
     let flagged = method !== "toLocaleString";
     if (!flagged) {
-      const closeParen = findMatchingParen(masked, openParen);
+      const closeParen = findMatching(masked, openParen, "(", ")");
       const args = closeParen === -1 ? masked.slice(openParen + 1) : masked.slice(openParen + 1, closeParen);
       const hasArgs = args.trim().length > 0;
       const prefix = masked.slice(Math.max(0, match.index - 120), match.index);
-      flagged = hasArgs || isDateReceiver(prefix);
+      flagged = hasArgs || isExplicitDateReceiver(prefix);
     }
     if (!flagged) continue;
     const line = lineAt(match.index);
@@ -158,6 +182,51 @@ export function findPerCallToLocale(source, file = "fixture.js") {
       snippet: (rawLines[line - 1] || "").trim().slice(0, 120),
     });
   }
+
+  // 2. Per-call `new Intl.*Format(...)` built and used immediately or in an uncached nested local.
+  const intlRe = /\bnew\s+Intl\.(DateTimeFormat|NumberFormat|RelativeTimeFormat|ListFormat)\s*\(/g;
+  for (const match of masked.matchAll(intlRe)) {
+    const ctor = `new Intl.${match[1]}`;
+    const openParen = match.index + match[0].length - 1;
+    const closeParen = findMatching(masked, openParen, "(", ")");
+    const after = closeParen === -1 ? "" : masked.slice(closeParen + 1);
+
+    // Chained `.format(...)` / `.formatToParts(...)` / `.formatRange(...)` is never cached.
+    if (/^\s*\.\s*format(?:ToParts|Range|RangeToParts)?\s*\(/.test(after)) {
+      const line = lineAt(match.index);
+      violations.push({
+        file,
+        line,
+        method: ctor,
+        snippet: (rawLines[line - 1] || "").trim().slice(0, 120),
+      });
+      continue;
+    }
+
+    // Ignore `.resolvedOptions()` timezone probes.
+    if (/^\s*\.\s*resolvedOptions\s*\(/.test(after)) continue;
+
+    // Local `const/let/var fmt = new Intl.*Format(...)` inside a nested function/block without caching.
+    const { depth, blockEnd } = braceDepthAndEnclosingBlock(masked, match.index);
+    if (depth >= 2) {
+      const before = masked.slice(Math.max(0, match.index - 60), match.index);
+      const decl = before.match(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*$/);
+      if (decl && closeParen !== -1) {
+        const tail = masked.slice(closeParen + 1, blockEnd);
+        if (!isLocalFormatterCached(tail, decl[1])) {
+          const line = lineAt(match.index);
+          violations.push({
+            file,
+            line,
+            method: ctor,
+            snippet: (rawLines[line - 1] || "").trim().slice(0, 120),
+          });
+        }
+      }
+    }
+  }
+
+  violations.sort((a, b) => a.line - b.line);
   return violations;
 }
 
@@ -193,7 +262,7 @@ async function main() {
     allowPositionals: true,
   });
   if (values.help) {
-    process.stdout.write("Usage: node scripts/check-web-tolocale.mjs [repo-root-or-file]\n\nReject per-call toLocale*String formatter allocations in web/*.js.\n");
+    process.stdout.write("Usage: node scripts/check-web-tolocale.mjs [repo-root-or-file]\n\nReject per-call toLocale*String and uncached new Intl.*Format allocations in web/*.js.\n");
     return;
   }
   const root = positionals[0] || fileURLToPath(new URL("../", import.meta.url));

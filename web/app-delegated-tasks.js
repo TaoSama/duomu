@@ -72,8 +72,20 @@ duomuApp.register(function* (shared) {
   const rows = () => current?.data?.tasks || [];
   const active = () => rows().find((task) => task.id === selected);
   const exceptional = (task) => task.status === "blocked" || task.status === "failed";
-  const STAMP_TIME = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-  const stamp = (value) => value ? (typeof shared.hhmm === "function" ? (0, shared.hhmm)(value) : STAMP_TIME.format(new Date(value))) : "";
+  const stamp = (() => {
+    let fmt, fmtTz = "";
+    return (value) => {
+      if (!value) return "";
+      const d = new Date(value);
+      if (isNaN(d)) return "Invalid Date";
+      const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+      if (!fmt || fmtTz !== tz) {
+        fmtTz = tz;
+        fmt = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+      }
+      return fmt.format(d);
+    };
+  })();
   const offline = () => current?.error === "offline";
   const size = (bytes) => bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
   function positionDetail() {

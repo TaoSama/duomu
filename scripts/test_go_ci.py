@@ -153,6 +153,22 @@ class PlanTests(unittest.TestCase):
                 plan = check.make_plan(changed, self.packages)
                 self.assertFalse(plan["build"])
                 self.assertFalse(plan["frontend"])
+        for changed, want_comments in (
+            (["docs/architecture.md"], False),
+            (["android/app/src/Foo.kt"], True),
+            (["ios/Duomu/App.swift"], True),
+        ):
+            with self.subTest(comments=changed):
+                plan = check.make_plan(changed, self.packages)
+                self.assertEqual(plan["comments"], want_comments)
+                self.assertFalse(plan["build"])
+                with mock.patch.object(check, "run") as run:
+                    check.execute(plan, "all")
+                commands = [call.args[0] for call in run.call_args_list]
+                if want_comments:
+                    self.assertEqual(commands, [["node", "scripts/check-public-comments.mjs"]])
+                else:
+                    self.assertEqual(commands, [])
 
     def test_demo_change_runs_frontend(self):
         plan = check.make_plan(["docs/demo/app.js"], self.packages)

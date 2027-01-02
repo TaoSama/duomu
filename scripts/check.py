@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MODULE = (ROOT / "go.mod").read_text(encoding="utf-8").splitlines()[0].split()[1]
 INTERNAL_DUOMU = MODULE + "/internal/duomu"
 TEST_PROCS = 4
-COMPONENTS = ("all", "build", "internal", "other", "frontend", "frontend-unit", "browser", "browser-daily", "larkx")
+COMPONENTS = ("all", "build", "comments", "internal", "other", "frontend", "frontend-unit", "browser", "browser-daily", "larkx")
 # The Chinese font every computer has to measure the pages with.
 CJK_FONT = "Noto Sans CJK"
 CJK_FONT_PACKAGE = "fonts-noto-cjk"
@@ -367,6 +367,7 @@ def empty_plan(changed):
         "full": False,
         "changed": changed,
         "build": False,
+        "comments": False,
         "internal_duomu": False,
         "go_packages": [],
         "frontend": False,
@@ -379,6 +380,7 @@ def full_plan(changed, packages):
         "full": True,
         "changed": changed,
         "build": True,
+        "comments": True,
         "internal_duomu": True,
         "go_packages": sorted(
             package["ImportPath"]
@@ -413,7 +415,9 @@ def make_plan(changed, packages):
     if not changed:
         return empty_plan(changed)
     if all(is_documentation(path) or is_platform_only(path) for path in changed):
-        return empty_plan(changed)
+        plan = empty_plan(changed)
+        plan["comments"] = any(path.startswith(("android/", "ios/")) for path in changed)
+        return plan
 
     # Scripts, extension assets, and unknown paths can affect more than their directory.
     if any(
@@ -453,6 +457,7 @@ def make_plan(changed, packages):
     plan = empty_plan(changed)
     plan["larkx"] = selects_larkx(changed)
     plan["build"] = True
+    plan["comments"] = True
     plan["internal_duomu"] = INTERNAL_DUOMU in affected
     plan["go_packages"] = sorted(affected - {INTERNAL_DUOMU})
     plan["frontend"] = any(path.startswith(FRONTEND_PATHS) for path in changed)
@@ -755,6 +760,8 @@ def execute(plan, component, *, shard_index=0, shard_count=1):
             run(["go", "test", "-count=1", "./internal/testenv"], env=env)
             run(["node", "scripts/check-public-comments.mjs"], env=env)
             run([sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_deploy_fleet.py"], env=env)
+        elif component in ("all", "comments") and plan.get("comments"):
+            run(["node", "scripts/check-public-comments.mjs"], env=env)
         if component in ("all", "internal") and plan["internal_duomu"]:
             run_internal_tests(env=env)
         if component in ("all", "other") and plan["go_packages"]:
@@ -768,7 +775,7 @@ def execute(plan, component, *, shard_index=0, shard_count=1):
         if component in ("all", "larkx") and plan["larkx"]:
             run_larkx(env, temp_home, component)
         if component == "all" and not any(
-            (plan["build"], plan["internal_duomu"], plan["go_packages"], plan["frontend"], plan["larkx"])
+            (plan["build"], plan.get("comments"), plan["internal_duomu"], plan["go_packages"], plan["frontend"], plan["larkx"])
         ):
             print("No changed files require this gate; nothing to run.")
 

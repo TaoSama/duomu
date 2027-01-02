@@ -159,14 +159,25 @@ duomuApp.register(function* (shared) {
   const machineOptions = (list, cur, def) => duomuMachines.options(list, { cur, def, isUp: machineUp });
   const isDuomuOwned = (v) => (0, shared.isLocalRouter)(v) || (0, shared.isWorker)(v.name);
 
-  const EN_SHORT_DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+  const enShortDate = (() => {
+    let fmt, fmtTz = "";
+    return (d) => {
+      if (isNaN(d)) return "Invalid Date";
+      const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+      if (!fmt || fmtTz !== tz) {
+        fmtTz = tz;
+        fmt = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
+      }
+      return fmt.format(d);
+    };
+  })();
   // "09:00", "明天 09:00", "11月24日 09:00".
   function whenShort(at) {
     const d = new Date(at), hm = d.toTimeString().slice(0, 5);
     const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
     if (days === 0) return hm;
     if (days === 1) return globalThis.DuomuI18n?.t("side.tomorrowTime", { hm }) ?? ("明天 " + hm);
-    if (globalThis.DuomuI18n?.isEn?.()) return EN_SHORT_DATE.format(d) + " " + hm;
+    if (globalThis.DuomuI18n?.isEn?.()) return enShortDate(d) + " " + hm;
     return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
   }
   const NAV_BADGE_CAP = 99;
