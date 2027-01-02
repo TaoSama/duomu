@@ -319,9 +319,9 @@ func (sp *Super) extHost() *extHost {
 		return ext
 	}
 	// Fallback only for minimal unit tests that attach Server.ext separately
-	// while this Super is still the active, non-retired generation.
+	// while this Super is still active on the same database generation.
 	if sp.s != nil && sp.lifetime().Err() == nil {
-		if g := sp.s.currentGen(); g != nil && (g.sup == nil || g.sup == sp) {
+		if g := sp.s.currentGen(); g != nil && (g.sup == nil || g.sup == sp || (sp.db != nil && g.ext != nil && g.ext.store != nil && g.ext.store.db == sp.db)) {
 			return g.ext
 		}
 	}

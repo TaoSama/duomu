@@ -21,11 +21,9 @@ const (
 // Extension and inbox API routes and extension settings handlers.
 
 func (s *Server) extRoutes(mux *http.ServeMux) {
-	curSup := s.currentSuper()
-	extHost := s.currentExt()
 	auth := func(h http.HandlerFunc) http.Handler {
 		return s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if extHost == nil {
+			if s.currentExt() == nil {
 				writeJSON(w, 404, map[string]any{"error": "extensions run on the hub"})
 				return
 			}
@@ -70,10 +68,11 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	extDo := auth(s.extDo)
 	mux.HandleFunc("POST /api/super/ext/{id}/do", func(w http.ResponseWriter, r *http.Request) {
 		// The ordinary node CLI can create and poll its own drafts.
-		if r.PathValue("id") == larkxID && extHost != nil && curSup != nil {
+		g := s.currentGen()
+		if r.PathValue("id") == larkxID && g != nil && g.ext != nil && g.sup != nil {
 			_, device := s.identity(r)
 			if device != nil && device.Kind == "machine" {
-				if _, bound, _ := s.boundCaller(r); !bound && !curSup.isLegacyMachineRouter(r.Context(), device.ID, requestPane(r)) {
+				if _, bound, _ := s.boundCaller(r); !bound && !g.sup.isLegacyMachineRouter(r.Context(), device.ID, requestPane(r)) {
 					s.extDoForMachine(w, r, device.ID)
 					return
 				}

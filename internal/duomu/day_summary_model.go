@@ -67,7 +67,7 @@ func (s *Server) daySummaryModel() daySummaryModel {
 }
 
 func (sp *Super) daySummaryLang() string {
-	if sp.extHost().store.kv(daySummaryLangKV) == "en" {
+	if ext := sp.extHost(); ext != nil && ext.store != nil && ext.store.kv(daySummaryLangKV) == "en" {
 		return "en"
 	}
 	return "zh"

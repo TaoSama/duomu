@@ -343,6 +343,9 @@ func (h *extHost) commitDraftResultLocked(d *inboxDraft) error {
 }
 
 func (h *extHost) advanceActionDrafts(now time.Time) {
+	if h == nil || h.store == nil || h.store.db == nil {
+		return
+	}
 	h.draftMu.Lock()
 	defer h.draftMu.Unlock()
 	if !h.draftsRestored {

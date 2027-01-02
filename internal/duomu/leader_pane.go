@@ -3,12 +3,13 @@ package duomu
 import "net/http"
 
 func (s *Server) wrapLeaderInput(wrap func(http.HandlerFunc) http.Handler, next http.HandlerFunc) http.Handler {
-	curSup := s.currentSuper()
-	if curSup == nil {
-		return wrap(next)
-	}
 	routed := s.routed(next)
 	return s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		curSup := s.currentSuper()
+		if curSup == nil {
+			routed.ServeHTTP(w, r)
+			return
+		}
 		pane := r.PathValue("id")
 		if pane == "" {
 			pane = r.PathValue("target")

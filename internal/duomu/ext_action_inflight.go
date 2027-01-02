@@ -998,10 +998,7 @@ func (h *extHost) saveActionEchoHoldDB(held *heldActionEcho) error {
 	if h == nil || h.store == nil || h.store.db == nil {
 		return nil
 	}
-	h.actionEchoMu.Lock()
-	_, bad := h.unreadableActionEchoHolds[held.id]
-	h.actionEchoMu.Unlock()
-	if bad {
+	if _, bad := h.unreadableActionEchoHolds[held.id]; bad {
 		return fmt.Errorf("ext_action_echo_holds row %q is unreadable on disk; refusing overwrite", held.id)
 	}
 	rec := persistedActionEchoHold{
@@ -1032,10 +1029,7 @@ func (h *extHost) deleteActionEchoHoldDB(holdKey string) {
 	if h == nil || h.store == nil || h.store.db == nil || holdKey == "" {
 		return
 	}
-	h.actionEchoMu.Lock()
-	_, bad := h.unreadableActionEchoHolds[holdKey]
-	h.actionEchoMu.Unlock()
-	if bad {
+	if _, bad := h.unreadableActionEchoHolds[holdKey]; bad {
 		log.Printf("ext: refusing to delete unreadable action echo hold %q", holdKey)
 		return
 	}
