@@ -1165,3 +1165,89 @@ func TestKBSaveTopicPreservesUntouchedEvidenceAndMergedSources(t *testing.T) {
 		},
 	)
 }
+
+// TestKBTopicMergeNullOrEmptyWhyPreservesExistingAndStaysEmptyOnAdd verifies
+// the nullable strict topic_merge schema and confirms that null or empty why
+// keeps the existing why on an update and stays empty on a new point.
+func TestKBTopicMergeNullOrEmptyWhyPreservesExistingAndStaysEmptyOnAdd(t *testing.T) {
+	t.Parallel()
+
+	// Verify strict Responses schema allows null on id, path, kind, text, why.
+	var schema struct {
+		Schema struct {
+			Properties struct {
+				Ops struct {
+					Items struct {
+						Properties map[string]struct {
+							Type any `json:"type"`
+						} `json:"properties"`
+					} `json:"items"`
+				} `json:"ops"`
+			} `json:"properties"`
+		} `json:"schema"`
+	}
+	if err := json.Unmarshal([]byte(kbTopicMergeResponsesOutput.schema), &schema); err != nil {
+		t.Fatalf("unmarshal topic_merge schema: %v", err)
+	}
+	for _, field := range []string{"id", "kind", "text", "why"} {
+		got, ok := schema.Schema.Properties.Ops.Items.Properties[field].Type.([]any)
+		if !ok || len(got) != 2 || got[0] != "string" || got[1] != "null" {
+			t.Fatalf("schema field %s type = %#v, want [string null]", field, schema.Schema.Properties.Ops.Items.Properties[field].Type)
+		}
+	}
+
+	raw := []byte(`{
+		"note": "Release notes",
+		"ops": [
+			{"op":"update","id":"p1","from":["c1"],"path":null,"kind":null,"text":"Updated text with null why","why":null},
+			{"op":"update","id":"p2","from":["c2"],"path":null,"kind":null,"text":null,"why":""},
+			{"op":"add","id":null,"from":["c3"],"path":["Ops"],"kind":"fact","text":"New point with null why","why":null},
+			{"op":"add","id":null,"from":["c4"],"path":null,"kind":"fact","text":"New point with empty why","why":""}
+		]
+	}`)
+	var res struct {
+		Note string           `json:"note"`
+		Ops  []kbTopicMergeOp `json:"ops"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		t.Fatalf("unmarshal nullable topic_merge ops: %v", err)
+	}
+
+	existing := []kbStoredTopicPoint{
+		{
+			ID: "p1", Path: []string{"Rollout"}, Kind: "practice", Text: "Original text one", Why: "Keep original technical cause", When: "2026-12-10",
+			Sources: []kbMapSourceRef{{Kind: "chat", ID: "s1", Day: "2026-12-10", Since: 100, Until: 100}},
+		},
+		{
+			ID: "p2", Path: []string{"Rollout"}, Kind: "fact", Text: "Original text two", Why: "Keep second technical cause", When: "2026-12-10",
+			Sources: []kbMapSourceRef{{Kind: "chat", ID: "s1", Day: "2026-12-10", Since: 100, Until: 100}},
+		},
+	}
+	batch := []kbTopicPendingRow{
+		{RowID: 1, Path: []string{"Rollout"}, Kind: "practice", Text: "Candidate one", Why: "", When: "2026-12-11", SourceKind: "chat", SourceID: "s2", SourceDay: "2026-12-11", CreatedAt: 200},
+		{RowID: 2, Path: []string{"Rollout"}, Kind: "fact", Text: "Candidate two", Why: "", When: "2026-12-11", SourceKind: "chat", SourceID: "s2", SourceDay: "2026-12-11", CreatedAt: 201},
+		{RowID: 3, Path: []string{"Ops"}, Kind: "fact", Text: "Candidate three", Why: "", When: "2026-12-12", SourceKind: "chat", SourceID: "s3", SourceDay: "2026-12-12", CreatedAt: 202},
+		{RowID: 4, Path: []string{"Ops"}, Kind: "fact", Text: "Candidate four", Why: "", When: "2026-12-12", SourceKind: "chat", SourceID: "s3", SourceDay: "2026-12-12", CreatedAt: 203},
+	}
+
+	out, _, failed, _ := applyKBTopicMergeOpsWithRejections(existing, batch, res.Ops, 3)
+	if len(failed) != 0 {
+		t.Fatalf("unexpected failed rows: %+v", failed)
+	}
+	byID := map[string]kbStoredTopicPoint{}
+	for _, p := range out {
+		byID[p.ID] = p
+	}
+	if got := byID["p1"]; got.Text != "Updated text with null why" || got.Why != "Keep original technical cause" {
+		t.Fatalf("update with null why lost existing why: %+v", got)
+	}
+	if got := byID["p2"]; got.Text != "Original text two" || got.Why != "Keep second technical cause" {
+		t.Fatalf("update with empty why lost existing why: %+v", got)
+	}
+	if got := byID["p3"]; got.Text != "New point with null why" || got.Why != "" {
+		t.Fatalf("add with null why should keep empty why: %+v", got)
+	}
+	if got := byID["p4"]; got.Text != "New point with empty why" || got.Why != "" {
+		t.Fatalf("add with empty why should keep empty why: %+v", got)
+	}
+}
