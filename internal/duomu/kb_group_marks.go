@@ -71,9 +71,8 @@ func kbGroupModelReason(reason string) string {
 // of any question. An entry without a current mark is never given, so a slow or
 // failing model only delays what colleagues can find.
 type kbGroupChecker struct {
-	block   atomic.Pointer[[]kbGroupBlock] // never nil
-	pending atomic.Pointer[int64]          // entries still waiting for a mark; nil until counted
-	wake    chan struct{}
+	block atomic.Pointer[kbGroupCheckList] // never nil
+	wake  chan struct{}
 
 	// By digest, only for the checking goroutine.
 	retry  map[string]kbGroupRetry
@@ -95,29 +94,34 @@ type kbGroupRetry struct {
 
 func newKBGroupChecker() *kbGroupChecker {
 	c := &kbGroupChecker{wake: make(chan struct{}, 1)}
-	c.block.Store(&[]kbGroupBlock{})
+	c.block.Store(&kbGroupCheckList{})
 	return c
 }
 
+// Each revision owns its count. A check finishing after a relist can only
+// write into the old list, never into the one a heartbeat now reports.
+type kbGroupCheckList struct {
+	lines    []kbGroupBlock
+	revision string
+	pending  atomic.Pointer[int64]
+}
+
 // setBlock takes the list from the hub; an empty one stops the checks.
-func (c *kbGroupChecker) setBlock(block []kbGroupBlock) {
-	if slices.Equal(*c.block.Load(), block) {
+func (c *kbGroupChecker) setBlock(block []kbGroupBlock, revision string) {
+	last := c.block.Load()
+	if last.revision == revision && slices.Equal(last.lines, block) {
 		return
 	}
-	c.block.Store(&block)
-	c.pending.Store(nil) // another list voids the marks
+	c.block.Store(&kbGroupCheckList{lines: block, revision: revision})
 	select {
 	case c.wake <- struct{}{}:
 	default:
 	}
 }
 
-// count tells how many are left, unless the list has changed meanwhile.
-func (c *kbGroupChecker) count(block *[]kbGroupBlock, left int) {
-	if c.block.Load() == block {
-		n := int64(left)
-		c.pending.Store(&n)
-	}
+func (list *kbGroupCheckList) count(left int) {
+	n := int64(left)
+	list.pending.Store(&n)
 }
 
 func kbGroupBackoff(failed int) time.Duration {
@@ -151,10 +155,10 @@ func (e *kbEngine) runGroupChecks(ctx context.Context, wg *sync.WaitGroup) {
 // failing call ends the round.
 func (e *kbEngine) checkGroupEntries(ctx context.Context) error {
 	block := e.group.block.Load()
-	if len(*block) == 0 {
+	if len(block.lines) == 0 {
 		return nil
 	}
-	policy, err := newKBGroupPolicy(*block)
+	policy, err := newKBGroupPolicy(block.lines)
 	if err != nil {
 		return err
 	}
@@ -163,7 +167,7 @@ func (e *kbEngine) checkGroupEntries(ctx context.Context) error {
 		return err
 	}
 	left := len(todo)
-	e.group.count(block, left)
+	block.count(left)
 	if e.recovery.active() != nil || !e.dedupeModelReady() {
 		return nil
 	}
@@ -206,7 +210,7 @@ func (e *kbEngine) checkGroupEntries(ctx context.Context) error {
 			return err
 		}
 		left -= len(reasons)
-		e.group.count(block, left)
+		block.count(left)
 		if err != nil {
 			return errors.New(summarizeSmallModelErrorForNotice(err, "", ""))
 		}

@@ -29,6 +29,7 @@ type kbOwnerConfig struct {
 	Provider             *SmallModelProvider `json:"provider,omitempty"`
 	Key                  string              `json:"key,omitempty"`
 	SourceGrant          string              `json:"source_grant,omitempty"`
+	GroupRevision        string              `json:"group_revision,omitempty"`
 	GroupBlock           []kbGroupBlock      `json:"group_block,omitempty"`
 	ModelOutcomeInstance string              `json:"model_outcome_instance,omitempty"`
 	ModelOutcomeAck      uint64              `json:"model_outcome_ack,omitempty"`
@@ -62,6 +63,7 @@ type kbOwnerView struct {
 	Error                string            `json:"error,omitempty"`
 	leaseUntil           time.Time
 	Rev                  uint64                `json:"rev"`
+	GroupRevision        string                `json:"group_revision,omitempty"`
 	GroupPending         *int64                `json:"group_pending,omitempty"`
 	Generation           kbGenerationStatus    `json:"generation"`
 	ModelOutcomeInstance string                `json:"model_outcome_instance,omitempty"`

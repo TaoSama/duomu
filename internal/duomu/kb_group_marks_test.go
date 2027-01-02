@@ -41,7 +41,7 @@ func (r kbGroupRig) check() error {
 	if err != nil {
 		r.Fatal(err)
 	}
-	r.sp.kb.group.setBlock(cfg.Block)
+	r.sp.kb.group.setBlock(cfg.Block, cfg.revision)
 	return r.sp.kb.checkGroupEntries(r.Context())
 }
 
@@ -159,7 +159,7 @@ func TestKBGroupChecksRetryInSmallerBatches(t *testing.T) {
 	if err != nil || len(marks) != entries-1 {
 		t.Fatalf("marks = %d of %d, %v; batches %v", len(marks), entries-1, err, sizes)
 	}
-	if got := *r.sp.kb.group.pending.Load(); got != 1 {
+	if got := *r.sp.kb.group.block.Load().pending.Load(); got != 1 {
 		t.Errorf("pending = %d, want the one without an answer", got)
 	}
 }
@@ -264,7 +264,7 @@ func TestKBGroupChecksGoEasyOnTheModel(t *testing.T) {
 	if most.Load() > kbGroupCheckParallel {
 		t.Errorf("%d calls at a time", most.Load())
 	}
-	if left := *r.sp.kb.group.pending.Load(); left != 0 {
+	if left := *r.sp.kb.group.block.Load().pending.Load(); left != 0 {
 		t.Errorf("%d left", left)
 	}
 }
@@ -355,7 +355,7 @@ func TestKBGroupChecksGiveUpOnMissingAnswers(t *testing.T) {
 	if got := strings.Count(logged.String(), "the model left out 300 of 300"); got != kbGroupCheckMisses {
 		t.Errorf("logged %d times:\n%s", got, logged.String())
 	}
-	if left := *r.sp.kb.group.pending.Load(); left != 0 {
+	if left := *r.sp.kb.group.block.Load().pending.Load(); left != 0 {
 		t.Errorf("%d left", left)
 	}
 	if got := r.search("压测"); strings.Contains(got, "第3轮") {
