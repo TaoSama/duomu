@@ -61,12 +61,14 @@ html #app #v-duomu.is-focus-read #super-composer > :not(#super-jump):not(#focus-
   background: var(--bg-2);
   color: var(--fg);
 }
-#super-composer > .cbox > .prompt-buttons-dock {
+#super-composer > .cbox > .prompt-buttons-dock,
+#super-composer > .cbox > #super-topic-draft:not([hidden]) {
   padding-inline-end: 44px;
 }
-/* Reserve right clearance on top rows whenever .prompt-buttons-dock is absent or hidden */
-#super-composer > .cbox > :is(#super-topic-draft, #re-draft, #opt-link-bar, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]) {
-  margin-inline-end: 44px;
+/* Reserve inner right clearance on top inset bars without shifting their outer box inset */
+#super-composer > .cbox:not(:has(> #super-topic-draft:not([hidden]))) > :is(#re-draft, #opt-link-bar, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]),
+#super-composer > .cbox:not(:has(> #super-topic-draft:not([hidden]))) > .qd:not([hidden]) > .qd-head {
+  padding-inline-end: 40px;
 }
 #super-composer > .cbox:not(:has(> .prompt-buttons-dock:not(:empty))) > :is(.files, .pastes):not([hidden]),
 :root.prompt-buttons-off #super-composer > .cbox > :is(.files, .pastes):not([hidden]) {

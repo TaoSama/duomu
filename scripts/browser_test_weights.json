@@ -4,6 +4,7 @@
 "boot-logo-loader-browser.test.mjs": 14,
 "chat-draft-inbox-browser.test.mjs": 90,
 "chat-draft-send-browser.test.mjs": 100,
+"chat-focus-read-browser.test.mjs": 13,
 "chat-press-hold-browser.test.mjs": 123,
 "chat-rendering-browser.test.mjs": 159,
 "chat-row-patch-browser.test.mjs": 78,
