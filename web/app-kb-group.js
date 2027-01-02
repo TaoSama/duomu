@@ -797,7 +797,7 @@ duomuApp.register(function* (shared) {
         closeSheet();
       }
       if (applied) drawCard();
-      else if (wasMine && live()) void loadAll();
+      else if (live()) void loadAll();
       return;
     } catch (err) {
       if (!stillMine()) {
@@ -852,7 +852,7 @@ duomuApp.register(function* (shared) {
         closeSheet();
       }
       if (applied) drawCard();
-      else if (wasMine && live()) void loadAll();
+      else if (live()) void loadAll();
       return;
     } catch (err) {
       if (!stillMine()) {
@@ -1233,13 +1233,14 @@ duomuApp.register(function* (shared) {
       if (applied2) {
         drawCard();
         schedulePoll();
-      } else if (wasMine && live()) {
+      } else if (live()) {
         void loadAll();
       }
       return;
     } catch (err) {
       if (!stillMine()) {
         myDraft.saving = false;
+        if (turnedOffInThisSave && live()) void loadAll();
         return;
       }
       const errCode = err?.code || err?.data?.code || "";
@@ -1266,6 +1267,7 @@ duomuApp.register(function* (shared) {
         myDraft.error = () => isOfflineError(err)
           ? tt("kb.groupErrorSaveAfterOffOffline", "网络已断开，搜索已先关闭，新名单未保存；已保留你的编辑，恢复连接后再保存")
           : tt("kb.groupErrorSaveAfterOff", "搜索已先关闭，但新名单未保存：{reason}", { reason: failureText(err, nextBlock, saveFailed()) });
+        if (live()) void loadAll();
       } else {
         myDraft.error = () => failureText(err, nextBlock, saveFailed());
         if (err?.status === 409) {
@@ -1439,8 +1441,6 @@ duomuApp.register(function* (shared) {
     activeMount?.pollCtrl.stop();
     const pollCtrl = { active: true, timer: 0, stop() { this.active = false; clearTimeout(this.timer); } };
     activeMount = { root, pollCtrl };
-    state.entryReq = ++state.reqSeq;
-    state.busy = false;
 
     // If a sheet was already open when the page re-mounted (e.g. language switch),
     // re-render it in the active language without touching its draft.
