@@ -301,7 +301,7 @@ func isSmallModelIgnoredError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if isSmallModelCanceledError(err) {
+	if isSmallModelCanceledError(err) || isSmallModelTruncatedError(err) {
 		return true
 	}
 	return isSmallModelCapabilityError(err)
@@ -589,7 +589,7 @@ func (sp *Super) observeSmallModelOutcome(out smallModelOutcome) {
 		return
 	}
 
-	if out.err != nil && isSmallModelCapabilityError(out.err) {
+	if out.err != nil && isSmallModelIgnoredError(out.err) {
 		return
 	}
 
@@ -747,6 +747,9 @@ func (t *smallModelAlertTracker) recordTunnelSuccess(machine string, out smallMo
 }
 
 func (t *smallModelAlertTracker) record(key smallModelAlertKey, out smallModelOutcome, now time.Time) *smallModelAlertTransition {
+	if out.err != nil && isSmallModelTruncatedError(out.err) {
+		return nil
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	ensureMap(&t.states)

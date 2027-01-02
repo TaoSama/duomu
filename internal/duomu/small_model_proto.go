@@ -811,6 +811,20 @@ func (e *smallModelTruncatedError) Error() string {
 
 func (e *smallModelTruncatedError) Unwrap() error { return errSmallModelTruncated }
 
+// isSmallModelTruncatedError is the single shared check for truncated replies
+// so failover, probes, provider alerts, and remote KB outcome queues all treat
+// output-limit truncation consistently without blaming a healthy provider.
+func isSmallModelTruncatedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, errSmallModelTruncated) {
+		return true
+	}
+	var callErr *smallModelCallError
+	return errors.As(err, &callErr) && callErr.failure == smallModelCallTruncated
+}
+
 func smallModelIsLengthFinishReason(reason string) bool {
 	switch strings.ToLower(strings.TrimSpace(reason)) {
 	case "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded":
