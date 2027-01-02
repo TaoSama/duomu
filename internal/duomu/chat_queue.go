@@ -4,7 +4,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -402,33 +401,6 @@ func isInternalQueuedEvent(text string) bool {
 	return strings.HasPrefix(s, workerBriefStart)
 }
 
-// compactQueueCompare normalizes whitespace and drops wrap spaces adjacent to
-// wide (CJK) runes so wrapped terminal previews match their transcript text.
-func compactQueueCompare(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	pendingSpace := false
-	lastWide := false
-	wrote := false
-	for _, r := range s {
-		if unicode.IsSpace(r) {
-			if wrote {
-				pendingSpace = true
-			}
-			continue
-		}
-		curWide := cells(string(r)) == 2
-		if pendingSpace && !lastWide && !curWide {
-			b.WriteByte(' ')
-		}
-		b.WriteRune(r)
-		pendingSpace = false
-		lastWide = curWide
-		wrote = true
-	}
-	return b.String()
-}
-
 func visibleCodexQueued(raw []string) []string {
 	if len(raw) == 0 {
 		return nil
@@ -445,120 +417,6 @@ func visibleCodexQueued(raw []string) []string {
 		out = append(out, text)
 	}
 	return out
-}
-
-type codexQueueTracker struct {
-	initialized   bool
-	seenMsgs      int
-	prevCounts    map[string]int
-	pendingDeduct map[string]int
-}
-
-func (q *codexQueueTracker) reset() {
-	*q = codexQueueTracker{}
-}
-
-// preview returns human-visible Codex queued items for the current tick.
-// Each newly recorded transcript user message is counted at most once and adds
-// a pending deduction only when an exact matching entry was already waiting on
-// the previous screen and has not dropped yet. Pending deductions stay active
-// until matching entries actually leave the screen (or reset clears them on
-// session change / loss of visibility). First-frame history and cut-off
-// previews are never deducted.
-func (q *codexQueueTracker) preview(raw []string, tr *transcript) []string {
-	items := visibleCodexQueued(raw)
-	curLen := 0
-	if tr != nil {
-		curLen = len(tr.msgs)
-	}
-	curKeys := make([]string, len(items))
-	var curCounts map[string]int
-	if len(items) > 0 {
-		curCounts = make(map[string]int, len(items))
-		for i, p := range items {
-			k := compactQueueCompare(p)
-			curKeys[i] = k
-			if k != "" {
-				curCounts[k]++
-			}
-		}
-	}
-	if !q.initialized || curLen < q.seenMsgs {
-		q.initialized = true
-		q.seenMsgs = curLen
-		q.prevCounts = curCounts
-		q.pendingDeduct = nil
-		return items
-	}
-	var newCounts map[string]int
-	if tr != nil && curLen > q.seenMsgs {
-		for _, m := range tr.msgs[q.seenMsgs:curLen] {
-			if m.Kind != "user" {
-				continue
-			}
-			if k := compactQueueCompare(m.Text); k != "" {
-				if newCounts == nil {
-					newCounts = make(map[string]int)
-				}
-				newCounts[k]++
-			}
-		}
-	}
-	q.seenMsgs = curLen
-
-	oldPend := q.pendingDeduct
-	var nextPend map[string]int
-	updateKey := func(k string) {
-		nPrev := q.prevCounts[k]
-		nCur := curCounts[k]
-		p := oldPend[k]
-		dropped := max(0, nPrev-nCur)
-		retired := min(p, dropped)
-		remDrop := dropped - retired
-		pend := min(p-retired, nCur)
-		if nNew := newCounts[k]; nNew > 0 && nPrev > 0 && nCur > 0 && nCur <= nPrev {
-			if remNew := nNew - remDrop; remNew > 0 {
-				pend += min(remNew, nCur-pend)
-			}
-		}
-		if pend > 0 {
-			if nextPend == nil {
-				nextPend = make(map[string]int)
-			}
-			nextPend[k] = pend
-		}
-	}
-	for k := range oldPend {
-		updateKey(k)
-	}
-	for k := range newCounts {
-		if _, done := oldPend[k]; !done {
-			updateKey(k)
-		}
-	}
-	q.pendingDeduct = nextPend
-	q.prevCounts = curCounts
-
-	if len(items) == 0 || len(q.pendingDeduct) == 0 {
-		return items
-	}
-	rem := make(map[string]int, len(q.pendingDeduct))
-	for k, n := range q.pendingDeduct {
-		rem[k] = n
-	}
-	var out []string
-	for i, p := range items {
-		if k := curKeys[i]; rem[k] > 0 {
-			rem[k]--
-			continue
-		}
-		out = append(out, p)
-	}
-	return out
-}
-
-func (q *codexQueueTracker) previewScreen(screen string, tr *transcript) []string {
-	return q.preview(codexChatQueuedRaw(screen), tr)
 }
 
 func codexQueuePreview(screen string) []string {

@@ -1583,7 +1583,6 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		askMisses                int
 		queuedAgy                []string
 		queuedCodex              []string
-		codexQueue               codexQueueTracker
 		beat                     = time.Now()
 		ms                       msgSync
 		woke                     time.Time
@@ -1671,7 +1670,6 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		}
 		if nextTr != tr {
 			tr, lastLog, queuedAgy, queuedCodex = nextTr, "", nil, nil
-			codexQueue.reset()
 			startupText, lastStartup = "", ""
 			if !send("reset", map[string]any{}) {
 				cancel()
@@ -1744,7 +1742,6 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		}
 		if !publicLive {
 			lastAsk, lastAskSig, askMisses, queuedAgy, queuedCodex = nil, "", 0, nil, nil
-			codexQueue.reset()
 		} else if status == "blocked" {
 			// A read that fails (a slow link to the node) keeps the card on
 			// screen: dropping it would take it away and bring it back.
@@ -1753,7 +1750,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 				if externalKinds[kind] == "agy" {
 					queuedAgy = agyQueuePreview(text)
 				} else if externalKinds[kind] == "codex" {
-					queuedCodex = codexChatQueuedRaw(text)
+					queuedCodex = codexQueuePreview(text)
 				}
 				a, asking := visibleApprovalForKind(text, kind)
 				if asking {
@@ -1786,7 +1783,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 					if externalKinds[kind] == "agy" {
 						queuedAgy = agyQueuePreview(res.Text)
 					} else if externalKinds[kind] == "codex" {
-						queuedCodex = codexChatQueuedRaw(res.Text)
+						queuedCodex = codexQueuePreview(res.Text)
 					}
 				}
 			}
@@ -1801,7 +1798,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 					queued = tr.claudeQueuePreview()
 				}
 			case "codex":
-				queued = codexQueue.preview(queuedCodex, tr)
+				queued = queuedCodex
 			}
 			if len(queued) != 0 {
 				live["queued"] = queued

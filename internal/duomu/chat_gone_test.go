@@ -382,71 +382,105 @@ func TestStreamChatCodexQueued(t *testing.T) {
 		t.Fatalf("second live queued = %q", second.Queued)
 	}
 
-	// 3. Codex takes the first message into the rollout JSONL before the screen clears it:
-	// must deduplicate immediately and stay deduplicated across a second stale wake
-	// (e.g. working timer tick) until the entry actually leaves the screen.
-	fh, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o600)
-	must(t, err)
-	_, err = fh.WriteString(`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"检查失败的用例"}]}}` + "\n")
-	must(t, err)
-	must(t, fh.Close())
-	s.wakes.wake(pane)
-	third := readLive()
-	if !slices.Equal(third.Queued, []string{"第一行\n第二行\n第三行\n…"}) {
-		t.Fatalf("deduped live queued = %q, want only second item", third.Queued)
+	// 3. Brief duplicate when rollout JSONL records the first message before
+	// the screen refreshes: server reports what the screen shows, then clears
+	// as soon as the next screen read removes it.
+	appendUser := func(text string) {
+		t.Helper()
+		fh, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o600)
+		must(t, err)
+		b, err := json.Marshal(text)
+		must(t, err)
+		_, err = fh.WriteString(`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":` + string(b) + `}]}}` + "\n")
+		must(t, err)
+		must(t, fh.Close())
 	}
+	setQueueScreen := func(sec string, items ...string) {
+		lines := []string{
+			"• Working (" + sec + " • esc to interrupt)",
+			"",
+			"• Queued follow-up inputs",
+		}
+		for _, item := range items {
+			parts := strings.Split(item, "\n")
+			lines = append(lines, "  ↳ "+parts[0])
+			for _, cont := range parts[1:] {
+				lines = append(lines, "    "+cont)
+			}
+		}
+		lines = append(lines, "    alt + ↑ edit last queued message", "", "› Ask Codex to do anything")
+		f.mu.Lock()
+		f.panes[pane].screen = strings.Join(lines, "\n")
+		f.mu.Unlock()
+	}
+
+	appendUser("检查失败的用例")
 	f.mu.Lock()
 	f.panes[pane].screen = strings.Replace(f.panes[pane].screen, "Working (6s", "Working (7s", 1)
 	f.mu.Unlock()
 	s.wakes.wake(pane)
-	thirdStale := readLive()
-	if thirdStale.Meta != "7s" || !slices.Equal(thirdStale.Queued, []string{"第一行\n第二行\n第三行\n…"}) {
-		t.Fatalf("second consecutive stale live = %+v, want meta 7s and only second item", thirdStale)
+	briefDup := readLive()
+	if briefDup.Meta != "7s" || !slices.Equal(briefDup.Queued, []string{"检查失败的用例", "第一行\n第二行\n第三行\n…"}) {
+		t.Fatalf("brief duplicate frame = %+v", briefDup)
+	}
+	setQueueScreen("8s", "第一行\n第二行\n第三行\n…")
+	s.wakes.wake(pane)
+	afterScreenRefresh := readLive()
+	if !slices.Equal(afterScreenRefresh.Queued, []string{"第一行\n第二行\n第三行\n…"}) {
+		t.Fatalf("after screen refresh = %q, want only second item", afterScreenRefresh.Queued)
 	}
 
-	// 4. Screen clears the taken message, then the human sends the same text again
-	// later in the same open turn: must appear again instead of being subtracted.
-	f.mu.Lock()
-	f.panes[pane].screen = strings.Join([]string{
-		"• Working (8s • esc to interrupt)",
-		"",
-		"• Queued follow-up inputs",
-		"  ↳ 第一行",
-		"    第二行",
-		"    第三行",
-		"    …",
-		"    alt + ↑ edit last queued message",
-		"",
-		"› Ask Codex to do anything",
-	}, "\n")
-	f.mu.Unlock()
+	// 4. [A, A] -> [A] (screen updates first) -> late transcript line for A
+	// arrives -> waiting A stays visible, and queuing C shows [A, C].
+	setQueueScreen("9s", "A", "A")
 	s.wakes.wake(pane)
-	clearedTaken := readLive()
-	if clearedTaken.Meta != "8s" || !slices.Equal(clearedTaken.Queued, []string{"第一行\n第二行\n第三行\n…"}) {
-		t.Fatalf("after taken left screen = %+v", clearedTaken)
+	if got := readLive().Queued; !slices.Equal(got, []string{"A", "A"}) {
+		t.Fatalf("[A,A] frame = %q", got)
 	}
-	f.mu.Lock()
-	f.panes[pane].screen = strings.Join([]string{
-		"• Working (9s • esc to interrupt)",
-		"",
-		"• Queued follow-up inputs",
-		"  ↳ 第一行",
-		"    第二行",
-		"    第三行",
-		"    …",
-		"  ↳ 检查失败的用例",
-		"    alt + ↑ edit last queued message",
-		"",
-		"› Ask Codex to do anything",
-	}, "\n")
-	f.mu.Unlock()
+	setQueueScreen("10s", "A")
 	s.wakes.wake(pane)
-	repeated := readLive()
-	if !slices.Equal(repeated.Queued, []string{"第一行\n第二行\n第三行\n…", "检查失败的用例"}) {
-		t.Fatalf("repeated same-turn live queued = %q", repeated.Queued)
+	if got := readLive().Queued; !slices.Equal(got, []string{"A"}) {
+		t.Fatalf("[A] before late transcript = %q", got)
+	}
+	appendUser("A")
+	setQueueScreen("11s", "A")
+	s.wakes.wake(pane)
+	if got := readLive().Queued; !slices.Equal(got, []string{"A"}) {
+		t.Fatalf("[A] after late transcript = %q, want [A]", got)
+	}
+	setQueueScreen("12s", "A", "C")
+	s.wakes.wake(pane)
+	if got := readLive().Queued; !slices.Equal(got, []string{"A", "C"}) {
+		t.Fatalf("[A,C] frame = %q, want [A C]", got)
 	}
 
-	// 5. Queue drains and Codex goes idle: queued clears.
+	// 5. [A, B] -> [B, A] with A landing in transcript still shows both [B, A].
+	setQueueScreen("13s", "A", "B")
+	s.wakes.wake(pane)
+	if got := readLive().Queued; !slices.Equal(got, []string{"A", "B"}) {
+		t.Fatalf("[A,B] frame = %q", got)
+	}
+	appendUser("A")
+	setQueueScreen("14s", "B", "A")
+	s.wakes.wake(pane)
+	if got := readLive().Queued; !slices.Equal(got, []string{"B", "A"}) {
+		t.Fatalf("[B,A] frame = %q, want [B A]", got)
+	}
+
+	// 6. Same-text swap within one tick stays visible, then clears when screen clears.
+	setQueueScreen("15s", "ping")
+	s.wakes.wake(pane)
+	if got := readLive().Queued; !slices.Equal(got, []string{"ping"}) {
+		t.Fatalf("[ping] frame = %q", got)
+	}
+	appendUser("ping")
+	setQueueScreen("16s", "ping")
+	s.wakes.wake(pane)
+	if got := readLive().Queued; !slices.Equal(got, []string{"ping"}) {
+		t.Fatalf("same-text swap frame = %q, want [ping]", got)
+	}
+
+	// 7. Queue drains and Codex goes idle: queued clears.
 	f.mu.Lock()
 	f.panes[pane].status = "idle"
 	f.panes[pane].screen = "› Ask Codex to do anything\n"
