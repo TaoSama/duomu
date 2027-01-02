@@ -15,7 +15,13 @@ duomuApp.register(function* (shared) {
   const tt = (key, fallback, vars) => globalThis.DuomuI18n?.t(key, vars, fallback) ?? fallback;
   const splitLines = (text) => String(text ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
   const uniq = (arr) => [...new Set(arr)];
-  const fmtNum = (n) => Number(n).toLocaleString();
+  const NUM_FMT = new Intl.NumberFormat();
+  const ISO_DAY = new Intl.DateTimeFormat("sv-SE");
+  const fmtNum = (n) => NUM_FMT.format(Number(n));
+  const fmtDay = (when) => {
+    const d = new Date(when);
+    return Number.isNaN(d.getTime()) ? "" : ISO_DAY.format(d);
+  };
 
   const CHAT_ID_RE = /^[1-9][0-9]{14,19}(?:\s|$)/;
   const DOC_LINK_RE = /^https?:\/\/[^\s/]+/i;
@@ -624,13 +630,12 @@ duomuApp.register(function* (shared) {
     const deptDraft = sheetState.deptDraft;
     const p = state.deptView?.proposed;
     if (!p) return "";
-    const day = (when) => new Date(when).toLocaleDateString("sv-SE");
     const nameList = (title, list) => list?.length
       ? `<details class="kb-grp-changes"><summary>${esc(title)}</summary><ul>${list.map((name) => `<li>${esc(name)}</li>`).join("")}</ul></details>`
       : "";
     const disableConfirm = deptDraft.saving || deptDirty(deptDraft) || splitLines(deptDraft.pasteDraft).length > 0;
     return `<div class="kb-grp-proposal">
-      <div>${esc(tt("kb.groupDepartmentsProposed", "有一份新名单等你确认：共 {count} 个部门，{day} 提交。确认后替换现在的。", { count: p.count, day: day(p.at) }))}</div>
+      <div>${esc(tt("kb.groupDepartmentsProposed", "有一份新名单等你确认：共 {count} 个部门，{day} 提交。确认后替换现在的。", { count: p.count, day: fmtDay(p.at) }))}</div>
       ${nameList(tt("kb.groupDepartmentsAdded", "新增 {n} 个", { n: p.added?.length ?? 0 }), p.added)}
       ${nameList(tt("kb.groupDepartmentsRemoved", "去掉 {n} 个", { n: p.removed?.length ?? 0 }), p.removed)}
       <div><button type="button" class="btn small primary" id="kb-group-departments-confirm"${disableConfirm ? " disabled" : ""}>${esc(tt("kb.groupDepartmentsConfirm", "确认新名单"))}</button></div>
