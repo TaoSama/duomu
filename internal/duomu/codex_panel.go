@@ -41,11 +41,14 @@ var (
 	codexModalEscTailRe            = regexp.MustCompile(`(?:^|[\s;·•|,/]|\bor\s+)esc\s+(?:to\s+)?(?:(?:go\s+)?back|close|dismiss|cancel)\.?$`)
 	codexKeyHintLeadRe             = regexp.MustCompile(`^(?:press\s+|enter\b|esc\b|space\b|tab\b|left/right\b|←/→|↑/↓|ctrl\+|\^[a-z]\b|s\s+session\b|q\s+(?:to\s+)?(?:quit|close)\b)`)
 	codexBareEscFooterRe           = regexp.MustCompile(`^esc\s+(?:to\s+)?(?:(?:go\s+)?back|close|dismiss)\.?$`)
+	codexAgentFooterRe             = regexp.MustCompile(`(?:^|\s)esc\s+(?:to\s+)?(?:(?:go\s+)?back|close|dismiss)\s{2,}.*(?:↑/↓|enter\s+open|\bn\s+new\b)`)
 	codexPanelExperimentalFooterRe = regexp.MustCompile(`^press\s+space\s+to\s+select\s+or\s+enter\s+to\s+save\s+for\s+next\s+conversation\.?$`)
 	codexPagerScrollRe             = regexp.MustCompile(`↑/↓\s+(?:to\s+)?scroll\b.*(?:\bpgup/pgdn\s+(?:to\s+)?page\b|\bhome/end\s+(?:to\s+)?jump\b)`)
 	codexPagerQuitRe               = regexp.MustCompile(`^q\s+(?:to\s+)?(?:quit|close)(?:\s*[·•]\s*esc\s+(?:to\s+)?(?:close|quit|back))?\.?$`)
 	codexRuleLineRe                = regexp.MustCompile(`^[─━═\-]+(?:\s+[\d /·%]+)?\s*[─━═\-]*$`)
 	codexStatusFooterRe            = regexp.MustCompile(`(?i)(?:context\s+\d+%\s+used|\?\s+for\s+shortcuts|shift\+tab\s+to\s+cycle|esc\s+to\s+interrupt)`)
+	codexTurnFooterRe              = regexp.MustCompile(`^(?:[─━]+\s+)?Worked for \d`)
+	codexHooksDetailTitleRe        = regexp.MustCompile(`^[a-z][a-z0-9_-]* hooks$`)
 )
 
 func isCodexPanelBlockedCode(code string) bool {
@@ -148,18 +151,63 @@ func detectCodexPanel(screen string) (codexPanelKind, string) {
 		return codexPanelResume, "/resume"
 	}
 
-	panelLines := codexScanBottom(visible, codexModalMaxLines, true)
+	panelScreen, panelLines := codexActivePanel(visible, codexModalMaxLines)
 	panelLow := strings.ToLower(strings.Join(panelLines, "\n"))
 	if strings.Contains(panelLow, "hooks need review") ||
 		strings.Contains(panelLow, "hooks can run outside the sandbox after you trust them") {
 		return codexPanelNone, ""
 	}
-	if a, ok := visibleApprovalForKind(screen, "codex"); ok {
-		if classifyApprovalForKind(a, "codex") != nil || isTrustDialog(a) || isPermissionApproval(a) {
+	panelApproval, hasPanelApproval := visibleApprovalForKind(panelScreen, "codex")
+	if hasPanelApproval {
+		if classifyApprovalForKind(panelApproval, "codex") != nil || isTrustDialog(panelApproval) || isPermissionApproval(panelApproval) {
 			return codexPanelNone, ""
 		}
 	}
-	return classifyCodexPanel(last, footerLines, footerFlat, visible, panelLines, panelLow)
+	isQuestionDialog := hasPanelApproval && screenAsks(screen) &&
+		hasQuestionLine(strings.Split(strings.TrimSpace(panelApproval.Question), "\n"))
+	return classifyCodexPanel(last, footerLines, footerFlat, screen, visible, panelLines, panelLow, isQuestionDialog)
+}
+
+func isCodexHistoryBoundary(rawLine, trimmed string, collected int) bool {
+	if strings.HasPrefix(trimmed, "╭") || strings.HasPrefix(trimmed, "╰") ||
+		strings.HasPrefix(rawLine, "│") ||
+		strings.HasPrefix(rawLine, "• ") ||
+		strings.HasPrefix(rawLine, "⚠ ") ||
+		strings.HasPrefix(trimmed, ">_ OpenAI Codex") ||
+		codexTurnFooterRe.MatchString(trimmed) {
+		return true
+	}
+	if collected > 0 && strings.HasPrefix(rawLine, "? ") {
+		return true
+	}
+	return false
+}
+
+// codexActivePanel extracts the active bottom modal panel from visible screen
+// text, stopping before startup banners and earlier conversation turns so
+// previous answers cannot interfere with panel recognition.
+func codexActivePanel(visible string, limit int) (string, []string) {
+	raw := strings.Split(visible, "\n")
+	out := make([]string, 0, limit)
+	start := len(raw)
+	for i := len(raw) - 1; i >= 0 && len(out) < limit; i-- {
+		t := strings.TrimSpace(raw[i])
+		if t == "" || t == "│" {
+			continue
+		}
+		if isCodexHistoryBoundary(raw[i], t, len(out)) {
+			break
+		}
+		out = append(out, t)
+		start = i
+	}
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
+	}
+	if start >= len(raw) {
+		return "", out
+	}
+	return strings.Join(raw[start:], "\n"), out
 }
 
 // codexScanBottom collects up to limit non-empty trimmed lines from the bottom
@@ -206,6 +254,43 @@ func hasTrimmedPrefix(lines []string, prefix string) bool {
 	return false
 }
 
+func lastTrimmedLineIdx(lines []string, exact string) int {
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.ToLower(lines[i]) == exact {
+			return i
+		}
+	}
+	return -1
+}
+
+func hasQuestionLine(lines []string) bool {
+	for _, l := range lines {
+		if strings.HasSuffix(strings.TrimSpace(l), "?") {
+			return true
+		}
+	}
+	return false
+}
+
+func isCodexHooksDetailPanel(panelLines []string) bool {
+	for i := 0; i+1 < len(panelLines); i++ {
+		if codexHooksDetailTitleRe.MatchString(strings.ToLower(panelLines[i])) &&
+			strings.HasPrefix(strings.ToLower(panelLines[i+1]), "turn hooks on or off.") {
+			return true
+		}
+	}
+	return hasTrimmedLine(panelLines, "turn hooks on or off. your changes are saved automatically.")
+}
+
+func isCodexAgentFooter(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" || len(s) > 120 || strings.ContainsAny(s, `"':`) || strings.HasSuffix(s, "?") {
+		return false
+	}
+	return codexAgentFooterRe.MatchString(s) &&
+		(strings.HasPrefix(s, "? help") || strings.HasPrefix(s, "esc "))
+}
+
 func isCodexModalFooterLine(s string) bool {
 	s = strings.ToLower(strings.TrimSpace(s))
 	if s == "" || len(s) > 120 || strings.ContainsAny(s, `"'?:`) {
@@ -222,13 +307,11 @@ func isCodexModalFooterLine(s string) bool {
 		strings.Contains(s, "  ")
 }
 
-func looksLikeUnknownCodexPanel(panelLines []string, last, footerFlat string, hasPagerFooter bool) bool {
-	for _, l := range panelLines {
-		if strings.HasSuffix(l, "?") {
-			return false
-		}
+func looksLikeUnknownCodexPanel(panelLines []string, last, footerFlat string, hasPagerFooter, hasAgentFooter, isQuestionDialog bool) bool {
+	if isQuestionDialog {
+		return false
 	}
-	if hasPagerFooter {
+	if hasPagerFooter || hasAgentFooter {
 		return true
 	}
 	if len(panelLines) < 2 {
@@ -257,14 +340,22 @@ func looksLikeUnknownCodexPanel(panelLines []string, last, footerFlat string, ha
 	return false
 }
 
-func classifyCodexPanel(last string, footerLines []string, footerFlat, visible string, panelLines []string, panelLow string) (codexPanelKind, string) {
+func classifyCodexPanel(last string, footerLines []string, footerFlat, screen, visible string, panelLines []string, panelLow string, isQuestionDialog bool) (codexPanelKind, string) {
 	hasCloseFooter := isCodexModalFooterLine(last) || isCodexModalFooterLine(footerFlat)
 	hasExpFooter := codexPanelExperimentalFooterRe.MatchString(last) || codexPanelExperimentalFooterRe.MatchString(footerFlat)
+	hasAgentFooter := isCodexAgentFooter(last) || isCodexAgentFooter(footerFlat)
 	hasPagerFooter := len(footerLines) >= 2 &&
 		codexPagerScrollRe.MatchString(strings.ToLower(footerLines[len(footerLines)-2])) &&
 		codexPagerQuitRe.MatchString(last)
-	if !hasCloseFooter && !hasExpFooter && !hasPagerFooter {
+	if !hasCloseFooter && !hasExpFooter && !hasAgentFooter && !hasPagerFooter {
 		return codexPanelNone, ""
+	}
+
+	if hasAgentFooter {
+		agentViewLow := strings.ToLower(tailLines(screen, 80))
+		if strings.Contains(agentViewLow, "agent command center") {
+			return codexPanelManual, "/agent"
+		}
 	}
 
 	// Interactive / editable / nested panels: refuse by name, 0 Esc.
@@ -304,10 +395,10 @@ func classifyCodexPanel(last string, footerLines []string, footerFlat, visible s
 		if hasTrimmedPrefix(panelLines, "select reasoning level for ") {
 			return codexPanelManual, "/model"
 		}
-		if hasTrimmedLine(panelLines, "turn hooks on or off. your changes are saved automatically.") {
+		if isCodexHooksDetailPanel(panelLines) {
 			return codexPanelManual, "/hooks"
 		}
-		if hasTrimmedLine(panelLines, "browse plugins from available marketplaces.") ||
+		if hasTrimmedPrefix(panelLines, "browse plugins from available") ||
 			(hasTrimmedLine(panelLines, "plugins") && strings.Contains(panelLow, "available plugins")) {
 			return codexPanelManual, "/plugins"
 		}
@@ -323,30 +414,28 @@ func classifyCodexPanel(last string, footerLines []string, footerFlat, visible s
 		return codexPanelManual, "/experimental"
 	}
 
-	// First-level read-only panels covering input: closed with one Esc only.
+	// First-level read-only panels covering input: closed with one Esc (or q for /diff).
 	if hasPagerFooter && hasTrimmedPrefix(codexScanBottom(visible, codexPanelVisibleLines, true), "/ d i f f /") {
 		return codexPanelClosable, "/diff"
 	}
 	if hasCloseFooter {
-		for _, l := range panelLines {
-			if strings.HasSuffix(l, "?") {
-				return codexPanelNone, ""
-			}
-		}
-		if hasTrimmedLine(panelLines, "hooks") &&
-			hasTrimmedPrefix(panelLines, "lifecycle hooks from config") {
+		if idx := lastTrimmedLineIdx(panelLines, "hooks"); idx >= 0 &&
+			hasTrimmedPrefix(panelLines[idx+1:], "lifecycle hooks from config") &&
+			!hasQuestionLine(panelLines[idx:]) {
 			return codexPanelClosable, "/hooks"
 		}
-		if hasTrimmedLine(panelLines, "select model and effort") {
+		if idx := lastTrimmedLineIdx(panelLines, "select model and effort"); idx >= 0 &&
+			!hasQuestionLine(panelLines[idx:]) {
 			return codexPanelClosable, "/model"
 		}
-		if hasTrimmedLine(panelLines, "update model permissions") {
+		if idx := lastTrimmedLineIdx(panelLines, "update model permissions"); idx >= 0 &&
+			!hasQuestionLine(panelLines[idx:]) {
 			return codexPanelClosable, "/permissions"
 		}
 	}
 	// Screen clearly looks like a modal panel but is not recognised: refuse
 	// without pressing Esc so a message is never typed into an open panel.
-	if looksLikeUnknownCodexPanel(panelLines, last, footerFlat, hasPagerFooter) {
+	if looksLikeUnknownCodexPanel(panelLines, last, footerFlat, hasPagerFooter, hasAgentFooter, isQuestionDialog) {
 		return codexPanelManual, ""
 	}
 	return codexPanelNone, ""

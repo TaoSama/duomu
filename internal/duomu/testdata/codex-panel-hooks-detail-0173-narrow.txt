@@ -1,0 +1,16 @@
+  >_ OpenAI Codex (v0.173.0)
+     /workspace/demo
+  permissions: YOLO mode
+
+  Tip: You can resume a previous conversation by running
+  codex resume
+
+
+  PreToolUse hooks
+  Turn hooks on or off. Your changes are saved
+  automatically.
+  No hooks installed for this event.
+
+
+
+  esc back
