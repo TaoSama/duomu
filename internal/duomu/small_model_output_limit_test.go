@@ -302,6 +302,10 @@ func TestSmallModelTruncationIsRecognizedLoggedAndRecorded(t *testing.T) {
 			if !errors.Is(callErr, errSmallModelTruncated) {
 				t.Fatalf("callProtocol err = %v, want errors.Is(_, errSmallModelTruncated)", callErr)
 			}
+			var smCallErr *smallModelCallError
+			if !errors.As(callErr, &smCallErr) || smCallErr.failure != smallModelCallTruncated {
+				t.Fatalf("callProtocol failure = %+v, want smallModelCallTruncated", callErr)
+			}
 			logged := logBuf.String()
 			if !strings.Contains(logged, "output truncated") || !strings.Contains(logged, tc.wantReason) || !strings.Contains(logged, tc.wantUsageLog) {
 				t.Errorf("hub log = %q, want output truncated + %q + %q", logged, tc.wantReason, tc.wantUsageLog)
@@ -468,4 +472,291 @@ func TestRouterProbeResponseHasTextAcceptsLengthTruncationAcrossProtocols(t *tes
 		})
 	}
 }
+
+func truncatedReplyBodyForProto(proto string) string {
+	switch proto {
+	case smallModelProtoOpenAIResponses:
+		return `{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output_text":"{\"match\":true,\"reason\":\"cut"}`
+	case smallModelProtoAnthropicMessages:
+		return `{"stop_reason":"max_tokens","content":[{"type":"text","text":"{\"match\":true,\"reason\":\"cut"}]}`
+	default:
+		return `{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"{\"match\":true,\"reason\":\"cut"}}]}`
+	}
+}
+
+func invalidReplyBodyForProto(proto string) string {
+	switch proto {
+	case smallModelProtoOpenAIResponses:
+		return `{"status":"completed","output_text":""}`
+	case smallModelProtoAnthropicMessages:
+		return `{"stop_reason":"end_turn","content":[]}`
+	default:
+		return `{"choices":[]}`
+	}
+}
+
+func truncatedSSEBodyForProto(proto string) string {
+	switch proto {
+	case smallModelProtoOpenAIResponses:
+		return strings.Join([]string{
+			`event: response.output_text.delta`,
+			`data: {"type":"response.output_text.delta","delta":"partial "}`,
+			``,
+			`event: response.incomplete`,
+			`data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"}}}`,
+			``,
+		}, "\n")
+	case smallModelProtoAnthropicMessages:
+		return strings.Join([]string{
+			`event: content_block_delta`,
+			`data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"partial "}}`,
+			``,
+			`event: message_delta`,
+			`data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"}}`,
+			``,
+			`event: message_stop`,
+			`data: {"type":"message_stop"}`,
+			``,
+		}, "\n")
+	default:
+		return strings.Join([]string{
+			`data: {"choices":[{"delta":{"content":"partial "}}]}`,
+			``,
+			`data: {"choices":[{"delta":{},"finish_reason":"length"}]}`,
+			``,
+			`data: [DONE]`,
+			``,
+		}, "\n")
+	}
+}
+
+func TestSmallModelTruncationDoesNotCountAsFailureOrCoolProvider(t *testing.T) {
+	protocols := []string{
+		smallModelProtoOpenAIChat,
+		smallModelProtoOpenAIResponses,
+		smallModelProtoAnthropicMessages,
+	}
+
+	for _, proto := range protocols {
+		t.Run(proto+"/two_in_a_row_does_not_failover_or_cool", func(t *testing.T) {
+			var primCalls, bakCalls atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				if body["model"] == "prim-m" {
+					primCalls.Add(1)
+					if stream, _ := body["stream"].(bool); stream {
+						w.Header().Set("Content-Type", "text/event-stream")
+						_, _ = w.Write([]byte(truncatedSSEBodyForProto(proto)))
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(truncatedReplyBodyForProto(proto)))
+					return
+				}
+				bakCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(okReplyForProto(proto, `{"match":true,"reason":"backup"}`))
+			}))
+			defer ts.Close()
+
+			_, h, _ := newExtTestHub(t)
+			enableSmallModelForTest(t, h)
+			sm := h.smallModel
+			pPrim, _ := sm.upsertProvider(SmallModelUpsert{
+				Name: "Prim", Protocol: proto, BaseURL: ts.URL + "/v1",
+				Models: []string{"prim-m"}, DefaultModel: "prim-m", APIKey: "sk-1",
+			})
+			pBak, _ := sm.upsertProvider(SmallModelUpsert{
+				Name: "Bak", Protocol: proto, BaseURL: ts.URL + "/v1",
+				Models: []string{"bak-m"}, DefaultModel: "bak-m", APIKey: "sk-2",
+			})
+			if _, err := sm.saveFailoverPolicy(SmallModelFailoverPolicy{
+				Enabled: true, BaseCooldownMinutes: 15, AutoRestore: true,
+				Chain: []SmallModelFallbackSlot{{ID: "fb_1", Enabled: true, ProviderID: pBak.ID, Model: "bak-m"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			// Non-streaming classify: two truncated HTTP 200 replies in a row must never
+			// add to provider failures, cool primary, or hand over to backup.
+			rule := ExtWatchRule{
+				ID: "rule-trunc-no-cool", Name: "TruncNoCool", Action: watchActionSemantic,
+				Semantic: map[string]any{"provider_id": pPrim.ID, "model": "prim-m", "filter_prompt": "match"},
+			}
+			for i := range 2 {
+				_, err := sm.classify(context.Background(), rule, IngressEvent{
+					Channel: larkxID, ChatKind: "dm", Chat: "c1", Sender: "u1", Text: "long synthetic input",
+				})
+				if err == nil || !strings.Contains(err.Error(), "截断") {
+					t.Fatalf("classify call %d err = %v, want truncation error", i+1, err)
+				}
+			}
+			if primCalls.Load() != 2 || bakCalls.Load() != 0 {
+				t.Fatalf("two truncated replies: prim=%d bak=%d, want prim=2 bak=0", primCalls.Load(), bakCalls.Load())
+			}
+			pKey := smallModelTargetKey(pPrim.ID, "prim-m")
+			sm.mu.Lock()
+			entry := sm.failoverRuntime.Targets[pKey]
+			takeovers := len(sm.failoverRuntime.Takeovers)
+			sm.mu.Unlock()
+			if entry.ConsecutiveFailures != 0 || !entry.CooldownEnd.IsZero() || takeovers != 0 {
+				t.Fatalf("truncated replies must not count failures or cool primary: entry=%+v takeovers=%d", entry, takeovers)
+			}
+
+			// Streaming callStreamWithFallback (even after emitting partial text): two truncated
+			// streams in a row must also never add to failures or cool primary.
+			for i := range 2 {
+				var emitted strings.Builder
+				_, didEmit, err := sm.callStreamWithFallback(context.Background(), smallModelFallbackOpts{
+					primaryProvider: pPrim, primaryAPIKey: "sk-1", primaryModel: "prim-m",
+					sysPrompt: "s", userPrompt: "u", maxTokens: smallModelDefaultMaxTokens,
+					caller: "stream-test",
+				}, nil, func(delta string) error {
+					emitted.WriteString(delta)
+					return nil
+				})
+				if !errors.Is(err, errSmallModelTruncated) {
+					t.Fatalf("stream call %d err = %v, want errSmallModelTruncated", i+1, err)
+				}
+				var smCallErr *smallModelCallError
+				if !errors.As(err, &smCallErr) || smCallErr.failure != smallModelCallTruncated {
+					t.Fatalf("stream call %d failure = %+v, want smallModelCallTruncated", i+1, err)
+				}
+				if !didEmit || emitted.String() == "" {
+					t.Fatalf("stream call %d didEmit=%v emitted=%q, want partial delta emitted", i+1, didEmit, emitted.String())
+				}
+				if act, reason, _ := classifySmallModelFailoverError(err); act != smFailoverNone || reason != "" {
+					t.Fatalf("stream truncation classified as (%v, %q), want (smFailoverNone, \"\")", act, reason)
+				}
+			}
+			sm.mu.Lock()
+			entry = sm.failoverRuntime.Targets[pKey]
+			sm.mu.Unlock()
+			if entry.ConsecutiveFailures != 0 || !entry.CooldownEnd.IsZero() {
+				t.Fatalf("streaming truncation must not count failures or cool primary: entry=%+v", entry)
+			}
+		})
+
+		t.Run(proto+"/probe_truncation_does_not_cool", func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(truncatedReplyBodyForProto(proto)))
+			}))
+			defer ts.Close()
+
+			_, h, _ := newExtTestHub(t)
+			enableSmallModelForTest(t, h)
+			sm := h.smallModel
+			p, _ := sm.upsertProvider(SmallModelUpsert{
+				Name: "ProbeTrunc", Protocol: proto, BaseURL: ts.URL + "/v1",
+				Models: []string{"prim-m"}, DefaultModel: "prim-m", APIKey: "sk-1",
+			})
+
+			res, err := sm.probePrimary(context.Background(), p.ID, "prim-m", nil, false)
+			if err != nil {
+				t.Fatalf("probePrimary err: %v", err)
+			}
+			if res.Status != "error" || !strings.Contains(res.ErrorSummary, "截断") {
+				t.Fatalf("probePrimary = %+v, want status=error with truncation summary", res)
+			}
+			if !res.CooldownEnd.IsZero() {
+				t.Fatalf("probePrimary cooled provider on truncation: CooldownEnd=%v", res.CooldownEnd)
+			}
+
+			pKey := smallModelTargetKey(p.ID, "prim-m")
+			sm.mu.Lock()
+			entry := sm.failoverRuntime.Targets[pKey]
+			sm.mu.Unlock()
+			if entry.ConsecutiveFailures != 0 || !entry.CooldownEnd.IsZero() {
+				t.Fatalf("probe truncation must not add failures or cool provider: entry=%+v", entry)
+			}
+
+			// Even direct recordTargetFailureWithEpoch with forceCool=true must ignore truncation.
+			_, directErr := sm.callProtocol(context.Background(), smallModelCall{
+				proto: proto, baseURL: p.BaseURL, apiKey: "sk-1", model: "prim-m",
+				sysPrompt: "s", userPrompt: "u", maxTokens: smallModelDefaultMaxTokens,
+			})
+			var smCallErr *smallModelCallError
+			if !errors.As(directErr, &smCallErr) || smCallErr.failure != smallModelCallTruncated {
+				t.Fatalf("callProtocol failure = %+v, want smallModelCallTruncated", directErr)
+			}
+			if _, streamFallbackErr := sm.callProtocolStream(context.Background(), smallModelCall{
+				proto: proto, baseURL: p.BaseURL, apiKey: "sk-1", model: "prim-m",
+				sysPrompt: "s", userPrompt: "u", maxTokens: smallModelDefaultMaxTokens,
+			}, nil); !errors.As(streamFallbackErr, &smCallErr) || smCallErr.failure != smallModelCallTruncated {
+				t.Fatalf("callProtocolStream non-SSE fallback failure = %+v, want smallModelCallTruncated", streamFallbackErr)
+			}
+			if _, cooled := sm.recordTargetFailureWithEpoch(p.ID, "prim-m", "sk-1", "", directErr, 0, true); cooled {
+				t.Fatalf("recordTargetFailureWithEpoch(forceCool=true) cooled provider on truncation err=%v", directErr)
+			}
+			sm.mu.Lock()
+			entry = sm.failoverRuntime.Targets[pKey]
+			sm.mu.Unlock()
+			if entry.ConsecutiveFailures != 0 || !entry.CooldownEnd.IsZero() {
+				t.Fatalf("forceCool truncation mutated target state: entry=%+v", entry)
+			}
+		})
+
+		t.Run(proto+"/genuinely_invalid_reply_still_fails_over_and_cools", func(t *testing.T) {
+			var primCalls, bakCalls atomic.Int32
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				if body["model"] == "prim-m" {
+					primCalls.Add(1)
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(invalidReplyBodyForProto(proto)))
+					return
+				}
+				bakCalls.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(okReplyForProto(proto, `{"match":true,"reason":"backup"}`))
+			}))
+			defer ts.Close()
+
+			_, h, _ := newExtTestHub(t)
+			enableSmallModelForTest(t, h)
+			sm := h.smallModel
+			pPrim, _ := sm.upsertProvider(SmallModelUpsert{
+				Name: "Prim", Protocol: proto, BaseURL: ts.URL + "/v1",
+				Models: []string{"prim-m"}, DefaultModel: "prim-m", APIKey: "sk-1",
+			})
+			pBak, _ := sm.upsertProvider(SmallModelUpsert{
+				Name: "Bak", Protocol: proto, BaseURL: ts.URL + "/v1",
+				Models: []string{"bak-m"}, DefaultModel: "bak-m", APIKey: "sk-2",
+			})
+			if _, err := sm.saveFailoverPolicy(SmallModelFailoverPolicy{
+				Enabled: true, BaseCooldownMinutes: 15, AutoRestore: true,
+				Chain: []SmallModelFallbackSlot{{ID: "fb_1", Enabled: true, ProviderID: pBak.ID, Model: "bak-m"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			rule := ExtWatchRule{
+				ID: "rule-invalid-reply", Name: "InvalidReply", Action: watchActionSemantic,
+				Semantic: map[string]any{"provider_id": pPrim.ID, "model": "prim-m", "filter_prompt": "match"},
+			}
+			for i := range 2 {
+				res, err := sm.classify(context.Background(), rule, IngressEvent{
+					Channel: larkxID, ChatKind: "dm", Chat: "c1", Sender: "u1", Text: "synthetic input",
+				})
+				if err != nil || res.Verdict != watchActionWake {
+					t.Fatalf("invalid reply call %d: res=%+v err=%v, want backup wake", i+1, res, err)
+				}
+			}
+			if primCalls.Load() != 2 || bakCalls.Load() != 2 {
+				t.Fatalf("genuinely invalid reply: prim=%d bak=%d, want prim=2 bak=2", primCalls.Load(), bakCalls.Load())
+			}
+			pKey := smallModelTargetKey(pPrim.ID, "prim-m")
+			sm.mu.Lock()
+			entry := sm.failoverRuntime.Targets[pKey]
+			sm.mu.Unlock()
+			if entry.ConsecutiveFailures != 2 || entry.Reason != "invalid_reply" || entry.CooldownEnd.IsZero() {
+				t.Fatalf("genuinely invalid reply must keep failover/cooldown behavior: entry=%+v", entry)
+			}
+		})
+	}
+}
+
 

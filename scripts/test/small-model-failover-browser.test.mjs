@@ -22,7 +22,7 @@ const FULL = `
     phase, cooldown_end: new Date(Date.now() + 18 * 60e3).toISOString(),
   }));`;
 
-async function openSmallModel(t, { width, height = 844, mobile = width <= 760, lang = "zh", theme = "light", setup = "" }) {
+async function openSmallModel(t, { width, height = 844, mobile = width <= 760, lang = "zh", theme = "light", setup = "", patchDemo = null }) {
   const context = await browser.newContext({
     viewport: { width, height },
     deviceScaleFactor: 2,
@@ -36,11 +36,14 @@ async function openSmallModel(t, { width, height = 844, mobile = width <= 760, l
   t.after(() => context.close());
   const errors = [];
   await context.route("**/*", (route) => route.abort());
-  await installDemoRoute(context, { separateScripts: !!setup });
-  if (setup) {
-    await context.route("**/demo.js", (route) => route.fulfill({
-      contentType: "application/javascript", body: readFileSync(path.join(demoDir, "demo.js"), "utf8").replace(/^  let demoUsageFocus/m, (line) => setup + "\n" + line),
-    }));
+  await installDemoRoute(context, { separateScripts: !!(setup || patchDemo) });
+  if (setup || patchDemo) {
+    await context.route("**/demo.js", (route) => {
+      let body = readFileSync(path.join(demoDir, "demo.js"), "utf8");
+      if (setup) body = body.replace(/^  let demoUsageFocus/m, (line) => setup + "\n" + line);
+      if (patchDemo) body = patchDemo(body);
+      return route.fulfill({ contentType: "application/javascript", body });
+    });
   }
   await context.addInitScript(({ th, lg }) => {
     if (sessionStorage.getItem("__sm_fb_seeded__")) return;
@@ -164,4 +167,47 @@ for (const lang of ["zh", "en"]) {
       await pop.waitFor({ state: "hidden" });
     });
   }
+}
+
+for (const [width, height] of [[1440, 900], [768, 900], [390, 844]]) {
+  test(`small-model truncation connection-test hint follows UI language switch (${width}px)`, async (t) => {
+    const mobile = width <= 760;
+    const truncErr = "生成未完成（达到长度上限被截断），请重试或缩短输入后继续";
+    const page = await openSmallModel(t, {
+      width,
+      height,
+      mobile,
+      lang: "zh",
+      patchDemo: (body) => body.replace(
+        'return json({ ok: true, latency_ms: 164, reply: "OK", model: body.model || "gpt-luna-mini", protocol: body.protocol || "openai_chat" });',
+        `return json({ ok: false, latency_ms: 164, error: ${JSON.stringify(truncErr)}, model: body.model || "gpt-luna-mini", protocol: body.protocol || "openai_chat" });`,
+      ),
+    });
+
+    const testBtn = page.locator("[data-sm-test]");
+    await testBtn.scrollIntoViewIfNeeded();
+    await testBtn.click();
+
+    const status = page.locator(".mt-test-status.bad");
+    await status.waitFor({ state: "visible" });
+    assert.equal((await status.textContent()).trim(), `连通失败：${truncErr}`);
+
+    await page.evaluate(() => globalThis.DuomuI18n.setLang("en"));
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".mt-test-status.bad");
+      return el && el.textContent.includes("Connection failed:");
+    });
+    const enText = (await status.textContent()).trim();
+    assert.equal(enText, "Connection failed: Response cut off at output token limit — try again or shorten the input");
+    assert.equal(/[\u4e00-\u9fff]/.test(enText), false, `English hint must not keep Chinese text: ${enText}`);
+    const overflowX = await page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - window.innerWidth));
+    assert.equal(overflowX, 0, `width=${width}: horizontal overflow after language switch`);
+
+    await page.evaluate(() => globalThis.DuomuI18n.setLang("zh"));
+    await page.waitForFunction(() => {
+      const el = document.querySelector(".mt-test-status.bad");
+      return el && el.textContent.includes("连通失败：");
+    });
+    assert.equal((await status.textContent()).trim(), `连通失败：${truncErr}`);
+  });
 }

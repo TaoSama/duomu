@@ -70,3 +70,98 @@ test("small-model truncation errors localize cleanly in Chinese and English", ()
     assert.equal(hasChinese(out), false, `English localizeAlertText leaked Chinese: ${sample} -> ${out}`);
   }
 });
+
+test("connection-test result message follows UI language switch without retesting", async () => {
+  let storedLang = "zh";
+  const listeners = {};
+  const host = {
+    isConnected: true,
+    innerHTML: "",
+    addEventListener(ev, fn) { listeners[ev] = fn; },
+    querySelector: () => null,
+  };
+  const ctx = {
+    console,
+    Date,
+    Intl,
+    Math,
+    Number,
+    String,
+    RegExp,
+    Object,
+    Array,
+    Map,
+    Set,
+    JSON,
+    localStorage: {
+      getItem: () => storedLang,
+      setItem: (_k, v) => { storedLang = v; },
+    },
+    navigator: { language: "zh-CN" },
+    document: { documentElement: { lang: "zh-CN", dataset: {} } },
+  };
+  ctx.globalThis = ctx;
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  for (const rel of ["web/i18n.js", "web/i18n-server.js", "web/i18n-triggers.js", "web/ext-small-model.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(root, rel), "utf8"), ctx, { filename: rel });
+  }
+
+  let testResponse = {
+    ok: false,
+    error: "生成未完成（达到长度上限被截断），请重试或缩短输入后继续",
+  };
+  const ctrl = ctx.duomuSmallModel.createController({
+    api: async (url) => {
+      if (url === "/api/ext/small-model/providers") {
+        return {
+          providers: [{
+            id: "sm_1",
+            name: "ProviderA",
+            protocol: "openai_chat",
+            base_url: "https://api.example.invalid/v1",
+            models: ["think-mini"],
+            default_model: "think-mini",
+            has_api_key: true,
+          }],
+          ref_counts: {},
+          machines: [{ id: "", name: "hub", local: true, online: true }],
+          default_machine: "",
+        };
+      }
+      if (url === "/api/ext/small-model/test") return testResponse;
+      return {};
+    },
+    toast() {},
+    busy() {},
+    ask: async () => true,
+  });
+
+  ctrl.bind(host, { skipFetch: true });
+  await ctrl.refresh(true);
+
+  const testBtn = { hasAttribute: (a) => a === "data-sm-test", dataset: {} };
+  await listeners.click({ target: { closest: (s) => (s === "button" ? testBtn : null) } });
+
+  assert.ok(host.innerHTML.includes("连通失败：生成未完成（达到长度上限被截断），请重试或缩短输入后继续"));
+
+  ctx.DuomuI18n.setLang("en");
+  ctrl.draw();
+  assert.ok(host.innerHTML.includes("Connection failed: Response cut off at output token limit — try again or shorten the input"),
+    `expected English connection-test error after language switch, got: ${host.innerHTML}`);
+
+  ctx.DuomuI18n.setLang("zh");
+  ctrl.draw();
+  assert.ok(host.innerHTML.includes("连通失败：生成未完成（达到长度上限被截断），请重试或缩短输入后继续"),
+    `expected Chinese connection-test error after switching back, got: ${host.innerHTML}`);
+
+  // Success message also follows language switch.
+  testResponse = { ok: true, latency_ms: 42, reply: "OK" };
+  await listeners.click({ target: { closest: (s) => (s === "button" ? testBtn : null) } });
+  assert.ok(host.innerHTML.includes("连通成功 · 42ms · OK"));
+
+  ctx.DuomuI18n.setLang("en");
+  ctrl.draw();
+  assert.ok(host.innerHTML.includes("Connected · 42ms · OK"),
+    `expected English connection-test success after language switch, got: ${host.innerHTML}`);
+});

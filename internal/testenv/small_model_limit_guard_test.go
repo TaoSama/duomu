@@ -91,64 +91,169 @@ func compositeTypeName(expr ast.Expr) string {
 	}
 }
 
-func checkSmallModelLimitsInFile(fset *token.FileSet, file *ast.File, rel string, consts map[string]int) []smallModelLimitViolation {
-	var out []smallModelLimitViolation
-	ast.Inspect(file, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.CompositeLit:
-			typeName := compositeTypeName(x.Type)
-			if typeName != "smallModelCall" && typeName != "smallModelFallbackOpts" {
-				return true
+func isSmallModelRequestType(expr ast.Expr) bool {
+	for {
+		star, ok := expr.(*ast.StarExpr)
+		if !ok {
+			break
+		}
+		expr = star.X
+	}
+	name := compositeTypeName(expr)
+	return name == "smallModelCall" || name == "smallModelFallbackOpts"
+}
+
+func smallModelCompositeType(expr ast.Expr) string {
+	if u, ok := expr.(*ast.UnaryExpr); ok && u.Op == token.AND {
+		expr = u.X
+	}
+	lit, ok := expr.(*ast.CompositeLit)
+	if !ok {
+		return ""
+	}
+	name := compositeTypeName(lit.Type)
+	if name == "smallModelCall" || name == "smallModelFallbackOpts" {
+		return name
+	}
+	return ""
+}
+
+func collectSmallModelVars(fn *ast.FuncDecl) (vars map[string]bool, hasSmallModelParam bool) {
+	vars = map[string]bool{}
+	addFieldList := func(fl *ast.FieldList) {
+		if fl == nil {
+			return
+		}
+		for _, field := range fl.List {
+			if !isSmallModelRequestType(field.Type) {
+				continue
 			}
-			for _, elt := range x.Elts {
-				kv, ok := elt.(*ast.KeyValueExpr)
-				if !ok {
-					continue
+			hasSmallModelParam = true
+			for _, name := range field.Names {
+				vars[name.Name] = true
+			}
+		}
+	}
+	addFieldList(fn.Recv)
+	if fn.Type != nil {
+		addFieldList(fn.Type.Params)
+	}
+	if fn.Body == nil {
+		return vars, hasSmallModelParam
+	}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.ValueSpec:
+			if isSmallModelRequestType(x.Type) {
+				for _, name := range x.Names {
+					vars[name.Name] = true
 				}
-				key, ok := kv.Key.(*ast.Ident)
-				if !ok || key.Name != "maxTokens" {
-					continue
-				}
-				if _, desc, low := resolveSmallLimitValue(kv.Value, consts); low {
-					pos := fset.Position(kv.Pos())
-					out = append(out, smallModelLimitViolation{
-						file:   rel,
-						line:   pos.Line,
-						detail: fmt.Sprintf("%s.%s uses %s", typeName, key.Name, desc),
-					})
+			} else if len(x.Names) == len(x.Values) {
+				for i, val := range x.Values {
+					if smallModelCompositeType(val) != "" {
+						vars[x.Names[i].Name] = true
+					}
 				}
 			}
 		case *ast.AssignStmt:
 			if len(x.Lhs) != len(x.Rhs) {
 				return true
 			}
-			for i, lhs := range x.Lhs {
-				target := ""
-				switch l := lhs.(type) {
-				case *ast.Ident:
-					if l.Name == "maxTokens" {
-						target = "maxTokens"
-					}
-				case *ast.SelectorExpr:
-					if l.Sel.Name == "maxTokens" {
-						target = "maxTokens"
-					}
-				}
-				if target == "" {
+			for i, rhs := range x.Rhs {
+				if smallModelCompositeType(rhs) == "" {
 					continue
 				}
-				if _, desc, low := resolveSmallLimitValue(x.Rhs[i], consts); low {
-					pos := fset.Position(x.Rhs[i].Pos())
-					out = append(out, smallModelLimitViolation{
-						file:   rel,
-						line:   pos.Line,
-						detail: fmt.Sprintf("assignment to %s uses %s", target, desc),
-					})
+				if id, ok := x.Lhs[i].(*ast.Ident); ok {
+					vars[id.Name] = true
 				}
 			}
 		}
 		return true
 	})
+	return vars, hasSmallModelParam
+}
+
+func checkSmallModelLimitsInFile(fset *token.FileSet, file *ast.File, rel string, consts map[string]int) []smallModelLimitViolation {
+	var out []smallModelLimitViolation
+	checkComposite := func(x *ast.CompositeLit) {
+		typeName := compositeTypeName(x.Type)
+		if typeName != "smallModelCall" && typeName != "smallModelFallbackOpts" {
+			return
+		}
+		for _, elt := range x.Elts {
+			kv, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			key, ok := kv.Key.(*ast.Ident)
+			if !ok || key.Name != "maxTokens" {
+				continue
+			}
+			if _, desc, low := resolveSmallLimitValue(kv.Value, consts); low {
+				pos := fset.Position(kv.Pos())
+				out = append(out, smallModelLimitViolation{
+					file:   rel,
+					line:   pos.Line,
+					detail: fmt.Sprintf("%s.%s uses %s", typeName, key.Name, desc),
+				})
+			}
+		}
+	}
+
+	// Check package-level composite literals and every function body with type-scoped assignment checks.
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.GenDecl:
+			ast.Inspect(d, func(n ast.Node) bool {
+				if lit, ok := n.(*ast.CompositeLit); ok {
+					checkComposite(lit)
+				}
+				return true
+			})
+		case *ast.FuncDecl:
+			if d.Body == nil {
+				continue
+			}
+			smVars, hasSmallModelParam := collectSmallModelVars(d)
+			ast.Inspect(d.Body, func(n ast.Node) bool {
+				switch x := n.(type) {
+				case *ast.CompositeLit:
+					checkComposite(x)
+				case *ast.AssignStmt:
+					if len(x.Lhs) != len(x.Rhs) {
+						return true
+					}
+					for i, lhs := range x.Lhs {
+						target := ""
+						switch l := lhs.(type) {
+						case *ast.Ident:
+							if l.Name == "maxTokens" && hasSmallModelParam {
+								target = "maxTokens"
+							}
+						case *ast.SelectorExpr:
+							if l.Sel.Name == "maxTokens" {
+								if recv, ok := l.X.(*ast.Ident); ok && smVars[recv.Name] {
+									target = recv.Name + ".maxTokens"
+								}
+							}
+						}
+						if target == "" {
+							continue
+						}
+						if _, desc, low := resolveSmallLimitValue(x.Rhs[i], consts); low {
+							pos := fset.Position(x.Rhs[i].Pos())
+							out = append(out, smallModelLimitViolation{
+								file:   rel,
+								line:   pos.Line,
+								detail: fmt.Sprintf("assignment to %s uses %s", target, desc),
+							})
+						}
+					}
+				}
+				return true
+			})
+		}
+	}
 	return out
 }
 
@@ -242,7 +347,7 @@ func TestFindSmallModelSmallLimitsSamples(t *testing.T) {
 		return dir
 	}
 
-	t.Run("rejects hard-coded small limits and small constants", func(t *testing.T) {
+	t.Run("rejects hard-coded small limits and small constants on small-model requests", func(t *testing.T) {
 		root := writeFiles(t, map[string]string{
 			"pkg/consts.go": `package sample
 const tinyLimit = 160
@@ -250,13 +355,18 @@ const tinyLimit = 160
 			"pkg/bad.go": `package sample
 type smallModelCall struct { maxTokens int }
 type smallModelFallbackOpts struct { maxTokens int }
-func bad(maxTokens int) {
+func bad(call smallModelCall) {
 	_ = smallModelCall{maxTokens: 24}
 	_ = smallModelFallbackOpts{maxTokens: 600}
 	_ = smallModelCall{maxTokens: tinyLimit}
+	c := smallModelCall{}
+	c.maxTokens = 128
+	maxTokens := call.maxTokens
 	if maxTokens <= 0 {
 		maxTokens = 160
 	}
+	_ = c
+	_ = maxTokens
 }
 `,
 		})
@@ -264,12 +374,12 @@ func bad(maxTokens int) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if len(violations) != 4 {
-			t.Fatalf("got %d violations, want 4: %v", len(violations), violations)
+		if len(violations) != 5 {
+			t.Fatalf("got %d violations, want 5: %v", len(violations), violations)
 		}
 	})
 
-	t.Run("allows named constants >= 1024, variables, zero/unset, and test files", func(t *testing.T) {
+	t.Run("allows named constants >= 1024, variables, zero/unset, unrelated lexers, and test files", func(t *testing.T) {
 		root := writeFiles(t, map[string]string{
 			"pkg/consts.go": `package sample
 const smallModelDefaultMaxTokens = 2048
@@ -277,15 +387,22 @@ const smallModelDefaultMaxTokens = 2048
 			"pkg/good.go": `package sample
 type smallModelCall struct { maxTokens int }
 type smallModelFallbackOpts struct { maxTokens int }
-func good(limit int) {
+type lexer struct { maxTokens int }
+func good(call smallModelCall, limit int) {
 	_ = smallModelCall{maxTokens: smallModelDefaultMaxTokens}
 	_ = smallModelFallbackOpts{maxTokens: limit}
 	_ = smallModelCall{maxTokens: 0}
-	maxTokens := limit
+	maxTokens := call.maxTokens
 	if maxTokens <= 0 {
 		maxTokens = smallModelDefaultMaxTokens
 	}
 	_ = maxTokens
+}
+func lexUnrelated(l *lexer) int {
+	maxTokens := 64
+	l.maxTokens = 64
+	other := lexer{maxTokens: 32}
+	return maxTokens + other.maxTokens
 }
 `,
 			"pkg/sample_test.go": `package sample

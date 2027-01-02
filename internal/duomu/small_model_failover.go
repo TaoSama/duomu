@@ -208,7 +208,7 @@ func classifySmallModelFailoverError(err error) (smallModelFailoverAction, strin
 	if _, _, isTunnel := isSmallModelTunnelFailure(err); isTunnel {
 		return smFailoverNone, "", 0
 	}
-	if errors.Is(err, context.Canceled) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, errSmallModelTruncated) {
 		return smFailoverNone, "", 0
 	}
 	var remoteErr *smallModelRemoteError
@@ -218,7 +218,7 @@ func classifySmallModelFailoverError(err error) (smallModelFailoverAction, strin
 	var callErr *smallModelCallError
 	if errors.As(err, &callErr) {
 		switch callErr.failure {
-		case smallModelCallCanceled, smallModelCallLocalRequest, smallModelCallNodeIncompatible:
+		case smallModelCallCanceled, smallModelCallLocalRequest, smallModelCallNodeIncompatible, smallModelCallTruncated:
 			return smFailoverNone, "", 0
 		case smallModelCallModelNotFound:
 			return smFailoverImmediateCool, "not_found", callErr.retryAfter
@@ -1363,7 +1363,7 @@ func (sm *smallModelHost) runProbeFlight(
 	}
 
 	// Only failover-eligible errors (401/403/404/402/429/408/5xx/timeout/network/invalid_reply)
-	// extend cooldown; cancellations, local param errors, and node tunnel faults do not.
+	// extend cooldown; cancellations, local param errors, truncation, and node tunnel faults do not.
 	if action != smFailoverNone {
 		entry, cooled := sm.recordTargetFailureWithEpoch(providerID, model, apiKey, prov.ProxyURL, callErr, epoch, true)
 		if cooled {
