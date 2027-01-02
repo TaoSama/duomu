@@ -1446,13 +1446,6 @@ duomuApp.register(function* (shared) {
     activeMount?.pollCtrl.stop();
     const pollCtrl = { active: true, timer: 0, stop() { this.active = false; clearTimeout(this.timer); } };
     activeMount = { root, pollCtrl };
-
-    // If a sheet was already open when the page re-mounted (e.g. language switch),
-    // re-render it in the active language without touching its draft.
-    if (activeSheet && sheetState.kind) {
-      renderSheet(activeSheet);
-    }
-
     await loadAll();
   }
 });

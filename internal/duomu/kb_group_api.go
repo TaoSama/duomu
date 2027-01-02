@@ -224,6 +224,10 @@ func (s *Server) inspectKBGroup(w http.ResponseWriter, r *http.Request) {
 	if !s.humanLeaderAction(w, r) {
 		return
 	}
+	if requestPane(r) != "" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "请在 Duomu 页面操作"})
+		return
+	}
 	cfg, err := s.sup.kbGroupSettings()
 	if err != nil {
 		if errors.Is(err, errKBGroupList) {
