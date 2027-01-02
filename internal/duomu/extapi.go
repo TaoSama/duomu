@@ -129,12 +129,13 @@ func (s *Server) extMachineViews() []extMachineView {
 
 func (s *Server) extList(w http.ResponseWriter, r *http.Request) {
 	sup := s.currentSuper()
+	ext := s.currentExt()
 	sup.mu.Lock()
 	set := sup.st.Settings
 	sup.mu.Unlock()
 	writeExtView(w, r, map[string]any{
-		"extensions": s.ext.views(), "machines": s.extMachineViews(),
-		"webhook_cleanup": s.ext.gitHubWebhookFailures(""),
+		"extensions": ext.views(), "machines": s.extMachineViews(),
+		"webhook_cleanup": ext.gitHubWebhookFailures(""),
 		"trigger":         set.ExtTrigger, "footer": set.ExtFooter, "footer_color": set.ExtFooterColor,
 		"other_trigger_enabled": set.ExtOtherTriggerEnabled, "other_trigger": set.ExtOtherTrigger,
 		"working_reaction": set.ExtWorkingReaction,
@@ -146,7 +147,7 @@ func (s *Server) extList(w http.ResponseWriter, r *http.Request) {
 func (s *Server) extHeaderStatus(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	fresh := q.Get("fresh") == "1" || (q.Has("fresh") && q.Get("fresh") == "")
-	slots := s.ext.headerStatuses(r.Context(), strings.TrimSpace(q.Get("model")), fresh)
+	slots := s.currentExt().headerStatuses(r.Context(), strings.TrimSpace(q.Get("model")), fresh)
 	if q.Has("fresh") {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, map[string]any{"slots": slots})

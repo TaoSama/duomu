@@ -37,10 +37,14 @@ func subUsageMachineKey(id string, local bool) string {
 }
 
 func (u *subUsageHub) extStore() *extStore {
-	if u == nil || u.s == nil || u.s.ext == nil || u.s.ext.store == nil || u.s.ext.store.db == nil {
+	if u == nil || u.retired.Load() || u.s == nil {
 		return nil
 	}
-	return u.s.ext.store
+	ext := u.s.currentExt()
+	if ext == nil || ext.store == nil || ext.store.db == nil {
+		return nil
+	}
+	return ext.store
 }
 
 func (u *subUsageHub) markCacheDirtyLocked() {
@@ -128,6 +132,9 @@ func (u *subUsageHub) ensureCacheLoaded(now time.Time) {
 func (u *subUsageHub) persistCache(now time.Time) bool {
 	u.storeMu.Lock()
 	defer u.storeMu.Unlock()
+	if u.retired.Load() {
+		return false
+	}
 
 	store := u.extStore()
 	if store == nil {
@@ -219,6 +226,9 @@ func (u *subUsageHub) persistCache(now time.Time) bool {
 func (u *subUsageHub) clearPersistedCache(gen uint64) {
 	u.storeMu.Lock()
 	defer u.storeMu.Unlock()
+	if u.retired.Load() {
+		return
+	}
 	if store := u.extStore(); store != nil {
 		if err := store.deleteKV(usageCacheKVKey); err != nil {
 			log.Printf("subusage: clear cache: %v", err)

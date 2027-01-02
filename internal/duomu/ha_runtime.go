@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -150,22 +152,21 @@ func (s *Server) stopActiveRuntime() {
 	if cancel != nil {
 		cancel()
 	}
-	if s.ext != nil {
-		s.ext.mu.Lock()
-		runs := make([]*extRun, 0, len(s.ext.runs))
-		for _, r := range s.ext.runs {
-			runs = append(runs, r)
-		}
-		s.ext.runs = map[string]*extRun{}
-		s.ext.mu.Unlock()
-		for _, r := range runs {
-			r.stop(false)
-		}
+	var extRuns []*extRun
+	if ext := s.currentExt(); ext != nil {
+		extRuns = ext.stopRuns()
 	}
 	// One deadline for all of it: a demotion must not take longer for search.
 	waitWithTimeout(activeRuntimeStopWait, func() {
 		if done != nil {
 			<-done
+		}
+		if len(extRuns) > 0 {
+			wctx, wcancel := context.WithTimeout(context.Background(), activeRuntimeStopWait)
+			for _, r := range extRuns {
+				r.waitDone(wctx)
+			}
+			wcancel()
 		}
 		sup.waitSearchBackfill()
 		<-sessionRunOver
@@ -246,6 +247,45 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		}
 	}
 
+	// Ensure the pre-swap backup directory is safe before closing the live DB.
+	if _, err := ensureNoSymlinkSubdir(realDir, haPrevDBDir); err != nil {
+		return fmt.Errorf("prepare pre-swap database directory: %w", err)
+	}
+
+	// Stop extension runs, action-echo timers, doc drafts, and recall writers
+	// before checkpointing and closing the pre-swap database.
+	oldExt := s.currentExt()
+	if oldExt != nil {
+		stopCtx, stopCancel := context.WithTimeout(ctx, activeRuntimeStopWait)
+		oldExt.stopForSwap(stopCtx)
+		stopCancel()
+	}
+
+	// Close any lingering live-copy read transaction so TRUNCATE checkpointing
+	// is not blocked by our own reader (keep liveFile until SQLite closes).
+	s.ha.closeLive("")
+
+	// Checkpoint the live WAL before closing so the preserved pre-swap database
+	// is self-contained and passes integrity_check. Abort before swapping if
+	// checkpointing fails so we never overwrite herd.db without a clean copy.
+	var preSwapDB *sql.DB
+	if s.sup != nil && s.sup.db != nil {
+		preSwapDB = s.sup.db
+	} else {
+		s.ha.mu.RLock()
+		preSwapDB = s.ha.db
+		s.ha.mu.RUnlock()
+	}
+	if preSwapDB != nil {
+		res, err := walCheckpoint(preSwapDB, "TRUNCATE")
+		if err != nil {
+			return fmt.Errorf("checkpoint pre-swap herd.db: %w", err)
+		}
+		if res.Busy != 0 || res.Checkpointed < res.Log {
+			return fmt.Errorf("checkpoint pre-swap herd.db incomplete (busy=%d log=%d checkpointed=%d)", res.Busy, res.Log, res.Checkpointed)
+		}
+	}
+
 	// Both directions are fenced until the tree and DB have been installed.
 	// Keep the old DB usable if the directory cannot be published.
 	if router.data != nil {
@@ -276,10 +316,26 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		closedDBs[oldHADB] = true
 	}
 	dbPath := filepath.Join(realDir, "herd.db")
-	_ = os.Remove(dbPath + "-wal")
-	_ = os.Remove(dbPath + "-shm")
 
 	s.ha.releaseLiveFile()
+	commitSwapDB := func(src, dst string) error {
+		prevDir, backupPath, err := preservePreSwapDB(realDir, dst, src)
+		if err != nil {
+			return fmt.Errorf("preserve pre-swap herd.db: %w", err)
+		}
+		_ = os.Remove(dst + "-wal")
+		_ = os.Remove(dst + "-shm")
+		if err := os.Rename(src, dst); err != nil {
+			if backupPath != "" {
+				_ = os.Remove(backupPath)
+			}
+			return err
+		}
+		if prevDir != "" {
+			prunePreSwapDBs(prevDir, haPrevDBKeep)
+		}
+		return nil
+	}
 	h := sha256.New()
 	// Never keep a raw descriptor across SQLite's reopen. On the move
 	// path it would refer to the live inode and close would drop its locks.
@@ -288,11 +344,11 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		if err != nil {
 			return fmt.Errorf("open snapshot: %w", err)
 		}
-		return errors.Join(writeAtomicWithCommitReader(realDir, "herd.db", io.TeeReader(f, h), 0o600, finish, os.Rename), f.Close())
+		return errors.Join(writeAtomicWithCommitReader(realDir, "herd.db", io.TeeReader(f, h), 0o600, finish, commitSwapDB), f.Close())
 	}
 	if checked && known.disposable {
 		wantSHA = "" // nothing is copied that could differ
-		install = func(finish func(string) error) error { return moveNoSymlink(snapPath, dbPath, finish) }
+		install = func(finish func(string) error) error { return moveNoSymlink(snapPath, dbPath, finish, commitSwapDB) }
 	}
 	if err := install(func(tmpPath string) error {
 		if wantSHA != "" {
@@ -325,15 +381,21 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		s.setSuper(newSup)
 		oldSup.endLifetime()
 		s.resetUpgradeTracker()
+		s.resetDBBackedCaches()
 		oldSup.releaseHubLiveLock()
 		if p := s.kbPlacement; p != nil {
 			if err := p.reloadHAPlacement(newSup); err != nil {
 				return fmt.Errorf("reload knowledge-base placement: %w", err)
 			}
 		}
-		if s.ext != nil {
-			s.ext.reloadFromDB(newSup)
-			newSup.wb.ext = s.ext
+		if oldExt != nil {
+			extHome := oldExt.home
+			if extHome == "" {
+				extHome = realDir
+			}
+			newExt := newExtHost(s, newSup, extHome)
+			s.setExt(newExt)
+			newSup.wb.ext = newExt
 			newSup.reconcileStaleConvErrors()
 		}
 		s.ha.mu.Lock()
@@ -355,6 +417,8 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 	if err != nil {
 		return fmt.Errorf("reopen herd.db: %w", err)
 	}
+	s.resetUpgradeTracker()
+	s.resetDBBackedCaches()
 	s.ha.mu.Lock()
 	s.ha.db = newDB
 	s.ha.mu.Unlock()
@@ -364,6 +428,149 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		}
 	}
 	return nil
+}
+
+const (
+	haPrevDBDir  = "ha-prev-db"
+	haPrevDBKeep = 3
+)
+
+// preservePreSwapDB keeps the checkpointed, closed pre-swap herd.db under
+// <realDir>/ha-prev-db/ before the incoming snapshot replaces herd.db on a new
+// inode. It hardlinks when possible (O(1), same permissions) and falls back to
+// an atomic copy preserving permissions if hardlinking is unsupported.
+func preservePreSwapDB(realDir, dbPath, incomingPath string) (prevDir, backupPath string, err error) {
+	oldFI, err := os.Lstat(dbPath)
+	if os.IsNotExist(err) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if oldFI.Mode()&os.ModeSymlink != 0 || !oldFI.Mode().IsRegular() {
+		return "", "", fmt.Errorf("refusing non-regular pre-swap database %q", dbPath)
+	}
+	newFI, err := os.Lstat(incomingPath)
+	if err != nil {
+		return "", "", err
+	}
+	if os.SameFile(oldFI, newFI) {
+		return "", "", errors.New("incoming snapshot shares inode with live herd.db")
+	}
+	if walFI, err := os.Lstat(dbPath + "-wal"); err == nil {
+		if walFI.Size() > 0 {
+			return "", "", fmt.Errorf("pre-swap herd.db-wal still has %d bytes after checkpoint", walFI.Size())
+		}
+	} else if !os.IsNotExist(err) {
+		return "", "", err
+	}
+	prevDir, err = ensureNoSymlinkSubdir(realDir, haPrevDBDir)
+	if err != nil {
+		return "", "", err
+	}
+	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
+	name := "herd-" + stamp + ".db"
+	backupPath = filepath.Join(prevDir, name)
+	for seq := 1; ; seq++ {
+		if _, statErr := os.Lstat(backupPath); os.IsNotExist(statErr) {
+			break
+		}
+		name = fmt.Sprintf("herd-%s-%d.db", stamp, seq)
+		backupPath = filepath.Join(prevDir, name)
+	}
+	if linkErr := os.Link(dbPath, backupPath); linkErr != nil {
+		// Fall back to an atomic copy preserving the original file permissions
+		// on filesystems that do not allow hard links.
+		f, openErr := os.Open(dbPath)
+		if openErr != nil {
+			return "", "", errors.Join(linkErr, openErr)
+		}
+		copyErr := errors.Join(writeAtomicWithCommitReader(prevDir, name, f, oldFI.Mode().Perm(), nil, os.Rename), f.Close())
+		if copyErr != nil {
+			return "", "", errors.Join(linkErr, copyErr)
+		}
+	}
+	return prevDir, backupPath, nil
+}
+
+func prunePreSwapDBs(prevDir string, keep int) {
+	if prevDir == "" || keep <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(prevDir)
+	if err != nil {
+		log.Printf("ha: list pre-swap databases: %v", err)
+		return
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		n := e.Name()
+		if strings.HasPrefix(n, "herd-") && strings.HasSuffix(n, ".db") {
+			names = append(names, n)
+		}
+	}
+	if len(names) <= keep {
+		return
+	}
+	sort.Strings(names)
+	for _, old := range names[:len(names)-keep] {
+		p := filepath.Join(prevDir, old)
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			log.Printf("ha: prune pre-swap database %s: %v", old, err)
+		}
+		_ = os.Remove(p + "-wal")
+		_ = os.Remove(p + "-shm")
+	}
+}
+
+// resetDBBackedCaches clears lazy DB-backed caches and short-TTL projections on
+// Server so post-swap reads and writes reload cleanly from the new database.
+func (s *Server) resetDBBackedCaches() {
+	if s == nil {
+		return
+	}
+	s.marks.Lock()
+	s.marks.loaded = false
+	s.marks.m = nil
+	s.marks.Unlock()
+
+	s.subUsageMu.Lock()
+	if s.subUsageAgg != nil {
+		s.subUsageAgg.retired.Store(true)
+		s.subUsageAgg = nil
+	}
+	s.subUsageMu.Unlock()
+
+	s.larkPerm.mu.Lock()
+	s.larkPerm.mem = nil
+	s.larkPerm.mu.Unlock()
+
+	s.superFrameMu.Lock()
+	s.superFrames = nil
+	s.superFrameMu.Unlock()
+
+	s.inboxVersionMu.Lock()
+	s.inboxVersionAt = time.Time{}
+	s.inboxVersionVal = ""
+	s.inboxVersionMu.Unlock()
+
+	s.tasksDigestMu.Lock()
+	s.tasksDigestAt = time.Time{}
+	s.tasksDigestVal = ""
+	s.tasksDigestMu.Unlock()
+
+	s.timersDigestMu.Lock()
+	s.timersDigestAt = time.Time{}
+	s.timersDigestVal = ""
+	s.timersDigestMu.Unlock()
+
+	s.lifecycleVersion.Add(1)
+	s.activityLogsVersion.Add(1)
+	s.bookmarksVersion.Add(1)
+	s.tasksVersion.Add(1)
 }
 
 // evalExistingOrCreateDir creates baseDir if needed and returns its
@@ -441,14 +648,14 @@ func writeAtomicWithCommit(dir, finalName string, data []byte, perm os.FileMode,
 
 const haAtomicTempPrefix = ".tmp-ha-"
 
-func moveNoSymlink(from, to string, finish func(string) error) error {
+func moveNoSymlink(from, to string, finish func(string) error, commit func(string, string) error) error {
 	if err := finish(from); err != nil {
 		return err
 	}
 	if fi, err := os.Lstat(to); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("refusing symlink destination %q", to)
 	}
-	return os.Rename(from, to)
+	return commit(from, to)
 }
 
 func writeAtomicWithCommitReader(dir, finalName string, r io.Reader, perm os.FileMode, verifyFn func(string) error, commit func(string, string) error) error {

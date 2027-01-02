@@ -32,14 +32,18 @@ func canonicalGitHubHookRepos(repos []string) []string {
 }
 
 func (h *extHost) loadGitHubWebhook() {
+	var next githubWebhookState
 	raw, err := h.store.readKV(managedStateKey)
 	if err == nil && raw != "" {
-		err = json.Unmarshal([]byte(raw), &h.githubWebhook)
+		err = json.Unmarshal([]byte(raw), &next)
 	}
 	if err != nil {
-		h.githubWebhook.Revoked = true
+		next.Revoked = true
 		log.Printf("ext github: read managed webhook state: %v", err)
 	}
+	h.mu.Lock()
+	h.githubWebhook = next
+	h.mu.Unlock()
 }
 
 func (h *extHost) saveGitHubWebhookLocked(state githubWebhookState) error {

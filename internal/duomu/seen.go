@@ -78,6 +78,9 @@ func (sp *seenPanes) attachDB(db *sql.DB) {
 	if sp.db == db {
 		return
 	}
+	if sp.db != nil {
+		sp.entries = map[string]*seenPaneState{}
+	}
 	sp.db = db
 	sp.loaded = false
 	sp.ensureLoadedLocked()

@@ -152,8 +152,8 @@ func serve() {
 	srv.setSuper(sup)
 	startRouterDeletionWatch(sup.routerDir())
 	defer stopRouterDeletionWatch(sup.routerDir())
-	srv.ext = newExtHost(srv, sup, dir)
-	sup.wb.ext = srv.ext
+	srv.setExt(newExtHost(srv, sup, dir))
+	sup.wb.ext = srv.currentExt()
 	sup.reconcileStaleConvErrors()
 	srv.auths = newAuth(sup.db, *token)
 	srv.auths.onRevoke = srv.revokeDevice
@@ -215,8 +215,8 @@ func serve() {
 		if srv.kbPlacement != nil {
 			launch(func() { srv.kbPlacement.run(rctx) })
 		}
-		if srv.ext != nil {
-			launch(func() { srv.ext.Run(rctx) })
+		if ext := srv.currentExt(); ext != nil {
+			launch(func() { ext.Run(rctx) })
 		}
 		launch(func() { srv.watchEndings(rctx) })
 		launch(func() { srv.watchAutoArchive(rctx) })
@@ -275,11 +275,13 @@ func (srv *Server) shutdownSuper(ephemeral bool) {
 		log.Printf("ephemeral hub: closed %d workspace(s) it started", sup.closeOwnAgents(cctx))
 		cancel()
 	}
-	recallCtx, cancelRecalls := context.WithTimeout(context.Background(), observedRecallPersistTimeout)
-	if err := srv.ext.store.closeRecallWriter(recallCtx); err != nil {
-		log.Printf("ext: flush observed recalls on shutdown: %v", err)
+	if ext := srv.currentExt(); ext != nil && ext.store != nil {
+		recallCtx, cancelRecalls := context.WithTimeout(context.Background(), observedRecallPersistTimeout)
+		if err := ext.store.closeRecallWriter(recallCtx); err != nil {
+			log.Printf("ext: flush observed recalls on shutdown: %v", err)
+		}
+		cancelRecalls()
 	}
-	cancelRecalls()
 	sup.FlushForShutdown()
 }
 
@@ -293,6 +295,21 @@ func (s *Server) currentSuper() *Super {
 	s.restart.mu.Lock()
 	defer s.restart.mu.Unlock()
 	return s.sup
+}
+
+func (s *Server) currentExt() *extHost {
+	if s == nil {
+		return nil
+	}
+	s.restart.mu.Lock()
+	defer s.restart.mu.Unlock()
+	return s.ext
+}
+
+func (s *Server) setExt(ext *extHost) {
+	s.restart.mu.Lock()
+	s.ext = ext
+	s.restart.mu.Unlock()
 }
 
 func (s *Server) setSuper(sup *Super) {

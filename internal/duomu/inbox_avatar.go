@@ -595,6 +595,7 @@ func (h *extHost) wechatAvatarFile() string {
 }
 
 func (h *extHost) loadWechatAvatarLocked() {
+	h.avatarBytes, h.avatarType, h.avatarURL = nil, "", ""
 	b, err := os.ReadFile(h.wechatAvatarFile())
 	if err != nil || len(b) > wechatAvatarMax {
 		return

@@ -179,8 +179,23 @@ func (h *Herdr) BumpLocalEpoch() { h.bumpLocalEpoch() }
 func (h *Herdr) LoadNames(m map[string]string, save func(map[string]string)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	oldNamed := h.named
+	h.named = make(map[string]string, len(m))
 	for k, v := range m {
 		h.named[k] = v
+	}
+	for pane, name := range oldNamed {
+		if h.names[name] == pane && h.named[pane] != name {
+			delete(h.names, name)
+		}
+	}
+	if len(h.named) > 0 {
+		ensureMap(&h.names)
+		for pane, name := range h.named {
+			if name != "" {
+				h.names[name] = pane
+			}
+		}
 	}
 	h.saveNames = save
 }
@@ -203,10 +218,11 @@ func (h *Herdr) Remember(pane, name string) {
 func (h *Herdr) LoadRunsWithSwitches(runs map[string][2]string, switches map[string][2]time.Time, save func(map[string][2]string, map[string][2]time.Time)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.runs = make(map[string][2]string, len(runs))
 	for k, v := range runs {
 		h.runs[k] = v
 	}
-	ensureMap(&h.runSwitchedAt)
+	h.runSwitchedAt = make(map[string][2]time.Time, len(switches))
 	for k, v := range switches {
 		if !v[0].IsZero() || !v[1].IsZero() {
 			h.runSwitchedAt[k] = v

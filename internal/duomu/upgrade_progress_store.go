@@ -153,6 +153,10 @@ func (s *Server) resetUpgradeTracker() {
 	s.upgrade.loaded = false
 	s.upgrade.wave = nil
 	s.upgrade.mu.Unlock()
+	s.upgradeRun.mu.Lock()
+	s.upgradeRun.loaded = false
+	s.upgradeRun.cur = upgradeRun{}
+	s.upgradeRun.mu.Unlock()
 }
 
 func (s *Server) ensureUpgradeLoadedLocked(db *sql.DB, live []upgradeLiveMachine, now time.Time) (changed bool, timers []upgradeTimerReq) {

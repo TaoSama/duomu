@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -54,6 +55,7 @@ type subUsageHub struct {
 	s         *Server
 	now       func() time.Time
 	roundWait time.Duration // optional per-round budget override for tests; defaults to extHeaderStatusWait
+	retired   atomic.Bool
 
 	storeMu      sync.Mutex
 	mu           sync.Mutex

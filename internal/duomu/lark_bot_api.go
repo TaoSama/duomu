@@ -89,12 +89,16 @@ func (s *Server) extBotRemove(w http.ResponseWriter, r *http.Request) {
 const larkBotViewsKey = "lark_bot_views"
 
 func (h *extHost) loadLarkBotViews() {
+	var views map[string][]extproto.BotStatus
 	if raw := h.store.kv(larkBotViewsKey); raw != "" {
-		if err := json.Unmarshal([]byte(raw), &h.larkBotViews); err != nil {
+		if err := json.Unmarshal([]byte(raw), &views); err != nil {
 			log.Printf("lark-bot: read cached bot list: %v", err)
-			h.larkBotViews = nil
+			views = nil
 		}
 	}
+	h.mu.Lock()
+	h.larkBotViews = views
+	h.mu.Unlock()
 }
 
 func (h *extHost) saveLarkBotViewsLocked() {

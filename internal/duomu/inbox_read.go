@@ -333,34 +333,39 @@ func (st *extStore) appRead(ext string, counts map[string]extproto.ChatRead) {
 			continue
 		}
 		before := *c
+		next := before
 		changed := false
 		if cr.Boundary == nil {
-			changed = c.appRead(cr.Unread, cr.AtMe)
+			changed = next.appRead(cr.Unread, cr.AtMe)
 		} else {
-			changed = st.observeMarkReadLocked(c, cr.Boundary, cr.AtMe)
+			changed = st.observeMarkReadLocked(&next, cr.Boundary, cr.AtMe)
 		}
-		changed = changed || c.AtMe != before.AtMe
-		if cr.Avatar != "" && cr.Avatar != c.Avatar {
-			c.Avatar, changed = cr.Avatar, true
+		changed = changed || next.AtMe != before.AtMe
+		if cr.Avatar != "" && cr.Avatar != next.Avatar {
+			next.Avatar, changed = cr.Avatar, true
 		}
-		if cr.Name != "" && cr.Name != c.Name {
-			c.Name, changed = cr.Name, true
+		if cr.Name != "" && cr.Name != next.Name {
+			next.Name, changed = cr.Name, true
 		}
-		if cr.Tags != nil && !slices.Equal(cr.Tags, c.Tags) {
-			c.Tags, changed = cr.Tags, true
+		if cr.Tags != nil && !slices.Equal(cr.Tags, next.Tags) {
+			next.Tags, changed = cr.Tags, true
 		}
-		if cr.Muted != nil && *cr.Muted != c.Muted {
-			c.Muted, changed = *cr.Muted, true
+		if cr.Muted != nil && *cr.Muted != next.Muted {
+			next.Muted, changed = *cr.Muted, true
 		}
-		if cr.Folded != nil && *cr.Folded != c.Folded {
-			c.Folded, changed = *cr.Folded, true
+		if cr.Folded != nil && *cr.Folded != next.Folded {
+			next.Folded, changed = *cr.Folded, true
 		}
-		if cr.TopicGroup != nil && *cr.TopicGroup != c.TopicGroup {
-			c.TopicGroup, changed = *cr.TopicGroup, true
+		if cr.TopicGroup != nil && *cr.TopicGroup != next.TopicGroup {
+			next.TopicGroup, changed = *cr.TopicGroup, true
 		}
 		if changed {
-			st.putConvLocked(c)
-			if larkPendingMaybeDiffers(&before, c) {
+			if err := putInboxConv(st.db, &next); err != nil {
+				log.Printf("ext: save conversation: %v", err)
+				continue
+			}
+			st.convs[next.ID] = &next
+			if larkPendingMaybeDiffers(&before, &next) {
 				notify = true
 			}
 		}

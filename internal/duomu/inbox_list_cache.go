@@ -3,6 +3,7 @@ package duomu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"log"
@@ -177,7 +178,8 @@ const inboxVersionWait = 50 * time.Millisecond
 // changes, so further messages in an already unread or muted chat cost nothing.
 // The count covers messages and reads, the hash settings that hide chats.
 func (s *Server) inboxVersion() string {
-	if s.ext == nil {
+	ext := s.currentExt()
+	if ext == nil || ext.store == nil {
 		return "0"
 	}
 	s.inboxVersionMu.Lock()
@@ -187,7 +189,7 @@ func (s *Server) inboxVersion() string {
 		return s.inboxVersionVal
 	}
 	s.inboxVersionAt = now
-	st := s.ext.store
+	st := ext.store
 	// The database has one connection. A backup or VACUUM holding it must not
 	// hold up the chat as well; the count keeps, so the next look catches up.
 	ctx, cancel := context.WithTimeout(context.Background(), inboxVersionWait)
@@ -199,7 +201,7 @@ func (s *Server) inboxVersion() string {
 		}
 		return s.inboxVersionVal
 	}
-	appearance := s.ext.inboxListAppearance()
+	appearance := ext.inboxListAppearance()
 	var ids []string
 	st.mu.Lock()
 	for id, c := range st.convs {
@@ -231,7 +233,10 @@ func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) inboxListBody(ctx context.Context, ext string) ([]byte, string, error) {
-	h := s.ext
+	h := s.currentExt()
+	if h == nil || h.store == nil {
+		return nil, "", errors.New("extensions unavailable")
+	}
 	cache := &h.inboxList
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
@@ -253,7 +258,7 @@ func (s *Server) inboxListBody(ctx context.Context, ext string) ([]byte, string,
 	projection := cache.projection
 	if !sameRows {
 		var err error
-		projection, err = s.projectInboxList(ctx, ext, appearance)
+		projection, err = s.projectInboxList(ctx, h, ext, appearance)
 		if err != nil {
 			return nil, "", err
 		}
@@ -276,8 +281,7 @@ func (s *Server) inboxListBody(ctx context.Context, ext string) ([]byte, string,
 	return body, tag, nil
 }
 
-func (s *Server) projectInboxList(ctx context.Context, ext string, appearance inboxListAppearance) (*inboxListProjection, error) {
-	h := s.ext
+func (s *Server) projectInboxList(ctx context.Context, h *extHost, ext string, appearance inboxListAppearance) (*inboxListProjection, error) {
 	convs := h.store.list(ext)
 	out := &inboxListProjection{Convs: make([]convView, 0, len(convs)), IconURLs: map[string]string{}, ReadBack: map[string]bool{}}
 	seen := map[string]bool{}

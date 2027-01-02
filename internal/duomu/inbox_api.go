@@ -62,13 +62,14 @@ const (
 
 func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
+	ext := s.currentExt()
 	query := r.URL.Query()
 	id, lang := query.Get("id"), query.Get("lang")
 	if !validInboxLanguage(lang) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效的收件箱语言"})
 		return
 	}
-	c, ok := s.ext.store.conv(id)
+	c, ok := ext.store.conv(id)
 	if !ok {
 		writeJSON(w, 404, map[string]any{"error": "no conversation " + id})
 		return
@@ -109,10 +110,10 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 	}
 	prefetch := query.Get("prefetch") == "1" // nobody has opened it
 	outs := map[string]*OutboxItem{}
-	for _, o := range s.ext.store.outs(`conv = ?`, id) {
+	for _, o := range ext.store.outs(`conv = ?`, id) {
 		outs[o.Ref] = o
 	}
-	msgs := s.ext.store.msgs(id, time.Time{})
+	msgs := ext.store.msgs(id, time.Time{})
 	if !c.On {
 		// A closed conversation shows its source window plus any outbox sends
 		// made from Duomu, never saved incoming request context.
@@ -133,11 +134,11 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		if query.Get("timed_out") == "1" {
-			s.ext.preloadLine(c.Ext).single()
+			ext.preloadLine(c.Ext).single()
 		}
 		recent = s.inboxRecentWindow(r.Context(), &c, msgs, outs, "", lang, false)
 	}
-	if now, ok := s.ext.store.conv(id); prefetch && (!ok || c.On && !now.On) { // switched off meanwhile
+	if now, ok := ext.store.conv(id); prefetch && (!ok || c.On && !now.On) { // switched off meanwhile
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -264,19 +265,20 @@ func (s *Server) inboxSetConv(w http.ResponseWriter, r *http.Request) {
 
 // convView is one conversation as the page gets it: its label and its picture through the hub.
 func (s *Server) convView(c InboxConv) convView {
-	sendAs, sendMedia, noFooter := s.ext.convSendCaps(c)
-	v := convView{InboxConv: s.ext.displayConversation(c), Label: c.Ext, Avatar: s.ext.convAvatarPath(c), SendAs: sendAs, SendMedia: sendMedia, NoFooter: noFooter, PersonalSend: s.ext.personalRoute(c) != nil}
+	ext := s.currentExt()
+	sendAs, sendMedia, noFooter := ext.convSendCaps(c)
+	v := convView{InboxConv: ext.displayConversation(c), Label: c.Ext, Avatar: ext.convAvatarPath(c), SendAs: sendAs, SendMedia: sendMedia, NoFooter: noFooter, PersonalSend: ext.personalRoute(c) != nil}
 	if c.Ext == larkxID && c.Kind == "doc" {
 		v.DocType = larkDocIconType(c)
 	}
 	v.Doc = nil // source token and account stay on the hub and connector
 	if c.Ext == larkBotID {
-		v.BotAgent = s.ext.larkBotRoute(c, s.ext.setting(larkBotID)).profile.Enabled
-		if bot := botStatusForChat(s.ext.larkBotStatus(), c.Chat); bot != nil {
+		v.BotAgent = ext.larkBotRoute(c, ext.setting(larkBotID)).profile.Enabled
+		if bot := botStatusForChat(ext.larkBotStatus(), c.Chat); bot != nil {
 			v.BotName = bot.Name
 		}
 	}
-	if m := s.ext.manifest(c.Ext); m != nil {
+	if m := ext.manifest(c.Ext); m != nil {
 		v.Label = extLabel(m)
 	}
 	return v

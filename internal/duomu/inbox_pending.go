@@ -89,21 +89,22 @@ func (h *extHost) notifyPending(force bool) {
 // inboxPending returns the unread Feishu conversations selected by the two
 // hub-only switches, without issuing any extension RPCs.
 func (s *Server) inboxPending() []InboxPendingItem {
-	if s == nil || s.ext == nil || s.ext.store == nil {
+	ext := s.currentExt()
+	if ext == nil || ext.store == nil {
 		return nil
 	}
-	chatOn, docOn := s.ext.larkPendingEnabled()
+	chatOn, docOn := ext.larkPendingEnabled()
 	if !chatOn && !docOn {
 		return nil
 	}
-	convs := s.ext.store.list("")
+	convs := ext.store.list("")
 	if len(convs) == 0 {
 		return nil
 	}
 	var hides []string
 	label := larkxID
-	if m := s.ext.manifest(larkxID); m != nil {
-		hides = m.hides(s.ext.setting(larkxID).Config)
+	if m := ext.manifest(larkxID); m != nil {
+		hides = m.hides(ext.setting(larkxID).Config)
 		if l := extLabel(m); l != "" {
 			label = l
 		}
@@ -114,7 +115,7 @@ func (s *Server) inboxPending() []InboxPendingItem {
 			continue
 		}
 		if c.Kind == "doc" {
-			if !docOn || c.DocAlias != "" || !s.ext.showLarkDoc(c) {
+			if !docOn || c.DocAlias != "" || !ext.showLarkDoc(c) {
 				continue
 			}
 		} else if !chatOn || !(c.Kind == "dm" || c.AtMe) {

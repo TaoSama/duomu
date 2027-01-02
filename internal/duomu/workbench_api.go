@@ -49,7 +49,7 @@ func (s *Server) wbRoutes(mux *http.ServeMux) {
 }
 
 // workbenchOn: the 工作台 is turned on in 接入.
-func (s *Server) workbenchOn() bool { return s.ext.featureOn(featureWorkbench) }
+func (s *Server) workbenchOn() bool { return s.currentExt().featureOn(featureWorkbench) }
 
 // wbOnly answers 409 while the workbench is off: its data stays, unread.
 func (s *Server) wbOnly(h http.HandlerFunc) http.HandlerFunc {

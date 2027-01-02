@@ -137,6 +137,7 @@ type extRun struct {
 	set           ExtSetting
 	usageProvider *usageProviderSnapshot // guarded by h.mu
 	cancel        context.CancelFunc
+	done          chan struct{}
 	wake          chan struct{}
 
 	mu                sync.Mutex
@@ -191,75 +192,21 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 			h.cat[m.ID] = m
 		}
 	}
-	var sets []ExtSetting
-	if raw := h.store.kv("ext_settings"); raw != "" {
-		if err := json.Unmarshal([]byte(raw), &sets); err != nil {
-			log.Printf("ext: settings: %v", err)
-		}
-	}
-	cleaned := false
-	for _, x := range sets {
-		if x.ID == larkxID && x.Config != nil {
-			if _, ok := x.Config["rule_reaction"]; ok {
-				delete(x.Config, "rule_reaction")
-				cleaned = true
-			}
-		}
-		h.sets[x.ID] = x
-	}
-	if sp.kb != nil {
-		// The engine owns the switch, including changes made by older binaries.
-		set, exists := h.sets[featureKB]
-		enabled := sp.kb.currentSettings().Enabled
-		if !exists || set.Enabled != enabled {
-			set.ID, set.Enabled = featureKB, enabled
-			h.sets[featureKB], cleaned = set, true
-		}
-	}
-	if cleaned {
-		h.saveSetsLocked()
-	}
-	h.refreshLarkPendingLocked()
-	h.loadLarkBotViews()
-	h.loadBotAgents()
-	h.loadGitHubWebhook()
-	h.loadWechatAvatarLocked()
+	h.loadDBState(sp)
 	h.smallModel = newSmallModelHost(h)
 	h.adoptFooterColor()
 	h.recoverActionEchoHolds()
 	return h
 }
 
-// reloadFromDB stops all active extension runs and reloads extension settings
-// and DB-derived state from a freshly loaded Super/SQLite instance after HA
-// snapshot installation (standby promotion or primary failback).
-func (h *extHost) reloadFromDB(sp *Super) {
-	if h == nil || sp == nil {
-		return
-	}
-	h.mu.Lock()
-	oldRuns := make([]*extRun, 0, len(h.runs))
-	for _, r := range h.runs {
-		oldRuns = append(oldRuns, r)
-	}
-	h.runs = map[string]*extRun{}
-	h.sp = sp
-	if h.store != nil {
-		h.store.db = sp.db
-	}
-	h.mu.Unlock()
-
-	for _, r := range oldRuns {
-		r.stop(false)
-	}
-
+func (h *extHost) loadDBState(sp *Super) {
 	h.mu.Lock()
 	h.sets = map[string]ExtSetting{}
 	var sets []ExtSetting
 	if h.store != nil {
 		if raw := h.store.kv("ext_settings"); raw != "" {
 			if err := json.Unmarshal([]byte(raw), &sets); err != nil {
-				log.Printf("ext: reload settings: %v", err)
+				log.Printf("ext: settings: %v", err)
 			}
 		}
 	}
@@ -273,7 +220,8 @@ func (h *extHost) reloadFromDB(sp *Super) {
 		}
 		h.sets[x.ID] = x
 	}
-	if sp.kb != nil {
+	if sp != nil && sp.kb != nil {
+		// The engine owns the switch, including changes made by older binaries.
 		set, exists := h.sets[featureKB]
 		enabled := sp.kb.currentSettings().Enabled
 		if !exists || set.Enabled != enabled {
@@ -288,15 +236,120 @@ func (h *extHost) reloadFromDB(sp *Super) {
 	h.loadWechatAvatarLocked()
 	h.mu.Unlock()
 
-	h.loadMarketInstalled()
 	h.loadLarkBotViews()
 	h.loadBotAgents()
 	h.loadGitHubWebhook()
+}
+
+func (h *extHost) stopRuns() []*extRun {
+	if h == nil {
+		return nil
+	}
+	h.mu.Lock()
+	runs := make([]*extRun, 0, len(h.runs))
+	for _, r := range h.runs {
+		runs = append(runs, r)
+	}
+	h.runs = map[string]*extRun{}
+	h.mu.Unlock()
+	for _, r := range runs {
+		r.stop(false)
+	}
+	return runs
+}
+
+func (h *extHost) cancelDocDrafts() {
+	if h == nil {
+		return
+	}
+	h.docDraftMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(h.docDraftsByID))
+	for _, d := range h.docDraftsByID {
+		if d != nil && d.cancel != nil {
+			cancels = append(cancels, d.cancel)
+		}
+	}
+	h.docDraftsByID = nil
+	h.docDraftsByKey = nil
+	h.docDraftsByClientRef = nil
+	h.canceledDocClientRefs = nil
+	h.docDraftMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+// stopForSwap stops extension runs, cancels action-echo timers without deleting
+// persisted rows, cancels in-flight doc drafts, and drains the observed-recall
+// writer before the old database is closed and replaced.
+func (h *extHost) stopForSwap(ctx context.Context) {
+	if h == nil {
+		return
+	}
+	runs := h.stopRuns()
+	for _, r := range runs {
+		r.waitDone(ctx)
+	}
+	h.stopActionEchoTimers()
+	h.cancelDocDrafts()
+	if h.store != nil {
+		if err := h.store.closeRecallWriter(ctx); err != nil {
+			log.Printf("ext: flush observed recalls before DB swap: %v", err)
+		}
+	}
+	if h.smallModel != nil {
+		h.smallModel.mu.Lock()
+		for _, client := range h.smallModel.proxyClients {
+			client.CloseIdleConnections()
+		}
+		h.smallModel.proxyClients = nil
+		h.smallModel.mu.Unlock()
+	}
+}
+
+// reloadFromDB stops all active extension runs and reloads extension settings
+// and DB-derived state from a freshly loaded Super/SQLite instance.
+func (h *extHost) reloadFromDB(sp *Super) {
+	if h == nil || sp == nil {
+		return
+	}
+	stopCtx, cancel := context.WithTimeout(context.Background(), activeRuntimeStopWait)
+	h.stopForSwap(stopCtx)
+	cancel()
+
+	nextStore := newExtStore(sp.db)
+	nextStore.onPending = h.notifyPendingChanged
+
+	h.mu.Lock()
+	h.sp = sp
+	h.store = nextStore
+	h.inboxItems = nil
+	h.inboxOutages = nil
+	h.lastPendingSig.Store("")
+	h.mu.Unlock()
+
+	h.draftMu.Lock()
+	h.drafts = map[string]*inboxDraft{}
+	h.draftsRestored = false
+	h.draftPrunedAt = time.Time{}
+	h.draftMu.Unlock()
+
+	h.inboxList.mu.Lock()
+	h.inboxList.rev = 0
+	h.inboxList.ext = ""
+	h.inboxList.appearance = inboxListAppearance{}
+	h.inboxList.projection = nil
+	h.inboxList.status = inboxListStatus{}
+	h.inboxList.body = nil
+	h.inboxList.tag = ""
+	h.inboxList.mu.Unlock()
+
+	h.loadMarketInstalled()
+	h.loadDBState(sp)
 	if h.smallModel != nil {
 		h.smallModel.reloadFromDB()
 	}
 	h.adoptFooterColor()
-	h.stopActionEchoTimers()
 	h.recoverActionEchoHolds()
 }
 
@@ -566,10 +619,13 @@ func (h *extHost) startLocked(m *ExtManifest, set ExtSetting) {
 		return // nothing to run: on is all it takes
 	}
 	ctx, cancel := context.WithCancel(h.ctx)
-	r := &extRun{h: h, man: m, set: set, cancel: cancel, wake: make(chan struct{}, 1), pull: make(chan struct{}, 1)}
+	r := &extRun{h: h, man: m, set: set, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1), pull: make(chan struct{}, 1)}
 	r.proc = extProcState{State: extStarting}
 	h.runs[m.ID] = r
-	go r.loop(ctx)
+	go func() {
+		defer close(r.done)
+		r.loop(ctx)
+	}()
 }
 
 // wakeMachine cuts extRedialWait short when a node connects to the hub.
@@ -641,7 +697,19 @@ func (r *extRun) stop(halt bool) {
 		}
 		cancel()
 	}
-	r.cancel()
+	if r.cancel != nil {
+		r.cancel()
+	}
+}
+
+func (r *extRun) waitDone(ctx context.Context) {
+	if r == nil || r.done == nil {
+		return
+	}
+	select {
+	case <-r.done:
+	case <-ctx.Done():
+	}
 }
 
 func (r *extRun) loop(ctx context.Context) {
@@ -717,8 +785,15 @@ func (r *extRun) session(ctx context.Context) error {
 	r.channelAttachedAt = time.Now()
 	r.mu.Unlock()
 	go func() { <-sctx.Done(); conn.Close() }()
-	go r.housekeep(sctx, peer)
-	return peer.Serve(sctx)
+	hkDone := make(chan struct{})
+	go func() {
+		defer close(hkDone)
+		r.housekeep(sctx, peer)
+	}()
+	err = peer.Serve(sctx)
+	cancel()
+	<-hkDone
+	return err
 }
 
 // housekeep: status now and then, the archive when told and as a fallback,

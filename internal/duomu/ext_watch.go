@@ -1518,10 +1518,14 @@ func filterWatchContextTx(tx *sql.Tx, st *extStore, convID string, now time.Time
 }
 
 func (sp *Super) extStore() *extStore {
-	if sp == nil || sp.s == nil || sp.s.ext == nil {
+	if sp == nil || sp.s == nil {
 		return nil
 	}
-	return sp.s.ext.store
+	ext := sp.s.currentExt()
+	if ext == nil {
+		return nil
+	}
+	return ext.store
 }
 
 // prefetchWatchContext resolves watch history outside sp.mu, store.mu, and any

@@ -449,8 +449,11 @@ func (st *extStore) ensureConv(c InboxConv) InboxConv {
 		return *existing
 	}
 	cp := c
+	if err := putInboxConv(st.db, &cp); err != nil {
+		log.Printf("ext: save conversation: %v", err)
+		return cp
+	}
 	st.convs[cp.ID] = &cp
-	st.putConvLocked(&cp)
 	return cp
 }
 
@@ -631,9 +634,14 @@ func (st *extStore) setLatest(id string, at time.Time, preview string, topic *in
 		}
 	}
 	before := *c
-	c.LastAt, c.Preview, c.LatestTopic = at, preview, topic
-	st.putConvLocked(c)
-	notify = larkPendingMaybeDiffers(&before, c)
+	next := before
+	next.LastAt, next.Preview, next.LatestTopic = at, preview, topic
+	if err := putInboxConv(st.db, &next); err != nil {
+		log.Printf("ext: save conversation: %v", err)
+		return
+	}
+	st.convs[id] = &next
+	notify = larkPendingMaybeDiffers(&before, &next)
 }
 
 func (st *extStore) addMsg(m InboxMsg) {

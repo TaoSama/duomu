@@ -29,9 +29,10 @@ func (s *Server) smallModelRefCounts() map[string]int {
 
 func (s *Server) smallModelList(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	providers := s.ext.smallModel.listProviders()
+	ext := s.currentExt()
+	providers := ext.smallModel.listProviders()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"enabled":             s.ext.setting(featureSmallModel).Enabled,
+		"enabled":             ext.setting(featureSmallModel).Enabled,
 		"providers":           providers,
 		"ref_counts":          s.smallModelRefCounts(),
 		"failover_ref_counts": s.ext.smallModel.failoverProviderRefCounts(),
@@ -135,7 +136,7 @@ func (s *Server) smallModelTest(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) smallModelFailoverGet(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, s.ext.smallModel.failoverView())
+	writeJSON(w, http.StatusOK, s.currentExt().smallModel.failoverView())
 }
 
 func (s *Server) smallModelFailoverSave(w http.ResponseWriter, r *http.Request) {
