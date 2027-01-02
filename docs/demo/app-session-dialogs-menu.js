@@ -24,23 +24,32 @@ duomuApp.register(function* (shared) {
     if (on) b.setAttribute("aria-busy", "true"); else b.removeAttribute("aria-busy");
     if (label) b.textContent = label;
   }
-  function ask({ title, text = "", value, ok = globalThis.DuomuI18n?.t("common.ok") ?? "确定", warn = false, compact = false }) {
+  function ask({ title, text = "", value, ok = globalThis.DuomuI18n?.t("common.ok") ?? "确定", alt = "", warn = false, altWarn = false, compact = false }) {
     askEnd?.("");
     if (askDlg.open) askDlg.close("");
     shared.resetSheetEdits?.(askDlg);
     (0, shared.$)("#ask-title").textContent = title;
     (0, shared.$)("#ask-text").textContent = text;
     (0, shared.$)("#ask-text").hidden = !text;
-    const input = (0, shared.$)("#ask-input"), okBtn = (0, shared.$)("#ask-ok");
+    const input = (0, shared.$)("#ask-input"), okBtn = (0, shared.$)("#ask-ok"), altBtn = (0, shared.$)("#ask-alt");
     (0, shared.$)("#ask-field").hidden = value === undefined;
     input.value = value ?? "";
     okBtn.textContent = ok;
     okBtn.classList.toggle("warn", warn);
+    if (altBtn) {
+      altBtn.textContent = alt;
+      altBtn.hidden = !alt;
+      altBtn.classList.toggle("danger", !!alt && altWarn);
+    }
     askDlg.classList.toggle("ask-compact", compact);
     askDlg.returnValue = "";
     askDlg.showModal();
     if (value === undefined) okBtn.focus(); else { input.focus(); input.select(); }
-    return new Promise((resolve) => askEnd = (rv) => { askEnd = null; resolve(rv !== "ok" ? null : value === undefined ? true : input.value); });
+    return new Promise((resolve) => askEnd = (rv) => {
+      askEnd = null;
+      if (alt) return resolve(rv === "ok" || rv === "alt" ? rv : null);
+      resolve(rv !== "ok" ? null : value === undefined ? true : input.value);
+    });
   }
   // A close queued by replacing an ask arrives once the new one is open: not its answer.
   function clearClosedAsk() {
@@ -49,6 +58,12 @@ duomuApp.register(function* (shared) {
     (0, shared.$)("#ask-text").textContent = "";
     (0, shared.$)("#ask-text").hidden = true;
     (0, shared.$)("#ask-ok").textContent = globalThis.DuomuI18n?.t("common.ok") ?? "确定";
+    const altBtn = (0, shared.$)("#ask-alt");
+    if (altBtn) {
+      altBtn.textContent = "";
+      altBtn.hidden = true;
+      altBtn.classList.remove("danger", "warn");
+    }
   }
   askDlg.addEventListener("close", () => { if (!askDlg.open) { askDlg.classList.remove("ask-compact"); clearClosedAsk(); askEnd?.(askDlg.returnValue); } });
   askDlg.addEventListener("click", (e) => { if (e.target.closest("[data-ask-cancel]") || e.target === askDlg) askDlg.close(""); });
@@ -529,25 +544,67 @@ duomuApp.register(function* (shared) {
   }
   const changingArchive = new Set();
   const archiveClosesPane = (r) => r.kind === "codex" && r.src === "pane";
+  const RUNNING_PANE_STATES = new Set(["working", "blocked", "compacting", "waiting", "starting"]);
+  const isRunningPaneRow = (r) => !!r && r.src === "pane" && !r.term &&
+    (RUNNING_PANE_STATES.has(r.rawStatus) || RUNNING_PANE_STATES.has(r.status));
   const archiveErrorDetail = (err) => [404, 405].includes(err.status)
     ? (globalThis.DuomuI18n?.t("ctx.oldVersion") ?? "这台电脑的 Duomu 版本可能较旧")
     : err.status ? err.message : (globalThis.DuomuI18n?.t("ctx.unreachable") ?? "连接不到这台电脑，请重试");
 
+  async function stopRunningPane(r) {
+    const livePane = (0, shared.find)(r.id);
+    if (livePane && livePane.session !== r.session) {
+      return { ok: false, reason: "pane_changed" };
+    }
+    if (!livePane) return { ok: true, closed: false };
+    const worker = typeof shared.workerAtPane === "function" ? (0, shared.workerAtPane)(r.id, livePane) : null;
+    try {
+      if (worker?.created_at) {
+        await (0, shared.api)("/api/super/stop", { body: { worker: worker.name, created_at: worker.created_at }, hub: false });
+      } else {
+        const expect = { kind: r.kind, session: r.session, gen: livePane.gen };
+        await (0, shared.api)((0, shared.paneURL)(r.id, "close"), { body: { expect } });
+      }
+    } catch (err) {
+      if (err?.code === "pane_changed") return { ok: false, reason: "pane_changed" };
+      const detail = err?.status ? (err.message || archiveErrorDetail(err))
+        : err?.name === "TypeError" ? (globalThis.DuomuI18n?.t("ctx.unreachable") ?? "连接不到这台电脑，请重试")
+        : (err?.message || archiveErrorDetail(err));
+      return { ok: false, reason: "stop_failed", detail };
+    }
+    shared.state = { ...shared.state, agents: shared.state.agents.filter((a) => a.pane_id !== r.id) };
+    if (shared.view === "pane" && shared.current === r.id) (0, shared.goBack)(true);
+    return { ok: true, closed: true };
+  }
+
   // The operation itself has no dialog, toast or list refresh. Single-session
   // and project actions share it, so both persist Duomu state and synchronize
   // the agent's native archive in exactly the same order.
-  async function changeArchive(r, archived) {
+  async function changeArchive(r, archived, { stopRunning = false } = {}) {
     if (changingArchive.has(r.key)) return { ok: false, reason: "busy" };
-    const closePane = archived && archiveClosesPane(r);
-    if (closePane && (0, shared.find)(r.id)?.session !== r.session) {
+    const running = archived && isRunningPaneRow(r);
+    const keepRunningCodex = running && !stopRunning && archiveClosesPane(r);
+    const closeIdleCodex = archived && !running && archiveClosesPane(r);
+    if (closeIdleCodex && (0, shared.find)(r.id)?.session !== r.session) {
       return { ok: false, reason: "pane_changed" };
     }
     changingArchive.add(r.key);
     try {
+      let closed = closeIdleCodex;
+      if (running && stopRunning) {
+        const stopped = await stopRunningPane(r);
+        if (!stopped.ok) return stopped;
+        closed = stopped.closed;
+      }
       if (archived) await (0, shared.setMark)(r.key, { collie_archived: true, archive: { name: r.name, cwd: r.cwd, surface: r.surface } });
-      let result, closed = closePane;
+      if (keepRunningCodex) return { ok: true, note: "" };
+      if (!archived && archiveClosesPane(r) && (0, shared.find)(r.id)) {
+        await (0, shared.setMark)(r.key, { collie_archived: false });
+        return { ok: true, note: "" };
+      }
+      let result;
       try {
-        if (closePane) {
+        if (closeIdleCodex) {
           // Close only while the pane still holds this session: one that
           // replaced it keeps running, and this one is archived all the same.
           const expect = { kind: r.kind, session: r.session, gen: (0, shared.find)(r.id)?.gen };
@@ -574,6 +631,7 @@ duomuApp.register(function* (shared) {
   function archiveResultMessage(r, archived, result) {
     const agent = shared.AGENT_LABEL[r.kind] || r.kind;
     if (result.reason === "pane_changed") return globalThis.DuomuI18n?.t("ctx.paneChanged") ?? "窗格里的会话已变化，请重新选择要归档的会话";
+    if (result.reason === "stop_failed") return globalThis.DuomuI18n?.t("ctx.archiveStopFailed", { detail: result.detail }) ?? `停止失败，未归档：${result.detail}`;
     if (result.reason === "busy") return globalThis.DuomuI18n?.t("ctx.archiveInProgress") ?? "另一个归档操作正在进行";
     if (!result.ok && result.reason === "native") {
       return archived
@@ -591,15 +649,28 @@ duomuApp.register(function* (shared) {
   async function archiveRow(r, archived) {
     if (changingArchive.has(r.key)) return { ok: false, reason: "busy" };
     const closePane = archived && archiveClosesPane(r);
-    const busy = r.status === "working" || r.status === "blocked";
-    if (archived && !await ask({
-      title: globalThis.DuomuI18n?.t("ctx.archiveTitle", { name: r.name }) ?? `归档「${r.name}」？`,
-      text: closePane ? (busy ? (globalThis.DuomuI18n?.t("ctx.archiveCodexBusy") ?? "这个 Codex 窗格有正在运行的任务，关闭会中断任务，随后同步归档。")
-        : (globalThis.DuomuI18n?.t("ctx.archiveCodex") ?? "会先关闭这个 Codex 窗格，再同步归档。"))
-        : (globalThis.DuomuI18n?.t("ctx.archiveNormal") ?? "Duomu 会尝试同步归档。"),
-      ok: globalThis.DuomuI18n?.t("side.archive") ?? "归档",
-    })) return;
-    const result = await changeArchive(r, archived);
+    const running = archived && isRunningPaneRow(r);
+    let stopRunning = false;
+    if (archived) {
+      if (running) {
+        const choice = await ask({
+          title: globalThis.DuomuI18n?.t("ctx.archiveTitle", { name: r.name }) ?? `归档「${r.name}」？`,
+          text: globalThis.DuomuI18n?.t("ctx.archiveRunning") ?? "这个会话还在运行。",
+          ok: globalThis.DuomuI18n?.t("ctx.archiveKeepRunning") ?? "仅归档，后台继续",
+          alt: globalThis.DuomuI18n?.t("ctx.archiveStopFirst") ?? "停止并归档",
+          altWarn: true,
+        });
+        if (!choice) return;
+        stopRunning = choice === "alt";
+      } else if (!await ask({
+        title: globalThis.DuomuI18n?.t("ctx.archiveTitle", { name: r.name }) ?? `归档「${r.name}」？`,
+        text: closePane
+          ? (globalThis.DuomuI18n?.t("ctx.archiveCodex") ?? "会先关闭这个 Codex 窗格，再同步归档。")
+          : (globalThis.DuomuI18n?.t("ctx.archiveNormal") ?? "Duomu 会尝试同步归档。"),
+        ok: globalThis.DuomuI18n?.t("side.archive") ?? "归档",
+      })) return;
+    }
+    const result = await changeArchive(r, archived, { stopRunning });
     if (result.reason === "busy") return result;
     const undo = archived && (result.ok || result.partial) ? { action: { label: globalThis.DuomuI18n?.t("ctx.undo") ?? "撤销", onClick: () => archiveRow(r, false) } } : undefined;
     (0, shared.toast)(archiveResultMessage(r, archived, result), !result.ok || result.note ? "attn" : "", undo);
@@ -629,21 +700,39 @@ duomuApp.register(function* (shared) {
       (0, shared.toast)(globalThis.DuomuI18n?.t("side.archiveProjectEmpty") ?? "项目中没有可归档的会话", "attn");
       return { results: [] };
     }
-    const panes = sessions.filter(archiveClosesPane).length;
-    const text = panes
-      ? (globalThis.DuomuI18n?.t("side.archiveProjectClose", { n: sessions.length, panes }) ?? `将逐个归档 ${sessions.length} 个会话；${panes} 个 Codex 窗格会先关闭，正在运行的任务会被中断。`)
-      : (globalThis.DuomuI18n?.t("side.archiveProjectText", { n: sessions.length }) ?? `将逐个归档 ${sessions.length} 个会话，并同步原生归档状态。`);
-    if (!await ask({
-      title: title ?? globalThis.DuomuI18n?.t("side.archiveProjectTitle", { name }) ?? `归档项目「${name}」？`,
-      text,
-      ok: globalThis.DuomuI18n?.t("side.archive") ?? "归档",
-      warn: panes > 0,
-    })) return { results: [] };
+    const runningCount = sessions.filter(isRunningPaneRow).length;
+    const idleCodexPanes = sessions.filter((r) => archiveClosesPane(r) && !isRunningPaneRow(r)).length;
+    let stopRunning = false;
+    if (runningCount > 0) {
+      const text = idleCodexPanes
+        ? (globalThis.DuomuI18n?.t("side.archiveProjectRunningClose", { n: sessions.length, running: runningCount, panes: idleCodexPanes }) ?? `共 ${sessions.length} 个会话，其中 ${runningCount} 个还在运行；另有 ${idleCodexPanes} 个空闲 Codex 窗格会先关闭。`)
+        : (globalThis.DuomuI18n?.t("side.archiveProjectRunning", { n: sessions.length, running: runningCount }) ?? `共 ${sessions.length} 个会话，其中 ${runningCount} 个还在运行。`);
+      const choice = await ask({
+        title: title ?? globalThis.DuomuI18n?.t("side.archiveProjectTitle", { name }) ?? `归档项目「${name}」？`,
+        text,
+        ok: globalThis.DuomuI18n?.t("ctx.archiveKeepRunning") ?? "仅归档，后台继续",
+        alt: globalThis.DuomuI18n?.t("ctx.archiveStopFirst") ?? "停止并归档",
+        altWarn: true,
+      });
+      if (!choice) return { results: [] };
+      stopRunning = choice === "alt";
+    } else {
+      const panes = idleCodexPanes;
+      const text = panes
+        ? (globalThis.DuomuI18n?.t("side.archiveProjectClose", { n: sessions.length, panes }) ?? `将逐个归档 ${sessions.length} 个会话；${panes} 个 Codex 窗格会先关闭，正在运行的任务会被中断。`)
+        : (globalThis.DuomuI18n?.t("side.archiveProjectText", { n: sessions.length }) ?? `将逐个归档 ${sessions.length} 个会话，并同步原生归档状态。`);
+      if (!await ask({
+        title: title ?? globalThis.DuomuI18n?.t("side.archiveProjectTitle", { name }) ?? `归档项目「${name}」？`,
+        text,
+        ok: globalThis.DuomuI18n?.t("side.archive") ?? "归档",
+        warn: panes > 0,
+      })) return { results: [] };
+    }
 
     const results = [];
     for (const row of sessions) {
       try {
-        results.push({ row, result: await changeArchive(row, true) });
+        results.push({ row, result: await changeArchive(row, true, { stopRunning }) });
       } catch (err) {
         results.push({ row, result: { ok: false, reason: "error", detail: err.message || String(err) } });
       }
