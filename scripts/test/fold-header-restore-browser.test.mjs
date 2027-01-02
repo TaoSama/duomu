@@ -89,6 +89,9 @@ async function openPage(t, { width, height, touch = true, lang = "zh", collapsed
   page.setDefaultTimeout(5000);
   page.on("pageerror", (err) => errors.push(err.message));
   await page.goto(demo + hash, { waitUntil: "networkidle" });
+  if (collapsed === false && await page.locator("#app.sidebar-collapsed").count()) {
+    await page.locator(".sidebar-toggle").tap();
+  }
   t.after(() => assert.deepEqual(errors, [], "zero page errors"));
   return page;
 }

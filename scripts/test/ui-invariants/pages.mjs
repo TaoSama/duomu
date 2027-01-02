@@ -114,7 +114,7 @@ export function menuSuite(screen) {
     await Promise.all(tabs.map(async ({ page }, tab) => {
       for (let i = tab; i < jobs.length; i += tabs.length) {
         const { route, el } = jobs[i];
-        await load(page, route, app.origin);
+        await load(page, route, app.origin, SCREENS[screen].openSidebar);
         if (!await page.evaluate((which) => __ui.open(which), el)) continue;
         opened++;
         await settle(page);

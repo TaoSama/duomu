@@ -25,8 +25,7 @@ export const SCREENS = {
   phone: { width: 390, height: 844, touch: true },
   landscape: { width: 844, height: 390, touch: true },
   foldable: { width: 710, height: 780, touch: true },
-  // The same phone after someone opened the sidebar, which stays open from then on.
-  "foldable-sidebar": { width: 710, height: 780, touch: true, storage: { "duomu.sidebarCollapsed": false } },
+  "foldable-sidebar": { width: 710, height: 780, touch: true, openSidebar: true },
   desktop: { width: 1440, height: 900, touch: false },
 };
 
@@ -57,7 +56,7 @@ export async function launch({ rewrite } = {}) {
   };
 }
 
-export async function openApp({ browser, origin }, { width, height, touch, lang = "zh", theme = "light", hash = "#/duomu", storage = {} }) {
+export async function openApp({ browser, origin }, { width, height, touch, lang = "zh", theme = "light", hash = "#/duomu", storage = {}, openSidebar = false }) {
   const context = await browser.newContext({
     viewport: { width, height }, hasTouch: touch, isMobile: touch, deviceScaleFactor: 1,
     locale: lang === "en" ? "en-US" : "zh-CN", colorScheme: theme, serviceWorkers: "block", reducedMotion: "reduce",
@@ -78,7 +77,7 @@ export async function openApp({ browser, origin }, { width, height, touch, lang 
   // Pictures inside sample documents may be missing, the app's own files may not.
   page.on("response", (res) => { if (res.status() >= 400 && /^(document|script|stylesheet)$/.test(res.request().resourceType())) errors.push(`${res.status()} ${new URL(res.url()).pathname}`); });
   context.on("page", (popup) => { if (popup !== page) popup.close().catch(() => {}); });
-  await load(page, hash, origin);
+  await load(page, hash, origin, openSidebar);
   return { context, page, errors };
 }
 
@@ -90,10 +89,16 @@ export async function openTabs(app, screen, count) {
   return tabs;
 }
 
-export async function load(page, hash, origin = new URL(page.url()).origin) {
+export async function load(page, hash, origin = new URL(page.url()).origin, openSidebar = false) {
   await page.goto("about:blank");
-  await page.goto(`${origin}/?clean${hash}`, { waitUntil: "load" });
+  // Some destinations hide the toggle. Open it in chat before visiting them.
+  const start = openSidebar ? "#/duomu" : hash;
+  await page.goto(`${origin}/?clean${start}`, { waitUntil: "load" });
   await page.locator("#app").waitFor();
+  if (openSidebar) {
+    await page.locator(".sidebar-toggle").tap();
+    if (start !== hash) return visit(page, hash);
+  }
   await settle(page);
 }
 
