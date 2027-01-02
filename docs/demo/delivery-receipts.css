@@ -58,7 +58,7 @@
 .receipt-banner b { color: var(--fg); font-weight: var(--fw-medium); }
 .receipt-banner .btn.small {
   height: calc(var(--chat-banner-height) - 2 * var(--bw));
-  margin-inline: auto -6px; padding-inline: 6px; font-size: inherit;
+  margin-inline-start: auto; padding-inline: 6px; font-size: inherit;
 }
 .receipt-dialog h3, .receipt-dialog .btn { display: flex; align-items: center; gap: 6px; }
 .receipt-dialog::backdrop { backdrop-filter: none; }

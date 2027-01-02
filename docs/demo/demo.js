@@ -2554,12 +2554,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
           if (unsupported && !failoverProbeUnsupported) { failoverProbeUnsupported = true; pushAll(); }
           return json(result);
         case "restore":
+          if (body.skip_probe) {
+            if (body.switch_gen !== failoverGeneration) return json({ error: "主会话或启动设置已变化，请重新试探" }, 409);
+            failoverPhase = "normal"; failoverGeneration++; pushAll();
+            return json({ status: "requested", handover: true });
+          }
           if (unsupported) {
-            if (body.skip_probe) {
-              if (body.switch_gen !== failoverGeneration) return json({ error: "主会话或启动设置已变化，请重新试探" }, 409);
-              failoverPhase = "normal"; failoverGeneration++; pushAll();
-              return json({ ...result, handover: true });
-            }
             if (!failoverProbeUnsupported) { failoverProbeUnsupported = true; pushAll(); }
             return json(result);
           }

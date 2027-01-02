@@ -46,7 +46,13 @@ func (s *Server) superRestorePrimaryRouter(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) respondRouterPrimaryProbe(w http.ResponseWriter, r *http.Request, purpose routerProbePurpose, binding *routerProbeBinding) {
-	result, err := s.sup.runRouterPrimaryProbeWithBinding(r.Context(), purpose, binding)
+	var result routerQuotaProbe
+	var err error
+	if purpose == routerProbeRestoreSkip {
+		result, err = s.sup.restoreRouterPrimaryDirect(r.Context(), binding)
+	} else {
+		result, err = s.sup.runRouterPrimaryProbe(r.Context(), purpose)
+	}
 	if err != nil {
 		status := http.StatusConflict
 		if !errors.Is(err, errRouterProbeChanged) && !errors.Is(err, errRouterProbeBusy) {
@@ -57,7 +63,7 @@ func (s *Server) respondRouterPrimaryProbe(w http.ResponseWriter, r *http.Reques
 	}
 	status := http.StatusOK
 	if (purpose == routerProbeRestore && result.Status == probeHealthy) ||
-		(purpose == routerProbeRestoreSkip && (result.Status == probeHealthy || result.Status == probeUnsupported)) {
+		purpose == routerProbeRestoreSkip {
 		status = http.StatusAccepted
 	}
 	result.ResetAt, result.Source = time.Time{}, ""

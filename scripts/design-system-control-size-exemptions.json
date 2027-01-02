@@ -141,13 +141,6 @@
   },
   {
     "file": "web/app-inbox-list.css",
-    "context": ".conv-banner .icon-btn",
-    "property": "height",
-    "value": "24px",
-    "reason": "桌面端会话横幅关闭微图标（24px，触屏用 ::after 外扩至 44px）"
-  },
-  {
-    "file": "web/app-inbox-list.css",
     "context": ".conv-history > button",
     "property": "min-height",
     "value": "44px",

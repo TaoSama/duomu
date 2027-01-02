@@ -19,7 +19,7 @@ duomuApp.register(function* (shared) {
     get bindPromptColon() { return bindPromptColon; },
   };
 
-  (0, shared.$)("#super-composer .cbox")?.insertAdjacentHTML("beforebegin", `<div class="prompt-draft-notice" id="prompt-draft-notice" role="status" hidden></div>`);
+  (0, shared.$)("#super-composer .cbox")?.insertAdjacentHTML("beforebegin", `<div class="prompt-draft-notice" id="prompt-draft-notice" data-inline-notice role="status" hidden></div>`);
   const modalHost = (typeof document !== "undefined" && document.body) ? document.body : (0, shared.$)("#v-duomu");
   modalHost?.insertAdjacentHTML("beforeend", `<dialog class="sheet prompt-library" id="prompt-library" aria-labelledby="prompt-library-title">
     <div class="sheet-handle" aria-hidden="true"></div>
@@ -389,7 +389,7 @@ duomuApp.register(function* (shared) {
         syncGuideForInput(ctx.input, false);
       }
       attachNoticeTo(ctx.form);
-      notice.innerHTML = `${icon("check")}<span>${esc(tx(appended ? "prompt.appended" : "prompt.inserted"))}</span>`;
+      notice.innerHTML = `${icon("check")}<span>${esc(tx(appended ? "prompt.appended" : "prompt.inserted"))}</span>${globalThis.duomuInlineNotice?.("prompt-draft", null).button || ""}`;
       notice.hidden = false;
     } catch (err) { setError(err.message); }
     finally { working(button, false); }

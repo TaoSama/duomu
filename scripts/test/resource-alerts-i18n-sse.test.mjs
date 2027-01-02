@@ -1,6 +1,6 @@
 // web/app-resource-alerts.js regression: EN i18n templates, Go reset_hint
 // variants, long dual-rule usage truncation, normSup truncated/bare frames,
-// and primary_ready non-dismissible action safety.
+// and primary_ready display-only dismissal.
 // node --test scripts/test/resource-alerts-i18n-sse.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -145,7 +145,7 @@ test("R4 P1#1: long dual-rule usage (33 'a' + support) and legacy truncated '等
   }
 });
 
-test("R4 P1#2: primary_ready keeps explicit business buttons and snooze without redundant X dismiss icon", () => {
+test("primary_ready keeps explicit business buttons and X only closes the notice", async () => {
   const h = loadAlerts({
     lang: "en",
     realI18n: true,
@@ -165,7 +165,10 @@ test("R4 P1#2: primary_ready keeps explicit business buttons and snooze without 
   assert.match(h.bar.innerHTML, /data-fallback-action="restore"/);
   assert.match(h.bar.innerHTML, /data-fallback-action="dismiss"/);
   assert.match(h.bar.innerHTML, /data-ta-snooze-open="router:failover"/);
-  assert.doesNotMatch(h.bar.innerHTML, /data-ta-dismiss|data-resource-dismiss/, "primary_ready must not render redundant X dismiss button");
+  assert.match(h.bar.innerHTML, /data-ta-dismiss="router:failover"/);
+  await h.clickDismiss("router:failover");
+  assert.equal(h.bar.hidden, true);
+  assert.deepEqual(h.apiCalls, []);
 });
 
 test("R3 P1#1: normSup preserves alerts, failover, snoozes, and header recall across truncated and bare {} super frames", async () => {

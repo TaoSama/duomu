@@ -29,6 +29,7 @@
 .prompt-library .sheet-body > .prompt-hint:last-child { margin-bottom: 14px; }
 .prompt-library-error { margin: 0; padding: 8px 20px; color: var(--danger); font-size: var(--fs-small); }
 .prompt-draft-notice { display: flex; align-items: center; gap: 7px; margin: 0 10px 6px; padding: 7px 11px; border: var(--bw) solid color-mix(in srgb, var(--info) 26%, var(--line)); border-radius: calc(10px * var(--round)); background: color-mix(in srgb, var(--info) 7%, var(--bg)); color: var(--info); font-size: var(--fs-small); font-weight: var(--fw-medium); }
+.prompt-draft-notice .icon-btn { margin-inline-start: auto; }
 .prompt-draft-notice[hidden] { display: none; }
 .prompt-draft-notice > svg { width: 14px; height: 14px; flex: none; }
 .prompt-colon-pop .ph { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

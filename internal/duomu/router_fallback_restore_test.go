@@ -1,7 +1,9 @@
 package duomu
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -189,6 +191,44 @@ func TestRouterFallbackBackupPoolRotationKeepsPrimaryRecovery(t *testing.T) {
 			}
 			if rt.Active || rt.Phase != "" || rt.Intent.Target.Kind != "codex" {
 				t.Fatalf("primary not published after backup rotation: %+v", rt)
+			}
+		})
+	}
+}
+
+func TestDirectPrimaryRestoreBypassesQuotaProbe(t *testing.T) {
+	for _, busy := range []bool{false, true} {
+		t.Run(map[bool]string{false: "idle", true: "probing"}[busy], func(t *testing.T) {
+			fixture := installRouterProbeCodex(t)
+			sp, _, pane := newRouterProbeTest(t, fallbackActive, true)
+			sp.routerProbeRunning = busy
+			rt := &sp.routerFallback
+			rt.Cooldowns[rt.Primary.key()] = routerCooldownEntry{LastProbeResult: probeLimited, ConsecutiveExhaustions: 2}
+			policy := &sp.st.Settings.RouterFailover
+			policy.Chain = []RouterFallbackTarget{{ID: "a", Kind: "claude", Enabled: false}, {ID: "b", Kind: "claude", Enabled: true}}
+			before, err := json.Marshal(policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(map[string]any{"skip_probe": true, "switch_gen": rt.SwitchGen, "primary": fallbackTargetView(rt.Primary)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			sp.s.superRestorePrimaryRouter(w, httptest.NewRequestWithContext(t.Context(), http.MethodPost, routerFallbackAPI+"restore", bytes.NewReader(body)))
+			var result routerQuotaProbe
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != http.StatusAccepted || result.Status != restoreRequested {
+				t.Fatalf("direct restore: HTTP %d %s (%v)", w.Code, w.Body.String(), err)
+			}
+			if sw := sp.routerSwitch; sw == nil || !sw.restorePrimary || sw.pane != pane || sw.Model != rt.Primary.Model {
+				t.Fatalf("wrong restore target: %+v", sw)
+			}
+			if _, err := os.Stat(filepath.Join(fixture, "calls")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("unexpected provider call: %v", err)
+			}
+			after, err := json.Marshal(policy)
+			if err != nil || !bytes.Equal(before, after) || rt.Cooldowns[rt.Primary.key()].LastProbeResult != probeLimited || sp.routerProbeRunning != busy {
+				t.Fatalf("restore changed policy or probe state: %s %v", after, err)
 			}
 		})
 	}

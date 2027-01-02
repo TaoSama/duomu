@@ -55,7 +55,8 @@ const measure = (page, container, items) => page.locator(container).evaluateAll(
   return {
     lines: lines.length, overlaps,
     outside: list.some((el) => { const { left, right } = el.getBoundingClientRect(); return left < outer.left - 1 || right > outer.right + 1; }),
-    cut: controls.filter((el) => el.scrollWidth > el.clientWidth + 1 && !el.matches(".pick")).map((el) => el.textContent.trim()),
+    // Transparent touch targets contribute to scrollWidth even on icon-only buttons.
+    cut: controls.filter((el) => shownText(el) && el.scrollWidth > el.clientWidth + 1 && !el.matches(".pick")).map((el) => el.textContent.trim()),
     unnamed: controls.filter((el) => !(shownText(el) || el.getAttribute("aria-label") || el.title)).map((el) => el.outerHTML.slice(0, 160)),
     heights: controls.map((el) => Math.round(el.getBoundingClientRect().height)),
   };

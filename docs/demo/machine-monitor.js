@@ -247,14 +247,15 @@
         bannerAct = `<span class="pill off plain">${esc(tx("mon.expiredWindowPill", "断联样本已超保留期"))}</span>`;
       }
 
-      const offlineBanner = !online ? `
-        <div class="mon-banner" role="status">
+      const notice = globalThis.duomuInlineNotice?.("monitor:" + machine.id, [online, hidden, lastSampleAt]);
+      const offlineBanner = !online && !notice?.hidden ? `
+        <div class="mon-banner" data-inline-notice role="status">
           <span class="mon-banner-ic">${ico("wifi-off")}</span>
           <div class="mon-banner-t">
             <b>${esc(machine.name)} ${esc(hidden ? tx("ha.unseen", "看不到") : tx("mon.offlineTitle", "已离线"))}${lastSampleAt ? ` · ${esc(tx("mon.lastSample", "最后样本 {t}", { t: fmtTime(lastSampleAt, "mdhms") }))}${lastMemPct ? `（${esc(tx("mc.mem", "内存"))} ${lastMemPct}%）` : ""}` : ""}</b>
             <span>${esc(tx("mon.offlineDesc", "当前窗口右端为 {to}；数据持久化于 Hub 独立 metrics.db", { to: fmtTime(data.to, "mdhm") }))}</span>
           </div>
-          <div class="mon-banner-acts">${bannerAct}</div>
+          <div class="mon-banner-acts">${bannerAct}${notice?.button || ""}</div>
         </div>` : "";
 
       const ret = data.retention || {};

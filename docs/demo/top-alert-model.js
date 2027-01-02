@@ -209,7 +209,7 @@
         muted: false,
         mutedUntil: "",
         canMute: false,
-        canDismiss: false,
+        canDismiss: true,
         dismissId: "",
         kind: "sse_disconnected",
         machineId: "",
@@ -241,7 +241,7 @@
         muted: Number.isFinite(mutedUntil) && mutedUntil > nowMs,
         mutedUntil: alert.muted_until || "",
         canMute: Boolean((alert.machine_id || alert.kind) && !NON_MUTABLE_KINDS.has(alert.kind)),
-        canDismiss: Boolean(alert.dismiss_id),
+        canDismiss: true,
         dismissId: alert.dismiss_id || "",
         kind: alert.kind || "",
         machineId: alert.machine_id || "hub",
@@ -270,7 +270,8 @@
         muted: false,
         mutedUntil: "",
         canMute: false,
-        canDismiss: Boolean(failoverView.dismissible),
+        canDismiss: true,
+        dismissOnServer: Boolean(failoverView.dismissible),
         dismissId: "",
         kind: "router_failover",
         machineId: "",
@@ -301,7 +302,7 @@
         mutedUntil: "",
         canMute: false,
         canSnooze: false,
-        canDismiss: false,
+        canDismiss: true,
         dismissId: "",
         kind: "router_startup_cancelled",
         machineId: "",
@@ -439,13 +440,12 @@
       }
     }
     if (isLiveFallback && !sseDown) {
-      if (!hasFailover) {
-        if (seenActiveIds.delete("router:failover") && Object.prototype.hasOwnProperty.call(nextMap, "router:failover")) {
-          nextMap = unsnoozeItem(nextMap, "router:failover");
+      for (const [id, active] of [["router:failover", hasFailover], ["router:startup_cancelled", activeIds.has("router:startup_cancelled")]]) {
+        if (active) seenActiveIds.add(id);
+        else if (seenActiveIds.delete(id) && Object.prototype.hasOwnProperty.call(nextMap, id)) {
+          nextMap = unsnoozeItem(nextMap, id);
           mapMutated = true;
         }
-      } else {
-        seenActiveIds.add("router:failover");
       }
     }
     if (!sseDown && seenActiveIds.delete("sse:disconnected") && Object.prototype.hasOwnProperty.call(nextMap, "sse:disconnected")) {

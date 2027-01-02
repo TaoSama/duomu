@@ -262,10 +262,12 @@
           <button type="button" class="btn small" data-sm-fb-action="add"${key("add")}${addable(policy.chain) ? "" : " disabled"}>${deps.ico("plus")}${esc(t("fallback.add"))}</button>
         </div>`;
     }
-    function barHTML(lead, detail, buttons, tip) {
-      return `<div class="fb-cooldown" role="status">
+    function barHTML(lead, detail, buttons, tip, id = "sm-error") {
+      const notice = globalThis.duomuInlineNotice?.(id, [lead, detail, tip]);
+      if (notice?.hidden) return "";
+      return `<div class="fb-cooldown" data-inline-notice role="status">
         <div class="fb-bar-text"${tip ? ` title="${esc(tip)}"` : ""}><span class="dot quota-cooling" aria-hidden="true"></span><span><strong>${esc(lead)}</strong>${detail ? ` · ${esc(detail)}` : ""}</span></div>
-        <div class="fb-bar-actions">${buttons}</div>
+        <div class="fb-bar-actions">${buttons}${notice?.button || ""}</div>
       </div>`;
     }
     const barButton = (action, label, primary) => `<button type="button" class="btn small${primary ? " primary" : ""}" data-sm-fb-action="${action}"${key(action)}>${esc(t(label))}</button>`;
@@ -281,7 +283,7 @@
       const lead = isReady ? t("sm.fbTakeoverReady", { primary }) : at ? t("sm.fbTakeoverCooling", { primary, at }) : t("sm.fbTakeoverCoolingNoAt", { primary });
       const detail = backupCooling(tk) ? "" : t("sm.fbTakeoverBy", { n: tk.slot_number, backup: tk.backup_provider_name || tk.backup_provider_id });
       const label = state.busy === name ? "fallback.probing" : isReady ? "fallback.probeRestore" : "fallback.probe";
-      return barHTML(lead, detail, `<button type="button" class="btn small${isReady ? " primary" : ""}" data-sm-fb-primary="${esc(name)}"${key(name)}${busyAttr(name)}>${esc(t(label))}</button>`, tk.error_summary);
+      return barHTML(lead, detail, `<button type="button" class="btn small${isReady ? " primary" : ""}" data-sm-fb-primary="${esc(name)}"${key(name)}${busyAttr(name)}>${esc(t(label))}</button>`, tk.error_summary, name);
     }
     function rowHTML(slot, i, chain) {
       const n = i + 1;

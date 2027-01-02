@@ -109,6 +109,7 @@
   overflow-wrap: anywhere;
 }
 /* Warning banners aggregated across all rules. */
+.mt-banner-warn, .mt-sheet-notice { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .mt-banner-warn {
   padding: 9px var(--card-px);
   border-top: var(--bw) solid var(--line);

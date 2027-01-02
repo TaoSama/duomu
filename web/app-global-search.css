@@ -30,6 +30,7 @@ dialog.sheet.global-search {
 .global-search .search-filters { padding: 0; min-width: 0; max-width: 100%; }
 .search-filters .ts-cross-filters { flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .search-filters .pick { max-width: 170px; }
+.global-search .ts-notice [data-search-refresh] { margin-left: auto; }
 .global-search .ts-notice { margin: 0; border-radius: 0; padding-inline: 14px; }
 .search-split {
   display: grid;

@@ -120,7 +120,7 @@
         sev: "info", tone: cooling ? "active" : "neutral", dot: cooling ? "quota-cooling" : "idle", dismissible: false,
         shortText: t("backup", { n: fallback.current_slot_number || 1 }),
         text: cooling ? t("active", { backup, at }) : t("activeNoDate", { backup }),
-        actions: skipProbe ? [skipRestore("ghost ta-biz")] : [probe("ghost ta-biz"), button("restore", label("restore"), "ghost ta-biz")],
+        actions: skipProbe ? [skipRestore("ghost ta-biz")] : [probe("ghost ta-biz"), button("restore", label("restore"), "ghost ta-biz", "", "", true)],
       };
     }
     if (phase === "exhausted") {

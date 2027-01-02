@@ -2,7 +2,7 @@
 // - truncated `{pending:[], router:{status:"working"}}` and bare `{}` frames
 // - authoritative recovery unmasking new `since` generations
 // - Go `可于…后重试` / long dual-rule usage English localization (zero Chinese)
-// - `primary_ready` non-dismissible action safety (no redundant X button)
+// - `primary_ready` display-only dismissal
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
@@ -153,7 +153,7 @@ async function startSSEServer(t) {
   };
 }
 
-test("native SSE: truncated & bare {} frames keep snoozes/recall, authoritative recovery unmasks new since, EN hints & long-rule usage stay Chinese-free, and primary_ready omits redundant X", async (t) => {
+test("native SSE: truncated & bare {} frames keep snoozes/recall, authoritative recovery unmasks new since, EN hints & long-rule usage stay Chinese-free, and primary_ready shows a separate X", async (t) => {
   const srv = await startSSEServer(t);
   const context = await browser.newContext({
     viewport: { width: 1280, height: 860 },
@@ -228,10 +228,10 @@ test("native SSE: truncated & bare {} frames keep snoozes/recall, authoritative 
     assert.doesNotMatch(audit.attrs, /[\u4e00-\u9fff]/, `EN native SSE title/aria leaked Chinese (${hint}): ${audit.attrs}`);
   }
 
-  // 2) R4 P1#2: primary_ready exposes Keep backup & restore + Snooze, NEVER redundant X; snoozing never POSTs fallback/dismiss
+  // 2) primary_ready exposes Keep backup, restore, Snooze and X; snoozing never POSTs fallback/dismiss
   srv.emitSuper({ entries: [], workers: [], pending: [], pinned: [], resource_alerts: [], router: { status: "idle", fallback: mkFallback("", "primary_ready") } });
   await page.locator('.ta-row[data-alert-id="router:failover"] [data-fallback-action="dismiss"]').waitFor({ state: "visible" });
-  assert.equal(await page.locator('.ta-row[data-alert-id="router:failover"] [data-ta-dismiss], .ta-row[data-alert-id="router:failover"] [data-resource-dismiss]').count(), 0, "primary_ready must not render redundant X");
+  assert.equal(await page.locator('.ta-row[data-alert-id="router:failover"] [data-ta-dismiss], .ta-row[data-alert-id="router:failover"] [data-resource-dismiss]').count(), 1, "primary_ready must render one X");
   await page.locator('.ta-row[data-alert-id="router:failover"] [data-ta-snooze-open]').click();
   await page.locator('.ta-row[data-alert-id="router:failover"] [data-ta-pick="15m"]').click();
   await page.locator("#resource-alert-bar").waitFor({ state: "hidden" });

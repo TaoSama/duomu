@@ -125,7 +125,7 @@ function createRouterAlertHarness({ lang = "zh", apiImpl } = {}) {
   async function clickAct(act) {
     const actEl = makeEl("", {
       dataset: { haAct: act },
-      closest(sel) { return sel === "[data-ha-act]" ? actEl : null; },
+      closest(sel) { return sel === "[data-ha-act]" ? actEl : sel === ".ha-top-alert" ? topAlert : null; },
     });
     for (const h of docListeners.get("click") || []) {
       await h({ target: actEl, preventDefault() {}, stopPropagation() {} });
@@ -352,8 +352,13 @@ test("a switch that did not finish shows the state of both hubs and what to clic
       assert.doesNotMatch(html, /切换中|loader-circle/);
     }
     assert.match(h.haCard.innerHTML, /no answer/);
+    assert.equal(h.topAlert.hidden, false);
+    assert.match(h.topAlert.innerHTML, /data-ha-act="dismiss-banner"/);
     await h.clickAct("dismiss-banner");
-    assert.equal(h.topAlert.hidden, false, "it cannot be dismissed");
+    assert.equal(h.topAlert.hidden, true);
+    await h.exports.loadHAStatus();
+    assert.equal(h.topAlert.hidden, true, "refresh keeps the same incident closed");
+    assert.match(h.haCard.innerHTML, /切换没有完成/);
   }
 
   h.setApi(async () => status({ state: "switching", action: "drill", error: "" }));

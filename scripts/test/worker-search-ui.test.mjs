@@ -174,6 +174,8 @@ test("worker recovery is visible and chat search opens live and historical tasks
         });
         assert.equal(await copyFeedback.getAttribute("role"), "status");
         await capture("diagnostic");
+        await diagnostic.locator("#worker-error-dismiss").click();
+        await diagnostic.waitFor({ state: "hidden" });
         assert.deepEqual(errors, []);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       } catch (err) {

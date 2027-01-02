@@ -80,6 +80,7 @@ duomuApp.register(function* (shared) {
     <div class="ts-notice" data-search-notice hidden>
       <span data-search-notice-text data-i18n="search.stale">${label("search.stale")}</span>
       <button class="btn small" type="button" data-search-refresh data-i18n="tsearch.refresh">${label("tsearch.refresh")}</button>
+      <button class="icon-btn" type="button" data-search-dismiss data-i18n-aria="common.close" aria-label="${label("common.close")}">${ico("x")}</button>
     </div>
     <div class="search-split">
       <div class="search-results">
@@ -105,6 +106,7 @@ duomuApp.register(function* (shared) {
   let result = { hits: [] }, active = -1, previewing = false, timer = 0, request, slowTimer = 0;
   let instant = false, previewTimer = 0, listHTML = "", shownKey = "";
   let shownContext = "", prefilled = false; // what the rows on screen belong to, and whether the hub has confirmed them
+  let noticeDismissed = false;
   let loading = false, stale = false, staleKey = "search.stale", slow = false;
   const lastQuery = { main: "", current: "", all: "", bookmarks: "" };
   const onAgentScope = () => scope === "all" || scope === "current";
@@ -167,7 +169,8 @@ duomuApp.register(function* (shared) {
     }
     $("#super-search-clear").hidden = !input.value;
     const notice = $("[data-search-notice]", dialog);
-    notice.hidden = !stale;
+    if (!stale) noticeDismissed = false;
+    notice.hidden = !stale || noticeDismissed;
     const noticeText = notice?.querySelector?.("[data-search-notice-text]");
     if (noticeText) {
       noticeText.dataset.i18n = staleKey;
@@ -495,6 +498,7 @@ duomuApp.register(function* (shared) {
     }
     if (button.id === "super-search-close") closeGlobalSearch(true);
     else if (button.id === "super-search-clear") { input.value = ""; refresh(); }
+    else if (button.hasAttribute("data-search-dismiss")) { noticeDismissed = true; syncUI(); }
     else if (button.hasAttribute("data-search-refresh")) refresh();
     else if (button.hasAttribute("data-search-reset")) { criteria = filtersDefault(); syncUI(); refresh(); }
     else if (button.hasAttribute("data-search-cancel")) { cancelSearch(); dropPrefilled(); input.focus(); renderResults(); }

@@ -42,7 +42,7 @@
           <div class="pending-list" id="pending-list" hidden></div>
           <div class="pending-bar" id="pending-bar"></div>
         </div>
-        <div class="receipt-banner" id="receipt-banner" hidden></div>
+        <div class="receipt-banner" id="receipt-banner" data-inline-notice hidden></div>
         <div class="cbox">
           <div class="topic-draft" id="super-topic-draft" hidden></div>
           <div class="re-draft" id="re-draft" hidden><span class="re-who">Duomu</span><span class="re-topic" id="re-draft-topic" hidden></span><span class="re-t"></span><button type="button" data-i18n-tip="common.cancelQuote" data-i18n-aria="common.cancelQuote" data-tip="取消引用" aria-label="取消引用">×</button></div>

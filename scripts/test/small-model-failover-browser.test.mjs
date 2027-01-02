@@ -67,7 +67,7 @@ async function auditLayout(page, label) {
     const listR = sec.querySelector(".fb-list").getBoundingClientRect();
     const title = sec.querySelector(".fb-head .check span")?.textContent.trim() || "";
 
-    const controlHeights = [...sec.querySelectorAll(".pick, .fb-head-actions .btn.small, .fb-bar-actions .btn.small, .fb-ops .icon-btn")]
+    const controlHeights = [...sec.querySelectorAll(".pick, .fb-head-actions .btn.small, .fb-bar-actions .btn.small, .fb-bar-actions .icon-btn, .fb-ops .icon-btn")]
       .filter((el) => el.offsetParent !== null)
       .map((el) => ({ cls: el.className, h: el.getBoundingClientRect().height }));
 
@@ -131,7 +131,14 @@ for (const lang of ["zh", "en"]) {
   for (const [width, height] of [[1440, 900], [768, 900], [390, 844], [360, 780]]) {
     test(`small-model fallback card layout & picker (${lang} @ ${width}px)`, async (t) => {
       const mobile = width <= 760;
-      await auditLayout(await openSmallModel(t, { width, height, mobile, lang, setup: FULL }), `full ${lang}@${width}`);
+      const full = await openSmallModel(t, { width, height, mobile, lang, setup: FULL });
+      await auditLayout(full, `full ${lang}@${width}`);
+      const bars = full.locator("#sm-failover-settings .fb-cooldown:visible");
+      assert.equal(await bars.count(), 2);
+      const close = bars.first().getByRole("button", { name: lang === "en" ? "Dismiss notice" : "关闭提示" });
+      await close.click();
+      assert.equal(await bars.count(), 1);
+      assert.equal(await bars.locator("[data-sm-fb-primary]").count(), 1);
       const page = await openSmallModel(t, { width, height, mobile, lang });
       const info = await auditLayout(page, `${lang}@${width}`);
       assert.equal(info.title, lang === "en" ? "Fallback channels" : "备用通道");

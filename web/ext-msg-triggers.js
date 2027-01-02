@@ -512,6 +512,11 @@
             }
             return;
           }
+          if (btn.hasAttribute("data-mt-notice-close")) {
+            syncDraftFromDOM();
+            clearNotice();
+            return;
+          }
           if (btn.hasAttribute("data-mt-sheet-close")) {
             closeSheet();
             return;

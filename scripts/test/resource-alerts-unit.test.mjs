@@ -306,3 +306,43 @@ test("a connected tab keeps the disconnect snooze of a tab that is offline, whic
   offline.exported.renderResourceAlerts();
   assert.deepEqual(Object.keys(offline.model.readSnoozed()), []);
 });
+
+test("X locally closes alerts without a server dismissal and reappears on a new incident", async () => {
+  for (const phase of ["active", "exhausted", "switching", "rotating_same_alias"]) {
+    const fallback = { phase, switch_gen: 3 };
+    const h = loadAlerts({ router: { fallback }, sseDisconnected: true, alerts: [
+      alert({ id: "warn", dismiss_id: "", kind: "cache_low", severity: "warn" }),
+      alert({ id: "err", dismiss_id: "", kind: "small_model_fail", severity: "danger" }),
+    ] });
+    h.exported.renderResourceAlerts();
+    for (const id of ["warn", "err", "sse:disconnected", "router:failover"]) {
+      assert.ok(h.bar.innerHTML.includes('data-ta-dismiss="' + id + '"'));
+      await h.clickDismiss(id);
+      h.exported.renderResourceAlerts();
+      assert.ok(!h.bar.innerHTML.includes('data-ta-dismiss="' + id + '"'));
+    }
+    assert.equal(h.bar.hidden, true);
+    assert.deepEqual(h.apiCalls, []);
+    fallback.switch_gen++;
+    h.exported.renderResourceAlerts();
+    assert.match(h.bar.innerHTML, /data-ta-dismiss="router:failover"/);
+  }
+});
+
+test("closing paused startup resets after recovery, rotated aliases keep server dismissal", async () => {
+  const router = { startup_cancelled: true, fallback: null };
+  const h = loadAlerts({ router });
+  h.exported.renderResourceAlerts();
+  await h.clickDismiss("router:startup_cancelled");
+  assert.equal(h.bar.hidden, true);
+  router.startup_cancelled = false;
+  h.exported.renderResourceAlerts();
+  router.startup_cancelled = true;
+  h.exported.renderResourceAlerts();
+  assert.match(h.bar.innerHTML, /data-ta-dismiss="router:startup_cancelled"/);
+  router.startup_cancelled = false;
+  router.fallback = { phase: "same_alias_active" };
+  h.exported.renderResourceAlerts();
+  await h.clickDismiss("router:failover");
+  assert.deepEqual(h.apiCalls.map(({ url }) => url), ["/api/super/router/fallback/dismiss"]);
+});

@@ -82,10 +82,11 @@
   }
 
   function banner(items, esc) {
-    if (!items.length) return "";
+    const notice = globalThis.duomuInlineNotice?.("offline-receipts", items.map(r => r.trigger_id || r.entry_id));
+    if (!items.length || notice?.hidden) return "";
     const names = [...new Set(items.map((r) => r.machine_name))];
     const who = names.length === 1 ? names[0] : tx("rcpt.targetComputer", "目标电脑");
-    return `${svg("clock")}<span><b>${esc(tx("rcpt.offlineBanner", "{n} 条消息等 {who} 上线后发送", { n: items.length, who }))}</b>${esc(tx("rcpt.offlineBannerSub", " · 上线后按顺序送进原会话，你可以先取消"))}</span>${button(esc, "cancel-all", esc(tx("rcpt.cancelAll", "全部取消")), "", 'class="btn small ghost"')}`;
+    return `${svg("clock")}<span><b>${esc(tx("rcpt.offlineBanner", "{n} 条消息等 {who} 上线后发送", { n: items.length, who }))}</b>${esc(tx("rcpt.offlineBannerSub", " · 上线后按顺序送进原会话，你可以先取消"))}</span>${button(esc, "cancel-all", esc(tx("rcpt.cancelAll", "全部取消")), "", 'class="btn small ghost"')}${notice?.button || ""}`;
   }
 
   function detail(dialog, e, esc, time, href, silentAck) {

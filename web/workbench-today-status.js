@@ -58,7 +58,7 @@
           reason: alert.kind !== "extension" && alert.reason ? localize(alert.reason) : "",
           muted: Boolean(alert.muted_until && Date.parse(alert.muted_until) > Date.now()),
           canMute: Boolean((alert.machine_id || alert.kind) && alert.kind !== "extension" && !RUNTIME_ALERT_KINDS.has(alert.kind)),
-          canDismiss: Boolean(alert.dismiss_id),
+          canDismiss: true,
           dismissId: alert.dismiss_id || "",
           kind: alert.kind || "",
           machineId: alert.machine_id || "hub",
