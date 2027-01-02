@@ -143,6 +143,52 @@ func (sp *Super) holdRouterWorkerRetryLocked(target string, list []*Trigger, rea
 	sp.changed()
 }
 
+// holdPreRetryQueuedLocked records a queued sign seen during checkBeforeRetry
+// and moves the attempt into read-only read-back so it follows the same 15s /
+// 60s queued deadline and is never automatically pasted or prompted again.
+func (sp *Super) holdPreRetryQueuedLocked(target, pane string, list []*Trigger, reason string) {
+	if w := sp.st.Workers[target]; w != nil && w.Stopped {
+		if sp.updateDeliveryStateLocked(list, nil, nil, nil, func(t *Trigger) {
+			delete(t.Deliveries, target)
+			t.RetryAt, t.RetryHoldUntil = time.Time{}, time.Time{}
+			t.cancelWorkerDelivery(target)
+		}) {
+			sp.changed()
+		}
+		return
+	}
+	now := sp.now()
+	// Until is already at now so recovery Enter stays closed while read-back
+	// continues up to queuedReadBackDeadline(attempt.At, attempt.QueuedSeenAt).
+	readBack := &deliveryReadBack{Until: now, Reason: reason}
+	if !sp.updateDeliveryStateLocked(list, nil, nil, nil, func(t *Trigger) {
+		if t.Deliveries == nil {
+			t.Deliveries = map[string]deliveryAttempt{}
+		}
+		attempt := t.Deliveries[target]
+		if attempt.Pane == "" {
+			attempt.Pane = pane
+		}
+		if attempt.At.IsZero() {
+			attempt.At = now
+		}
+		attempt.QueuedSeenAt = now
+		attempt.ReadBack = readBack
+		t.Deliveries[target] = attempt
+		t.RetryAt, t.RetryHoldUntil = time.Time{}, time.Time{}
+		if tracksDelivery(t, target) {
+			r := *t.Receipt
+			r.PaneID, r.Started, r.Submitted = attempt.Pane, &attempt.At, nil
+			r.Machine = machineOf(attempt.Pane)
+			r.State, r.Reason, r.SummaryEntryID, r.Finished, r.Retry = "", "", "", nil, false
+			t.Receipt = &r
+		}
+	}) {
+		return
+	}
+	sp.changed()
+}
+
 // claimPreRetryEnterLocked durably persists EnterSent=true on the read-back
 // record before sending Enter for a delayed draft, so subsequent reconcile
 // passes never send a second Enter for the same draft.
@@ -250,11 +296,20 @@ func (sp *Super) checkBeforeRetry(ctx context.Context, target, pane string, list
 		}
 		return true
 	}
-	if look.typed > 0 || look.queuedTotal > 0 || screenHasQueued(kind, res.Text) {
-		// A collapsed/unattributable draft in the input box or an unattributed
-		// queued item may belong to the previous attempt: hold instead of re-pasting.
+	if look.typed > 0 {
+		// A collapsed/unattributable draft in the input box may belong to the
+		// previous attempt: hold instead of re-pasting.
 		sp.mu.Lock()
 		sp.holdRouterWorkerRetryLocked(target, list, "输入框或待发队列已有未确认内容，未自动重发，请核对会话")
+		sp.mu.Unlock()
+		return true
+	}
+	if look.queuedTotal > 0 || screenHasQueued(kind, res.Text) {
+		// A queued sign without this message's ID counts like one seen while
+		// reading: persist QueuedSeenAt on the attempt, move it into read-only
+		// read-back (15s after last sighting, 60s max), and never auto-retry.
+		sp.mu.Lock()
+		sp.holdPreRetryQueuedLocked(target, pane, list, "输入框或待发队列已有未确认内容，未自动重发，请核对会话")
 		sp.mu.Unlock()
 		return true
 	}

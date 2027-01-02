@@ -488,3 +488,95 @@ func TestQueuedSignEverSeenNeverAutoRetriesOrDuplicatePrompts(t *testing.T) {
 		}
 	})
 }
+
+func TestPreRetryQueuedSignPersistsAndNeverPromptsOnNextMissingFrame(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		kind         string
+		idleScreen   string
+		queuedScreen string
+	}{
+		{
+			name:         "claude",
+			kind:         "claude",
+			idleScreen:   "────────\n❯ \n────────\n",
+			queuedScreen: busyQueuedScreen("claude-footer-only"),
+		},
+		{
+			name:         "agy",
+			kind:         "antigravity",
+			idleScreen:   "────────\n>\n────────\n? for shortcuts   auto\n",
+			queuedScreen: busyQueuedScreen("agy"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, sp, pane := simAgent(t)
+			withLog(t, sp, pane)
+			origConfirm, origWaits := promptConfirmWait, routerSendRetryWaits
+			promptConfirmWait = 500 * time.Millisecond
+			routerSendRetryWaits = []time.Duration{5 * time.Second, 15 * time.Second}
+			t.Cleanup(func() {
+				promptConfirmWait = origConfirm
+				routerSendRetryWaits = origWaits
+			})
+
+			now := time.Now().Add(-time.Hour)
+			sp.nowFn = func() time.Time { return now }
+			tr := queueWorkerReceipt(t, sp)
+			const worker, paneID = "worker-1", "wA:p1"
+			sp.st.Workers[worker].Kind = tc.kind
+			pane.kind, pane.sim, pane.dropPrompts = tc.kind, false, 1
+			pane.status, pane.screen = "idle", tc.idleScreen
+
+			// 1. Initial delivery drops without any queued sign, then schedules retry 1.
+			sp.deliver(t.Context(), worker, []*Trigger{tr})
+			if got := f.count("agent.prompt"); got != 1 {
+				t.Fatalf("initial agent.prompt count = %d, want 1", got)
+			}
+			live := map[string]liveAgent{worker: {Pane: paneID, Kind: tc.kind, Status: "idle"}}
+			now = tr.Deliveries[worker].ReadBack.Until
+			sp.reconcilePendingReceipts(t.Context(), now, live, nil)
+			if tr.Status != "queued" || tr.RetryCount != 1 {
+				t.Fatalf("expected retry 1 scheduled, got status=%q retry=%d", tr.Status, tr.RetryCount)
+			}
+
+			// 2. First queued sign appears right before retry 1 in checkBeforeRetry.
+			now = tr.RetryAt
+			pane.status, pane.screen = "working", tc.queuedScreen
+			live[worker] = liveAgent{Pane: paneID, Kind: tc.kind, Status: "working"}
+			sp.deliver(t.Context(), worker, []*Trigger{tr})
+			if got := f.count("agent.prompt"); got != 1 || tr.Status != "queued" {
+				t.Fatalf("after pre-retry queued sign: prompts=%d status=%q", got, tr.Status)
+			}
+			if tr.Deliveries[worker].QueuedSeenAt.IsZero() {
+				t.Fatal("checkBeforeRetry did not persist QueuedSeenAt on the attempt")
+			}
+
+			// 3. Next frame misses the queued sign and agent looks idle: must NOT
+			// re-prompt (keep reading until QueuedSeenAt + 15s).
+			now = now.Add(5 * time.Second)
+			pane.status, pane.screen = "idle", tc.idleScreen
+			live[worker] = liveAgent{Pane: paneID, Kind: tc.kind, Status: "idle"}
+			sp.deliver(t.Context(), worker, []*Trigger{tr})
+			sp.reconcilePendingReceipts(t.Context(), now, live, nil)
+			if got := f.count("agent.prompt"); got != 1 {
+				t.Fatalf("next frame without sign sent duplicate prompt: prompts=%d, want 1", got)
+			}
+			if tr.Status != "queued" {
+				t.Fatalf("settled before QueuedSeenAt + 15s: status=%q receipt=%+v", tr.Status, tr.Receipt)
+			}
+
+			// 4. At QueuedSeenAt + 15s with no confirmation: settles as unknown
+			// without ever calling agent.prompt a second time.
+			now = now.Add(10 * time.Second)
+			sp.reconcilePendingReceipts(t.Context(), now, live, nil)
+			sp.deliver(t.Context(), worker, []*Trigger{tr})
+			if tr.Status != "failed" || tr.Receipt == nil || tr.Receipt.State != "unknown" {
+				t.Fatalf("at QueuedSeenAt + 15s got status=%q receipt=%+v, want failed/unknown", tr.Status, tr.Receipt)
+			}
+			if got := f.count("agent.prompt"); got != 1 {
+				t.Fatalf("agent.prompt called %d times total, want 1", got)
+			}
+		})
+	}
+}
