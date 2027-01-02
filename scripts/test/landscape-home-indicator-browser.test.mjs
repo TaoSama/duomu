@@ -55,7 +55,7 @@ let browser;
 before(async () => { browser = await launchChromium(); });
 after(async () => { await browser?.close(); });
 
-async function openBar(t, name, { ua = IPHONE, width = 874, touch = true, locale = "zh-CN", ...phone }) {
+async function openBar(t, name, { ua = IPHONE, width = 874, touch = true, locale = "zh-CN", savedPrompts = [], ...phone }) {
   const context = await browser.newContext({
     viewport: { width, height: phone.height }, userAgent: ua, hasTouch: touch, isMobile: touch,
     locale, serviceWorkers: "block", reducedMotion: "reduce",
@@ -66,7 +66,9 @@ async function openBar(t, name, { ua = IPHONE, width = 874, touch = true, locale
   // The demo's outside sessions are read-only; make them writable to get the input box.
   await context.route("**/demo.js*", (route) => route.fulfill({
     contentType: "text/javascript",
-    body: readFileSync(path.join(demoDir, "demo.js"), "utf8").replaceAll("can_send: false", "can_send: true"),
+    body: readFileSync(path.join(demoDir, "demo.js"), "utf8")
+      .replaceAll("can_send: false", "can_send: true")
+      .replace("const savedPrompts = []", `const savedPrompts = ${JSON.stringify(savedPrompts)}`),
   }));
   const page = await context.newPage();
   const cdp = await context.newCDPSession(page);
@@ -214,4 +216,28 @@ for (const [mode, device, extra] of [
       assert.equal(await files.evaluate((el) => getComputedStyle(el).flexWrap), "wrap");
     }
   });
+}
+
+for (const [trigger, popup] of [["/", ".slash-pop:not(.prompt-colon-pop)"], [":", ".prompt-colon-pop"]]) {
+  for (const device of [TOOLBAR_HIDDEN, { ua: ANDROID, width: 710, height: 120 }]) {
+    test(`landscape keyboard preserves the ${trigger} picker in log mode at ${device.width ?? 874}px`, async (t) => {
+      const { page } = await openBar(t, "log", {
+        ...device, savedPrompts: [{ id: "progress", title: "进度", text: "总结当前进度" }],
+      });
+      const input = page.locator("#input");
+      await input.click();
+      await page.evaluate((height) => {
+        document.documentElement.classList.add("kb-open");
+        document.documentElement.style.setProperty("--vh", height + "px", "important");
+      }, device.ua === ANDROID ? device.height : 150);
+      await input.pressSequentially(trigger);
+      const selector = `#composer .cbox > ${popup}:not([hidden])`;
+      await page.locator(`html.kb-open ${selector} .po`).first().waitFor({ timeout: 5000 });
+      const height = () => measureSettled(page, selector, ([pop]) => pop.getBoundingClientRect().height);
+      const openHeight = await height();
+      // The compact row must leave floating pickers at their normal height.
+      await page.evaluate(() => document.documentElement.classList.remove("kb-open"));
+      assert.equal(openHeight, await height());
+    });
+  }
 }
