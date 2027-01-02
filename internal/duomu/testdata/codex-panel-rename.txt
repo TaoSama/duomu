@@ -1,0 +1,5 @@
+▌ Name thread
+▌
+▌ Type a name and press Enter
+
+Press enter to confirm or esc to go back

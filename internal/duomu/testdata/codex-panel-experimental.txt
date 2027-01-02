@@ -1,0 +1,8 @@
+  Experimental features
+  Toggle experimental features. Changes are saved to config.toml.
+
+› [ ] Network proxy                Apply network proxy restrictions to sandboxed sessions that already have network
+                                   access.
+  [ ] Prevent sleep while running  Keep your computer awake while Codex is running a thread.
+
+  Press space to select or enter to save for next conversation

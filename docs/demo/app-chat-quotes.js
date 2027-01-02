@@ -11,7 +11,6 @@ duomuApp.register(function* (shared) {
 
   const app = document.querySelector("#app");
   const excluded = "button, summary, input, textarea, select, .reply-write, .settled-block, .rich-card, .md-code-bar, .md-code-fold, .md-table-tools, .thumbs, .att";
-  const selectionGap = 108;
   const pointerTimeout = 5000;
   const bar = document.createElement("div");
   bar.className = "qbar chat-quote-bar";
@@ -52,6 +51,17 @@ duomuApp.register(function* (shared) {
   let gestureTimer;
   let dismissClick = false;
   let skippedRender;
+  const coarseMQ = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : null;
+  const hoverNoneMQ = typeof matchMedia === "function" ? matchMedia("(hover: none)") : null;
+  let lastPointerType = "";
+  const isTouchDefault = () => (coarseMQ || hoverNoneMQ)
+    ? !!(coarseMQ?.matches || hoverNoneMQ?.matches)
+    : !!shared.narrow?.();
+  function shouldDockBar() {
+    if (lastPointerType === "touch") return true;
+    if (lastPointerType === "mouse") return false;
+    return isTouchDefault();
+  }
   // Touch browsers send a compatibility click after pointerup. A bar action
   // can switch views (quote to Duomu) and tear the bar down, so that click
   // would hit whatever occupies the same point in the new view and navigate
@@ -224,18 +234,26 @@ duomuApp.register(function* (shared) {
 
   function showMode(mode) {
     bar.hidden = !mode;
+    const docked = mode === "above" || mode === "top" || mode === "focus-bottom";
+    bar.classList.toggle("is-docked", docked);
     // clear() nulls pending first; lastSurface keeps the reset reachable so the
-    // dock/above/clearance classes never linger after a selection ends.
+    // above/focus-dock classes never linger after a selection ends.
     const surface = pending?.surface || lastSurface;
     if (!surface) return;
-    const { form, thread } = surface;
-    if (mode !== "above" && form._promptQuoteSpace) {
-      form.style.removeProperty("--prompt-quote-space");
-      form._promptQuoteSpace = false;
+    const { form } = surface;
+    if (mode !== "above") {
+      if (form._promptQuoteSpace) {
+        form.style?.removeProperty?.("--prompt-quote-space");
+        form._promptQuoteSpace = false;
+      }
+      form._aboveInset = 0;
     }
-    form.classList.toggle("chat-quote-dock", mode === "dock");
+    if (mode !== "focus-bottom" && form._focusQuoteLift) {
+      form.style?.removeProperty?.("--focus-quote-lift");
+      form._focusQuoteLift = false;
+    }
     form.classList.toggle("chat-quote-above", mode === "above");
-    thread.classList.toggle("chat-quote-clearance", mode === "dock");
+    form.classList.toggle("chat-quote-focus-dock", mode === "focus-bottom");
   }
 
   const pressed = (thread) => typeof shared.pressedOn === "function" &&
@@ -274,48 +292,75 @@ duomuApp.register(function* (shared) {
     const clip = scroller.getBoundingClientRect();
     const viewport = window.visualViewport;
     const gap = 8;
+    const aboveInset = surface.form.classList.contains("chat-quote-above") ? (surface.form._aboveInset || 0) : 0;
+    const bottomSlack = aboveInset > 0 && Number.isFinite(scroller.scrollTop)
+      && Number.isFinite(scroller.scrollHeight) && Number.isFinite(scroller.clientHeight)
+      ? Math.max(0, Math.min(aboveInset, scroller.scrollTop - Math.max(0, scroller.scrollHeight - scroller.clientHeight - aboveInset)))
+      : 0;
     const visibleTop = Math.max(clip.top, viewport?.offsetTop || 0);
-    const visibleBottom = Math.min(clip.bottom, viewport ? viewport.height + viewport.offsetTop : innerHeight);
-    if (!r.height || r.bottom <= visibleTop || r.top >= visibleBottom) {
-      if (pending.mobileMode === "above") bar.hidden = true;
-      else showMode("");
+    const visibleBottom = Math.min(clip.bottom + aboveInset, viewport ? viewport.height + viewport.offsetTop : innerHeight);
+    if (!r.height || r.bottom <= visibleTop - bottomSlack || r.top >= visibleBottom) {
+      showMode("");
       return;
     }
     bar.style.minHeight = "";
     bar.style.maxWidth = "";
-    if (shared.narrow()) {
-      // Keep the native handles and menu clear around a bottom-edge selection.
-      // The other side of the reading area is the fallback when it has room.
+    if (pending.docked) {
       const cbox = surface.form.querySelector(".cbox");
       const cboxRect = cbox.getBoundingClientRect();
-      // Read-only and history sessions keep the composer hidden: its box has
-      // zero geometry, so dock/above would collapse the bar to the top-left.
+      // Read-only, history, and text-only focus-read sessions hide the composer:
+      // its box has zero geometry, so above-composer docking cannot anchor to it.
       const formHidden = cboxRect.width === 0 && cboxRect.height === 0;
-      if (!pending.mobileMode) {
-        const draftSpace = surface.form.classList.contains("chat-quote-above")
-          ? parseFloat(getComputedStyle(surface.form, "::before").height) : 0;
-        const low = r.bottom > visibleBottom + draftSpace - selectionGap && r.top - visibleTop >= selectionGap;
-        const keepInput = (typeof shared.promptButtonsOn === "function" && shared.promptButtonsOn());
-        const aboveH = (typeof getComputedStyle === "function" && parseFloat(getComputedStyle(cbox).getPropertyValue("--quote-above-h"))) || 140;
-        pending.mobileMode = (formHidden || (low && !keepInput)) ? "top" : keepInput || cboxRect.height > aboveH ? "above" : "dock";
-      }
-      const mode = pending.mobileMode;
+      const focusRestore = formHidden && surface.kind === "super"
+        && document.querySelector("#v-duomu.is-focus-read #focus-restore-btn:not([hidden])");
+      const restoreRect = focusRestore?.getBoundingClientRect?.();
+      const inFocusRead = !!(restoreRect && restoreRect.width > 0 && restoreRect.height > 0);
+      const wasAbove = surface.form.classList.contains("chat-quote-above");
+      const mode = inFocusRead ? "focus-bottom" : formHidden ? "top" : "above";
+      pending.mobileMode = mode;
       showMode(mode);
+      if (mode === "focus-bottom") {
+        // Dock at the bottom matching the composer column while staying clear
+        // of the round exit button and lifting #super-jump above the toolbar.
+        const sidePad = 12;
+        const viewEl = surface.form.parentElement || scroller;
+        const viewRect = viewEl.getBoundingClientRect();
+        const colW = (typeof getComputedStyle === "function"
+          && parseFloat(getComputedStyle(surface.form).getPropertyValue("--col"))) || 780;
+        const colInset = Math.max(sidePad, (viewRect.width - colW - 2 * sidePad) / 2);
+        const colLeft = Math.max(clip.left + sidePad, viewRect.left + colInset);
+        const maxRight = restoreRect.left - sidePad;
+        const width = Math.max(120, Math.min(viewRect.right - colInset, maxRight) - colLeft);
+        bar.style.left = Math.round(colLeft) + "px";
+        bar.style.width = Math.round(width) + "px";
+        const barH = Math.ceil(bar.getBoundingClientRect().height);
+        const bottomEdge = Math.min(visibleBottom - 4, restoreRect.bottom + Math.max(0, Math.round((barH - restoreRect.height) / 2)));
+        const top = Math.max(visibleTop + gap, bottomEdge - barH);
+        bar.style.top = Math.round(top) + "px";
+        const lift = Math.max(0, Math.ceil(restoreRect.bottom - top + gap));
+        surface.form.style?.setProperty?.("--focus-quote-lift", lift + "px");
+        surface.form._focusQuoteLift = true;
+        return;
+      }
       bar.style.left = (mode === "top" ? clip.left + gap : cboxRect.left) + "px";
       bar.style.width = (mode === "top" ? clip.width - 2 * gap : cboxRect.width) + "px";
       if (mode === "top") bar.style.top = visibleTop + gap + "px";
-      else if (mode === "above") {
-        if ((typeof shared.promptButtonsOn === "function" && shared.promptButtonsOn())) {
-          const height = Math.ceil(bar.getBoundingClientRect().height);
-          surface.form.style.setProperty("--prompt-quote-space", (height + gap) + "px");
-          surface.form._promptQuoteSpace = true;
-          bar.style.top = surface.form.querySelector(".cbox").getBoundingClientRect().top - height - gap / 2 + "px";
-        } else bar.style.top = clip.bottom + "px";
-      }
       else {
-        // Keep the composer footprint when it fits and grow upwards for extra rows.
-        bar.style.minHeight = cboxRect.height + "px";
-        bar.style.top = Math.max(visibleTop + gap, cboxRect.bottom - bar.getBoundingClientRect().height) + "px";
+        const height = Math.ceil(bar.getBoundingClientRect().height);
+        const space = (height + gap + 4) + "px";
+        const prevSpace = surface.form.style?.getPropertyValue?.("--prompt-quote-space") || "";
+        const spaceChanged = !wasAbove || space !== prevSpace;
+        const clipBefore = spaceChanged ? (wasAbove ? scroller.getBoundingClientRect().bottom : clip.bottom) : 0;
+        if (surface.form.style?.setProperty) {
+          surface.form.style.setProperty("--prompt-quote-space", space);
+          surface.form._promptQuoteSpace = true;
+        }
+        const liveCbox = surface.form.querySelector(".cbox").getBoundingClientRect();
+        if (spaceChanged) {
+          const clipAfter = scroller.getBoundingClientRect().bottom;
+          surface.form._aboveInset = Math.max(0, (wasAbove ? (surface.form._aboveInset || 0) : 0) + (clipBefore - clipAfter));
+        }
+        bar.style.top = (liveCbox.top - height - gap / 2 - 2) + "px";
       }
       return;
     }
@@ -337,11 +382,12 @@ duomuApp.register(function* (shared) {
     const { selection, range, body, surface } = picked;
     const text = selection.toString();
     if (!text.trim() || [...body.querySelectorAll(excluded)].some((node) => range.intersectsNode(node))) return clear();
+    const docked = shouldDockBar();
     if (surface.kind === "super") {
       const entry = shared.chatEntries().find((item) => item.id === body.closest(".msg")?.dataset.id);
       if (!entry) return clear();
       pending = {
-        surface, body, range: range.cloneRange(), mobileMode: "",
+        surface, body, range: range.cloneRange(), mobileMode: "", docked,
         quote: { kind: "chat", entry: entry.id, who: entry.role === "user" ? (globalThis.DuomuI18n?.t("chat.you") ?? "你") : "Duomu", at: entry.at, text, note: "" },
       };
     } else {
@@ -350,7 +396,7 @@ duomuApp.register(function* (shared) {
         entry: entry.dataset.id, topic: shared.topicReaderName, text,
         who: entry.classList.contains("user") ? globalThis.DuomuI18n?.t("chat.you") ?? "你" : "Duomu",
       } : { text };
-      pending = { surface, body, range: range.cloneRange(), mobileMode: "", quote };
+      pending = { surface, body, range: range.cloneRange(), mobileMode: "", docked, quote };
     }
     // Rebuild the buttons only when the surface kind changes; rewriting innerHTML
     // on every read would detach the button a pointer press is landing on.
@@ -516,6 +562,7 @@ duomuApp.register(function* (shared) {
     }
     const surface = surfaceOf(event.target);
     if (surface) {
+      if (event.pointerType) lastPointerType = event.pointerType;
       if (!event.target.closest(excluded)) {
         const selection = currentSelection();
         dismissClick = !!(selection?.rangeCount && !isCollapsed(selection) && selection.getRangeAt(0).intersectsNode(surface.thread));
@@ -527,6 +574,9 @@ duomuApp.register(function* (shared) {
     }
     requestAnimationFrame(flushRender);
   }, true);
+  document.addEventListener("touchstart", (event) => {
+    if (surfaceOf(event.target)) lastPointerType = "touch";
+  }, { capture: true, passive: true });
   document.addEventListener("pointerup", (event) => {
     if (press?.id === event.pointerId) {
       const { button, quote, msgEl } = press;
@@ -598,9 +648,12 @@ duomuApp.register(function* (shared) {
     if (!thread) continue;
     shared.scroller(thread).addEventListener("scroll", position, { passive: true });
     new MutationObserver(position).observe(thread, { childList: true });
-    const cbox = document.querySelector(item.formSel)?.querySelector(".cbox");
+    const form = document.querySelector(item.formSel);
+    const cbox = form?.querySelector(".cbox");
+    if (form) new ResizeObserver(position).observe(form);
     if (cbox) new ResizeObserver(position).observe(cbox);
   }
+  addEventListener("resize", () => requestAnimationFrame(position));
   window.visualViewport?.addEventListener("resize", () => requestAnimationFrame(position));
   window.visualViewport?.addEventListener("scroll", position);
   new MutationObserver(position).observe(app, { attributeFilter: ["class"] });

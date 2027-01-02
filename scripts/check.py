@@ -263,6 +263,7 @@ DAILY_BROWSER_TESTS = (
     "scripts/test/landscape-home-indicator-browser.test.mjs",
     "scripts/test/mobile-composer-spacing-browser.test.mjs",
     "scripts/test/mobile-composer-tighter-gaps-browser.test.mjs",
+    "scripts/test/selection-bar-touch-dock-browser.test.mjs",
 )
 # Most daily suites import it, so a change to it alone does not run them.
 DAILY_COMMON_HARNESS = "scripts/test/activity-log-browser-harness.mjs"

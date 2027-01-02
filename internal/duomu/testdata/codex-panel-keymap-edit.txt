@@ -1,0 +1,13 @@
+  Edit Shortcut
+  Open Agents · Global
+  Current unbound · Default keymap
+  Config `tui.keymap.global.open_agents`
+  Open the shared agent-session overview.
+
+› 1. Set key                           Capture a key for this unbound action.
+  2. Set key chord                     Capture two consecutive keys for this action.
+  –  Remove custom binding (disabled)  No custom root override to remove.
+  3. Back to shortcuts                 Return to the shortcut list.
+
+  Changes write the root `tui.keymap.*` override.
+  enter select · esc back

@@ -193,10 +193,18 @@
       <button type="button" data-quote-copy>${icon("copy")}<span data-i18n="common.copy">${tx("common.copy", "复制")}</span></button><button type="button" class="q-main">${icon("quote")}<span data-i18n="qt.quoteToInput">${tx("qt.quoteToInput", "引用到输入框")}</span></button>`;
     document.body.append(bar);
     let pending = null, gutter = null, timer, committing = false;
-    const hide = () => { pending?.band?.remove(); if (!pending) return; pending = null; bar.hidden = true; changed(); };
+    const coarseMQ = typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : null;
+    const hoverNoneMQ = typeof matchMedia === "function" ? matchMedia("(hover: none)") : null;
+    let lastPointerType = "";
+    const shouldDock = () => {
+      if (lastPointerType === "touch") return true;
+      if (lastPointerType === "mouse") return false;
+      return !!(coarseMQ?.matches || hoverNoneMQ?.matches);
+    };
+    const hide = () => { pending?.band?.remove(); if (!pending) return; pending = null; bar.hidden = true; bar.classList.remove("is-docked"); changed(); };
     function show(sel, cur, band) {
       pending?.band?.remove();
-      pending = { ...sel, cur, band };
+      pending = { ...sel, cur, band, docked: shouldDock() };
       const shortcuts = window.duomuPromptButtons;
       bar.querySelector(".prompt-buttons-selection")?.remove();
       if (shortcuts && promptAction) bar.insertAdjacentHTML("beforeend",
@@ -218,6 +226,17 @@
       const clip = (cur.body.closest("#rv-scroller") || cur.body).getBoundingClientRect();
       if (r.bottom < Math.max(clip.top, 0) || r.top > Math.min(clip.bottom, innerHeight)) { bar.hidden = true; return; }
       bar.hidden = false;
+      const docked = !!pending.docked;
+      bar.classList.toggle("is-docked", docked);
+      if (docked) {
+        const left = Math.max(8, body.left + 8);
+        const right = Math.min(innerWidth - 8, body.right - 8);
+        bar.style.left = Math.round(left) + "px";
+        bar.style.width = Math.max(120, Math.round(right - left)) + "px";
+        bar.style.top = "";
+        return;
+      }
+      bar.style.width = "";
       const x = (Math.max(r.left, body.left) + Math.min(r.right, body.right)) / 2;
       const left = Math.max(8, body.left + 8);
       const right = Math.min(innerWidth, body.right) - bar.offsetWidth - 8;
@@ -246,8 +265,13 @@
     document.addEventListener("scroll", () => { if (!bar.hidden || pending) move(); }, { capture: true, passive: true });
     addEventListener("resize", move);
     document.addEventListener("pointerdown", (e) => {
+      const cur = current();
+      if (e.isPrimary && e.button === 0 && e.pointerType && cur?.body?.contains?.(e.target)) lastPointerType = e.pointerType;
       if (pending && !e.target.closest(".qbar, .qt-row, .qt-menu, .fv-ln")) { gutter = null; hide(); }
     });
+    document.addEventListener("touchstart", (e) => {
+      if (current()?.body?.contains?.(e.target)) lastPointerType = "touch";
+    }, { capture: true, passive: true });
     document.addEventListener("click", (e) => {
       const button = e.target.closest(".fv-ln button");
       const cur = current();

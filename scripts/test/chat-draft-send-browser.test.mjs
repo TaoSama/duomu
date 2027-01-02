@@ -237,7 +237,7 @@ test("only an answer the page knows settles a send; anything else leaves it unkn
       };
     }, { answer, offline });
     await page.click("[data-draft-send]");
-    await page.waitForFunction(() => document.querySelector(".draft-hint")?.textContent.startsWith("不确定有没有发出"), null, { timeout: 5000 }).catch(() => {});
+    await page.waitForFunction(() => document.querySelector(".draft-hint")?.textContent.startsWith("不确定有没有发出"));
     const reads = await page.evaluate(() => {
       hub.offline = false;
       window.dispatchEvent(new Event("online")); // the hub answers again and shows no newer send
@@ -259,6 +259,49 @@ test("only an answer the page knows settles a send; anything else leaves it unkn
     await other.click("[data-draft-send]");
     await waitCard(other, want);
     assert.equal(await other.evaluate(() => hub.calls.length), 1);
+  }
+});
+
+test("coming back online right after a replaced card still reads state and never sends twice", { skip, timeout: 60000 }, async (t) => {
+  const cases = [
+    { name: "empty 204", answer: { status: 204 }, settled: null },
+    { name: "no answer", answer: null, settled: { state: "sent", try: 1, at: new Date().toISOString() } },
+  ];
+  for (const { name, answer, settled } of cases) {
+    const page = await openDraft(t, DESKTOP);
+    await page.evaluate(({ answer, settled }) => {
+      const card0 = document.querySelector("[data-draft-open]");
+      hub.reply = () => {
+        if (settled) hub.set({ send: settled });
+        hub.offline = true;
+        if (!answer) throw new TypeError("Failed to fetch");
+        return new Response(null, { status: answer.status });
+      };
+      // Fire online in the redraw's microtask, before IntersectionObserver reports the new element.
+      const mo = new MutationObserver(() => {
+        if (!document.querySelector(".draft-hint")?.textContent.startsWith("不确定有没有发出")) return;
+        mo.disconnect();
+        hub.replaced = document.querySelector("[data-draft-open]") !== card0;
+        hub.before = hub.reads;
+        hub.offline = false;
+        window.dispatchEvent(new Event("online"));
+      });
+      mo.observe(document.querySelector("#super-thread"), { childList: true, subtree: true });
+    }, { answer, settled });
+    await page.click("[data-draft-send]");
+    await page.waitForFunction(() => hub.before !== undefined && hub.reads > hub.before);
+    await page.waitForFunction(() => !document.querySelector('.msg[data-id="e990001"]'));
+    await page.evaluate(() => hub.show());
+    if (settled) await waitCard(page, ".settled-pill");
+    const shown = await card(page);
+    const meta = await page.evaluate(() => ({ replaced: hub.replaced, calls: hub.calls.length }));
+    assert.deepEqual(meta, { replaced: true, calls: 1 }, name);
+    if (settled) assert.deepEqual([shown.pill, shown.button, shown.hint], ["已发送", undefined, undefined], name);
+    else {
+      assert.match(shown.hint || "", /^不确定有没有发出/, name);
+      assert.deepEqual([shown.button, shown.pill], [undefined, undefined], name);
+    }
+    await page.close();
   }
 });
 

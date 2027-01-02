@@ -1,0 +1,11 @@
+  Plugins
+  Browse plugins from available marketplaces.
+  Installed 0 of 12 available plugins.
+
+  [All Plugins]  Installed (0)  OpenAI Curated  Workspace
+
+  Type to search plugins
+› [-] Example Plugin  Available   Press Enter to install or view plugin details.
+  [-] Build Web Apps  Available · OpenAI Curated
+
+  space enable/disable · ←/→ select marketplace · enter view details · esc close

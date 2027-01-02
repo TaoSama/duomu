@@ -1,0 +1,9 @@
+• sample previous reply
+
+
+  PreToolUse hooks
+  Turn hooks on or off. Your changes are saved automatically.
+
+  No hooks installed for this event.
+
+  Press esc to go back

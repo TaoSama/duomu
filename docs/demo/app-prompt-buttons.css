@@ -330,7 +330,18 @@ body:not(.icon-tips) .prompt-buttons [data-prompt-button][data-prompt-tip]:focus
   .prompt-buttons [data-prompt-button].has-label { max-width: min(124px, 44vw); }
   .prompt-btn-ctx-menu .menu-item { min-height: 44px; }
 }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+:root:not(.prompt-buttons-off) .chat-quote-bar.is-docked button {
+  width: var(--icon-btn-h);
+  padding-inline: 0;
+  justify-content: center;
+}
+:root:not(.prompt-buttons-off) .chat-quote-bar.is-docked button span { display: none; }
+:root:not(.prompt-buttons-off) .chat-quote-bar.is-docked,
+.chat-quote-bar.is-docked .prompt-buttons { gap: 0; }
+.chat-quote-bar.is-docked .prompt-buttons::before { margin-inline: 0; }
+:root:not(.prompt-buttons-off) .qbar.is-docked:not(.chat-quote-bar):has(.prompt-buttons-selection) { flex-wrap: wrap; }
+.qbar.prompt-inbox-selection.is-docked { bottom: var(--prompt-inbox-bottom, 8px); justify-content: center; }
+@media (max-width: 760px) {
   :root:not(.prompt-buttons-off) .chat-quote-bar button {
     width: var(--icon-btn-h);
     padding-inline: 0;
@@ -339,7 +350,5 @@ body:not(.icon-tips) .prompt-buttons [data-prompt-button][data-prompt-tip]:focus
   :root:not(.prompt-buttons-off) .chat-quote-bar button span { display: none; }
   :root:not(.prompt-buttons-off) .chat-quote-bar, .chat-quote-bar .prompt-buttons { gap: 0; }
   .chat-quote-bar .prompt-buttons::before { margin-inline: 0; }
-  .chat-quote-above::before { height: var(--prompt-quote-space, 56px); }
   :root:not(.prompt-buttons-off) .qbar:not(.chat-quote-bar):has(.prompt-buttons-selection) { flex-wrap: wrap; }
-  .qbar.prompt-inbox-selection { bottom: var(--prompt-inbox-bottom, 8px); justify-content: center; }
 }

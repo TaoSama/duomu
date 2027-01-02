@@ -204,10 +204,11 @@ test("bookmarks keep the mobile short label and scope 44px to touch breakpoints"
   assert.deepEqual(violations, []);
   assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b|\brgba?\s*\(|\bhsla?\s*\(/, "no color literals in app-bookmarks.css");
   assert.doesNotMatch(css, /\.qbar\.chat-quote-bar\b/, "must not override native quote bar container or sibling buttons");
+  // Short bookmark label applies whenever the selection bar is docked (any touch width).
+  assert.match(css, /\.chat-quote-bar\.is-docked button\[data-bm-selection\] \.bm-sel-long \{ display: none; \}/);
+  assert.match(css, /\.chat-quote-bar\.is-docked button\[data-bm-selection\] \.bm-sel-short \{ display: inline; \}/);
   // Ensure mobile topic pill height: 28px is not overwritten by a duplicate 24px rule inside mobile media query.
   const mobileBlock = css.slice(css.indexOf("@media (max-width: 760px)"));
-  assert.match(mobileBlock, /button\[data-bm-selection\] \.bm-sel-long \{ display: none; \}/);
-  assert.match(mobileBlock, /button\[data-bm-selection\] \.bm-sel-short \{ display: inline; \}/);
   assert.match(mobileBlock, /button\.ptx-pill\.bm-topic-btn \{ max-width: 148px; height: var\(--chip-compact-h\); position: relative; \}/);
   assert.doesNotMatch(mobileBlock, /height:\s*24px/);
 });

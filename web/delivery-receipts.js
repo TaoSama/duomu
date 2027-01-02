@@ -65,7 +65,8 @@
     const act = (action, text, attrs = "", trig = "") => button(esc, action, text, id, attrs, trig);
     const at = r.finished || r.started || r.received || e.at;
     let extra = act("detail", time(at), `class="receipt-time" aria-label="${esc(tx("rcpt.detailAria", "投递详情"))}"`);
-    const reason = r.reason ? `<span class="receipt-reason">${esc(r.reason)}</span>` : "";
+    const reasonText = r.reason ? (globalThis.DuomuI18n?.localizeServerText?.(r.reason) ?? r.reason) : "";
+    const reason = reasonText ? `<span class="receipt-reason">${esc(reasonText)}</span>` : "";
     if (r.state === "unknown") {
       extra = (href ? act("check", esc(tx("rcpt.checkSession", "去会话核对"))) : "") + act("detail", esc(tx("rcpt.detail", "详情")));
     } else if (r.state === "failed") {
@@ -94,8 +95,9 @@
     const unknown = r.state === "unknown", failed = r.state === "failed";
     const step = (label, at) => [at ? "ok" : "skip", label, at];
     const reached = r.submitted || r.confirmed;
+    const reasonText = r.reason ? (globalThis.DuomuI18n?.localizeServerText?.(r.reason) ?? r.reason) : "";
     const readBack = r.confirmed ? step(tx("rcpt.readBackOk", "回读：在会话里找到了这条消息"), r.confirmed)
-      : unknown || failed ? [unknown ? "warn" : "bad", unknown && r.started ? tx("rcpt.readBackPrefix", "回读：{reason}", { reason: r.reason }) : r.reason, r.finished]
+      : unknown || failed ? [unknown ? "warn" : "bad", unknown && r.started ? tx("rcpt.readBackPrefix", "回读：{reason}", { reason: reasonText }) : reasonText, r.finished]
       : step(tx("rcpt.readBackWait", "回读确认"));
     // Surface which evidence gate refused the attempt so an "unknown" receipt
     // is diagnosable instead of only carrying a generic sentence. The screen

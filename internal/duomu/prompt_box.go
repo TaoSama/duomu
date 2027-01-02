@@ -125,6 +125,16 @@ func (sp *Super) sendRecoveryEnter(ctx context.Context, target, pane, kind, id s
 		return
 	}
 	checkCtx, cancelCheck := context.WithTimeout(ctx, min(recoveryCheckWait, remaining))
+	if externalKinds[kind] == "codex" {
+		release, _, lockErr := sp.s.herdr.lockCodexPane(checkCtx, pane)
+		if lockErr != nil {
+			cancelCheck()
+			log.Printf("receipt %s: pane lock failed before recovery enter on %s: %v", id, pane, lockErr)
+			sp.releaseEnterClaim(target, id, until)
+			return
+		}
+		defer release()
+	}
 	var info struct {
 		Agent Agent `json:"agent"`
 	}
@@ -147,6 +157,11 @@ func (sp *Super) sendRecoveryEnter(ctx context.Context, target, pane, kind, id s
 		return
 	}
 	stillUnsent := func(screen string) bool {
+		if externalKinds[kind] == "codex" {
+			if pk, _ := detectCodexPanel(screen); pk != codexPanelNone {
+				return false
+			}
+		}
 		return !screenAsks(screen) && !receiptOnScreen(screen, kind, id) && pendingReadBackUnsent(screen, kind, id)
 	}
 	if !stillUnsent(res.Text) {
@@ -211,6 +226,10 @@ func promptProbe(text, screen string) string {
 // reports the agent idle the terminal is ready, so paste into the pane and
 // press enter instead.
 func (h *Herdr) submit(ctx context.Context, target, pane, text string) error {
+	return h.submitWithGuard(ctx, target, pane, text, "", false)
+}
+
+func (h *Herdr) submitWithGuard(ctx context.Context, target, pane, text, probe string, guarded bool) error {
 	ctx = forAgent(ctx, pane)
 	err := h.writePane(ctx, pane, func() error {
 		return h.Call(ctx, "agent.prompt", map[string]any{"target": target, "text": text}, nil)
@@ -229,11 +248,31 @@ func (h *Herdr) submit(ctx context.Context, target, pane, text string) error {
 	}
 	var info struct {
 		Agent struct {
-			Status string `json:"agent_status"`
+			Kind   *string `json:"agent"`
+			Status string  `json:"agent_status"`
 		} `json:"agent"`
 	}
 	if h.Call(ctx, "agent.get", map[string]any{"target": pane}, &info) != nil {
 		return err
+	}
+	// When called from Prompt (guarded) for Codex, re-read under
+	// lockCodexPane right before fallback paste and again before Enter.
+	if guarded && externalKinds[deref(info.Agent.Kind)] == "codex" {
+		fresh, _, seen, _, guardErr := h.readGuardedCodexLocked(ctx, pane, probe, true, true)
+		if guardErr != nil {
+			return guardErr
+		}
+		if !seen {
+			return err
+		}
+		switch fresh.status {
+		case "idle", "done":
+			return h.pasteCodexLocked(ctx, pane, text, probe, fresh)
+		case "working", "blocked":
+			return &HerdrError{Code: "agent_blocked", Message: "agent is " + fresh.status}
+		default:
+			return err
+		}
 	}
 	switch info.Agent.Status {
 	case "idle", "done":

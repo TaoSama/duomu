@@ -488,6 +488,11 @@ func (h *Herdr) closeCodexModelPicker(ctx context.Context, pane string) {
 // receipt ("Model changed to ...") so submission is never mistaken for
 // application when Codex drops or rejects the switch.
 func (h *Herdr) switchCodexModel(ctx context.Context, pane, model, effort string) (string, string, error) {
+	release, _, err := h.lockCodexPane(ctx, pane)
+	if err != nil {
+		return "", "", err
+	}
+	defer release()
 	cmd := "/model " + model
 	if effort != "" {
 		cmd += " --reasoning=" + effort

@@ -1,0 +1,8 @@
+  Select Model and Effort
+  Access legacy models by running codex -m <model_name> or in your config.toml
+
+› 1. gpt-5.4 (current)  Our most capable and intuitive model.
+  2. gpt-5.4-mini       Fast, go-to model for coding and everyday work.
+  3. gpt-5.3-codex      Older generation workhorse model.
+
+  Press enter to confirm or esc to go back

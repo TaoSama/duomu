@@ -338,6 +338,306 @@ func TestCodexQueuePreview(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("real captured Codex screens with shift-left and other key hints across wide and narrow widths", func(t *testing.T) {
+		// Replayed from real Codex CLI captures (100/32/26/24/20/16 cols) with invented text.
+		cases := []struct {
+			name   string
+			screen string
+			want   []string
+		}{
+			{
+				name: "captured wide screen with compact shift+left hint",
+				screen: strings.Join([]string{
+					"• Working (4s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close",
+					"",
+					"• Messages to be submitted after next tool call (press esc to interrupt and send immediately)",
+					"  ↳ check the staging logs next",
+					"",
+					"• Queued follow-up inputs",
+					"  ↳ summarize the retry counts",
+					"  ↳ verify dark theme spacing",
+					"    shift+← edit last queued message",
+					"",
+					"› Ask Codex to do anything",
+					"",
+					"  gpt-5 · Context 0% used",
+				}, "\n"),
+				want: []string{
+					"check the staging logs next",
+					"summarize the retry counts",
+					"verify dark theme spacing",
+				},
+			},
+			{
+				name: "captured wide screen with spaced shift + left hint",
+				screen: strings.Join([]string{
+					"• Working (4s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close",
+					"",
+					"• Messages to be submitted after next tool call (press esc to interrupt and send immediately)",
+					"  ↳ alpha steering item",
+					"",
+					"• Queued follow-up inputs",
+					"  ↳ beta follow-up item",
+					"  ↳ gamma follow-up item",
+					"    shift + ← edit last queued message",
+					"",
+					"› Ask Codex to do anything",
+					"",
+					"  gpt-5 · Context 0% used",
+				}, "\n"),
+				want: []string{
+					"alpha steering item",
+					"beta follow-up item",
+					"gamma follow-up item",
+				},
+			},
+			{
+				name: "captured 32-col terminal clips hint mid-word",
+				screen: strings.Join([]string{
+					"• Working (5s • esc to interrup…",
+					"",
+					"• Queued follow-up inputs",
+					"  ↳ beta follow-up item",
+					"  ↳ gamma follow-up item",
+					"    shift + ← edit last queued m",
+					"",
+					"› Ask Codex to do anything",
+					"",
+					"  gpt-5 · Context 0% used",
+				}, "\n"),
+				want: []string{
+					"beta follow-up item",
+					"gamma follow-up item",
+				},
+			},
+			{
+				name: "captured 26-col terminal clips hint mid-word",
+				screen: strings.Join([]string{
+					"• Working (6s • esc to in…",
+					"",
+					"• Queued follow-up inputs",
+					"  ↳ beta follow-up item",
+					"  ↳ gamma follow-up item",
+					"    shift + ← edit last qu",
+					"",
+					"› Ask Codex to do anythin",
+				}, "\n"),
+				want: []string{
+					"beta follow-up item",
+					"gamma follow-up item",
+				},
+			},
+			{
+				name: "captured 20-col terminal clips hint to edit l",
+				screen: strings.Join([]string{
+					"• Working (6s • esc…",
+					"",
+					"• Queued follow-up",
+					"  inputs",
+					"  ↳ beta follow-up",
+					"    item",
+					"  ↳ gamma follow-up",
+					"    item",
+					"    shift + ← edit l",
+					"",
+					"› Ask Codex to do a",
+				}, "\n"),
+				want: []string{
+					"beta follow-up\nitem",
+					"gamma follow-up\nitem",
+				},
+			},
+			{
+				name: "captured 16-col terminal clips hint while keeping wrapped shift+left inside human text",
+				screen: strings.Join([]string{
+					"• Working (4s •…",
+					"",
+					"• Queued follow-",
+					"  up inputs",
+					"  ↳ please check",
+					"    shift+← edit",
+					"    last queued",
+					"    …",
+					"    shift + ← ed",
+					"",
+					"› Ask Codex to",
+				}, "\n"),
+				want: []string{
+					"please check\nshift+← edit\nlast queued\n…",
+				},
+			},
+			{
+				name: "narrow terminal wraps hint onto two lines",
+				screen: strings.Join([]string{
+					"• Working (5s • esc to inter…",
+					"",
+					"• Queued follow-up inputs",
+					"  ↳ check metrics after run",
+					"    shift+← edit last queued",
+					"    message",
+					"",
+					"› Ask Codex to do anything",
+				}, "\n"),
+				want: []string{"check metrics after run"},
+			},
+			{
+				name: "other key bindings",
+				screen: strings.Join([]string{
+					"• Working (4s • esc to interrupt)",
+					"",
+					"• Queued follow-up inputs",
+					"  ↳ symbol shift hint item",
+					"    ⇧← edit last queued message",
+					"",
+					"› Ask Codex to do anything",
+				}, "\n"),
+				want: []string{"symbol shift hint item"},
+			},
+			{
+				name: "custom ctrl+shift keymap hint",
+				screen: strings.Join([]string{
+					"• Working (4s • esc to interrupt)",
+					"",
+					"• Queued follow-up inputs",
+					"  ↳ custom keymap item",
+					"    ctrl + shift + e edit last queued message",
+					"",
+					"› Ask Codex to do anything",
+				}, "\n"),
+				want: []string{"custom keymap item"},
+			},
+			{
+				name: "ellipsis clipped hint",
+				screen: strings.Join([]string{
+					"• Working (4s • esc to interrupt)",
+					"",
+					"• Queued follow-up inputs",
+					"  ↳ ellipsis hint item",
+					"    ⌥↑ edit last queued…",
+					"",
+					"› Ask Codex to do anything",
+				}, "\n"),
+				want: []string{"ellipsis hint item"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := codexQueuePreview(tc.screen); !slices.Equal(got, tc.want) {
+					t.Fatalf("codexQueuePreview() = %q, want %q", got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("human messages containing hint words stay whole", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			screen string
+			want   []string
+		}{
+			{
+				name: "single-line message is literally the hint text",
+				screen: strings.Join([]string{
+					"• Working (4s • esc to interrupt)",
+					"",
+					"• Queued follow-up inputs",
+					"  ↳ shift+← edit last queued message",
+					"    shift+← edit last queued message",
+					"",
+					"› Ask Codex to do anything",
+				}, "\n"),
+				want: []string{"shift+← edit last queued message"},
+			},
+			{
+				name: "last multiline message ends with literal hint line above Codex footer",
+				screen: strings.Join([]string{
+					"• Working (4s • esc to interrupt)",
+					"",
+					"• Queued follow-up inputs",
+					"  ↳ Please inspect this footer text:",
+					"    shift+← edit last queued message",
+					"    shift+← edit last queued message",
+					"",
+					"› Ask Codex to do anything",
+				}, "\n"),
+				want: []string{"Please inspect this footer text:\nshift+← edit last queued message"},
+			},
+			{
+				name: "earlier multiline message contains literal hint line",
+				screen: strings.Join([]string{
+					"• Working (4s • esc to interrupt)",
+					"",
+					"• Queued follow-up inputs",
+					"  ↳ Check this line:",
+					"    shift+← edit last queued message",
+					"  ↳ And old hint:",
+					"    alt + ↑ edit last queued message",
+					"  ↳ Third queued item",
+					"    shift+← edit last queued message",
+					"",
+					"› Ask Codex to do anything",
+				}, "\n"),
+				want: []string{
+					"Check this line:\nshift+← edit last queued message",
+					"And old hint:\nalt + ↑ edit last queued message",
+					"Third queued item",
+				},
+			},
+			{
+				name: "prose mentioning edit last queued message without key binding stays whole",
+				screen: strings.Join([]string{
+					"• Working (4s • esc to interrupt)",
+					"",
+					"• Messages to be submitted after next tool call (press esc to interrupt and send immediately)",
+					"  ↳ Why does the UI show:",
+					"    edit last queued message",
+					"",
+					"› Ask Codex to do anything",
+				}, "\n"),
+				want: []string{"Why does the UI show:\nedit last queued message"},
+			},
+			{
+				name: "wide terminal continuation with short prefix or extra words is not mistaken for clipped hint",
+				screen: strings.Join([]string{
+					"• Working (4s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close",
+					"",
+					"• Messages to be submitted after next tool call (press esc to interrupt and send immediately)",
+					"  ↳ Check this short note:",
+					"    shift+← ed",
+					"  ↳ And this sentence:",
+					"    shift+← edit last queued message leaked into chat",
+					"",
+					"› Ask Codex to do anything",
+				}, "\n"),
+				want: []string{
+					"Check this short note:\nshift+← ed",
+					"And this sentence:\nshift+← edit last queued message leaked into chat",
+				},
+			},
+			{
+				name: "wide terminal two-line human message is not mistaken for wrapped hint",
+				screen: strings.Join([]string{
+					"• Working (4s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close",
+					"",
+					"• Messages to be submitted after next tool call (press esc to interrupt and send immediately)",
+					"  ↳ First line",
+					"    shift+← edit last queued",
+					"    message",
+					"",
+					"› Ask Codex to do anything",
+				}, "\n"),
+				want: []string{"First line\nshift+← edit last queued\nmessage"},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := codexQueuePreview(tc.screen); !slices.Equal(got, tc.want) {
+					t.Fatalf("codexQueuePreview() = %q, want %q", got, tc.want)
+				}
+			})
+		}
+	})
 }
 
 func TestAgyMultiSelectApproval(t *testing.T) {

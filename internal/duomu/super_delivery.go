@@ -742,6 +742,8 @@ func (sp *Super) deliverBatch(ctx context.Context, target string, list []*Trigge
 			} else {
 				stopActivity = sp.deliveryRejectedLocked(target, pane, list, he.Message)
 			}
+		case he != nil && isCodexPanelBlockedCode(he.Code):
+			sp.finishDeliveryLocked(target, list, false, he.Message)
 		case he != nil && he.Code == "prompt_unconfirmed":
 			reason := he.Message
 			evidence.RejectClass = rejectClassForPrompt(reason, baseline)

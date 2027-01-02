@@ -1,0 +1,28 @@
+ Resume a previous session
+
+ Type to search                             Filter: [Cwd] All    Status: [Active] Archived    Sort: [Updated] Created
+
+  ❯ 4s ago      Fix build script
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────── 1 / 1 · 100% ─
+ enter resume   ctrl+a archive   esc new   ctrl+c quit   tab focus   ←/→ option
+ ctrl+o comfy   ctrl+t preview   ctrl+e exp   ↑/↓ browse

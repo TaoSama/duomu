@@ -61,21 +61,15 @@ html #app #v-duomu.is-focus-read #super-composer > :not(#super-jump):not(#focus-
   background: var(--bg-2);
   color: var(--fg);
 }
-#super-composer > .cbox > .prompt-buttons-dock,
-#super-composer > .cbox > #super-topic-draft:not([hidden]) {
+/* Hide enter icon and release all reserved space whenever any top-of-composer bar/tray occupies .cbox */
+#super-composer > .cbox:has(> :is(.topic-draft, .re-draft, .opt-link-bar, .qd, .files, .pastes, .composer-queue-bar, .prompt-placeholder-bar):not([hidden], :empty)) > #focus-composer-btn {
+  display: none;
+}
+#super-composer > .cbox:not(:has(> :is(.topic-draft, .re-draft, .opt-link-bar, .qd, .files, .pastes, .composer-queue-bar, .prompt-placeholder-bar):not([hidden], :empty))) > .prompt-buttons-dock {
   padding-inline-end: 44px;
 }
-/* Reserve inner right clearance on top inset bars without shifting their outer box inset */
-#super-composer > .cbox:not(:has(> #super-topic-draft:not([hidden]))) > :is(#re-draft, #opt-link-bar, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]),
-#super-composer > .cbox:not(:has(> #super-topic-draft:not([hidden]))) > .qd:not([hidden]) > .qd-head {
-  padding-inline-end: 40px;
-}
-#super-composer > .cbox:not(:has(> .prompt-buttons-dock:not(:empty))) > :is(.files, .pastes):not([hidden]),
-:root.prompt-buttons-off #super-composer > .cbox > :is(.files, .pastes):not([hidden]) {
-  padding-inline-end: 44px;
-}
-#super-composer > .cbox:not(:has(> .prompt-buttons-dock:not(:empty))):not(:has(> :is(#super-topic-draft, #re-draft, #opt-link-bar, .files, .pastes, .qd, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]))) > .composer-editor :is(#super-input, .composer-link-preview),
-:root.prompt-buttons-off #super-composer > .cbox:not(:has(> :is(#super-topic-draft, #re-draft, #opt-link-bar, .files, .pastes, .qd, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]))) > .composer-editor :is(#super-input, .composer-link-preview) {
+#super-composer > .cbox:not(:has(> .prompt-buttons-dock:not(:empty))):not(:has(> :is(.topic-draft, .re-draft, .opt-link-bar, .qd, .files, .pastes, .composer-queue-bar, .prompt-placeholder-bar):not([hidden], :empty))) > .composer-editor :is(#super-input, .composer-link-preview),
+:root.prompt-buttons-off #super-composer > .cbox:not(:has(> :is(.topic-draft, .re-draft, .opt-link-bar, .qd, .files, .pastes, .composer-queue-bar, .prompt-placeholder-bar):not([hidden], :empty))) > .composer-editor :is(#super-input, .composer-link-preview) {
   padding-inline-end: 44px;
 }
 
@@ -89,19 +83,19 @@ html #app #v-duomu.is-focus-read #super-composer > :not(#super-jump):not(#focus-
   }
 }
 
-/* Short narrow-landscape non-coarse: reserve editor right padding */
+/* Short narrow-landscape non-coarse: reserve editor right padding only when enter icon is shown */
 @media (max-height: 480px) and (not (pointer: coarse)) {
-  body.mob-5tab #super-composer > .cbox > .composer-editor :is(textarea, .composer-link-preview) {
+  body.mob-5tab #super-composer > .cbox:not(:has(> :is(.topic-draft, .re-draft, .opt-link-bar, .qd, .files, .pastes, .composer-queue-bar, .prompt-placeholder-bar):not([hidden], :empty))) > .composer-editor :is(#super-input, .composer-link-preview) {
     padding-inline-end: 44px;
   }
-  body.mob-5tab #super-composer > .cbox > .prompt-buttons-dock {
+  body.mob-5tab #super-composer > .cbox:not(:has(> :is(.topic-draft, .re-draft, .opt-link-bar, .qd, .files, .pastes, .composer-queue-bar, .prompt-placeholder-bar):not([hidden], :empty))) > .prompt-buttons-dock {
     padding-inline-end: 0;
   }
 }
 
 /* Coarse touch phone landscape: inline between textarea and .cbar at rest, top-right when writing */
 @media (min-width: 560px) and (max-width: 1000px) and (max-height: 500px) and (pointer: coarse) {
-  #super-composer:not(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > .prompt-buttons-dock {
+  #super-composer:not(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox:not(:has(> :is(.topic-draft, .re-draft, .opt-link-bar, .qd, .files, .pastes, .composer-queue-bar, .prompt-placeholder-bar):not([hidden], :empty))) > .prompt-buttons-dock {
     padding-inline-end: 0;
   }
   #super-composer:not(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > .composer-editor :is(#super-input, .composer-link-preview) {
@@ -116,10 +110,10 @@ html #app #v-duomu.is-focus-read #super-composer > :not(#super-jump):not(#focus-
     --hit-inset-x: calc((var(--icon-btn-h) - var(--hit-min)) / 2);
     --hit-need-y: calc((var(--icon-btn-h) - var(--hit-min)) / 2);
   }
-  #super-composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > .prompt-buttons-dock {
+  #super-composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox:not(:has(> :is(.topic-draft, .re-draft, .opt-link-bar, .qd, .files, .pastes, .composer-queue-bar, .prompt-placeholder-bar):not([hidden], :empty))) > .prompt-buttons-dock {
     padding-inline-end: 0;
   }
-  #super-composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > .composer-editor :is(#super-input, .composer-link-preview) {
+  #super-composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox:not(:has(> :is(.topic-draft, .re-draft, .opt-link-bar, .qd, .files, .pastes, .composer-queue-bar, .prompt-placeholder-bar):not([hidden], :empty))) > .composer-editor :is(#super-input, .composer-link-preview) {
     padding-inline-end: 44px;
   }
   #super-composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > #focus-composer-btn {
@@ -130,7 +124,7 @@ html #app #v-duomu.is-focus-read #super-composer > :not(#super-jump):not(#focus-
     --hit-need-y: calc((var(--icon-btn-h) - var(--hit-min)) / 2);
   }
   @media (max-height: 140px) {
-    html.kb-open #super-composer > .cbox > .composer-editor :is(textarea, .composer-link-preview) {
+    html.kb-open #super-composer > .cbox > .composer-editor :is(#super-input, .composer-link-preview) {
       padding-inline-end: 8px;
     }
     html.kb-open #super-composer > .cbox > #focus-composer-btn {
@@ -224,6 +218,21 @@ html #app #v-duomu.is-focus-read #super-composer > :not(#super-jump):not(#focus-
   }
   #v-duomu.is-focus-read #super-jump {
     bottom: 14px;
+  }
+}
+
+/* Lift #super-jump above the touch-docked selection bar while composer is hidden */
+#v-duomu.is-focus-read #super-composer.chat-quote-focus-dock > #super-jump {
+  bottom: calc(10px + var(--safe-b, env(safe-area-inset-bottom)) + var(--focus-quote-lift, 48px));
+}
+@media (max-width: 559.98px), (max-width: 599.98px) and (min-height: 500.02px) {
+  body.mob-5tab #v-duomu.is-focus-read #super-composer.chat-quote-focus-dock > #super-jump {
+    bottom: calc(10px + var(--focus-quote-lift, 48px));
+  }
+}
+@media (min-width: 1025px) {
+  #v-duomu.is-focus-read #super-composer.chat-quote-focus-dock > #super-jump {
+    bottom: calc(14px + var(--focus-quote-lift, 48px));
   }
 }
 

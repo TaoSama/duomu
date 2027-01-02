@@ -180,6 +180,21 @@
     if (partialRetry) {
       return `Switched to ${partialRetry[1]} to retry pending confirmed actions only (${localizeConfirmCounts(partialRetry[2])}): ${localizeConfirmItems(partialRetry[3])}`;
     }
+    const deliverFail = s.match(/^没能把消息送进 (.+?) 的终端（([^）]+)）(「[^」]*」)?：([^\n]+)(\n[\s\S]*)?$/);
+    if (deliverFail) {
+      const [, who, meta, preview = "", reason, rest = ""] = deliverFail;
+      const metaEn = meta
+        .replace(/^已自动重试 (\d+) 次，/, "retried $1×, ")
+        .replace(/^共 (\d+) 条，已自动重试，涵盖 /, "$1 messages, retried, ")
+        .replace(/^共 (\d+) 条，涵盖 /, "$1 messages, ")
+        .replace(/、/g, ", ");
+      const prevEn = preview ? ` ${preview.replace(/^「/, "“").replace(/」$/, "”")}` : "";
+      const restEn = rest
+        ? rest.replace(/^(- #[^\s「：]+)(「[^」]*」)?：(.+)$/gm, (_, id, p = "", r) =>
+          `${id}${p ? ` ${p.replace(/^「/, "“").replace(/」$/, "”")}` : ""}: ${localizeServerText(r)}`)
+        : "";
+      return `Could not deliver to ${who}'s terminal (${metaEn})${prevEn}: ${localizeServerText(reason)}${restEn}`;
+    }
     return localizeRouterSyncText(s);
   }
 
@@ -320,8 +335,18 @@
       "生成未完成（达到长度上限被截断），请重试或缩短输入后继续": "Response cut off at output token limit — try again or shorten the input",
       "生成未完成（内容触发安全策略被截断）": "Response cut off by safety filter",
       "生成未完成（模型异常中止）": "Response cut off before completion",
+      "Codex 正在会话恢复列表，请先在终端里选择要恢复的会话": "Codex is on the resume-session list — pick a session in the terminal first",
+      "Codex 终端当前被面板挡住且未能自动关闭，请先在终端关闭后再发": "A Codex panel is covering the input and could not be closed automatically — close it in the terminal and try again",
+      "Codex 终端正打开输入面板，未自动关闭，请先在终端关闭后再发": "Codex has an input panel open — close it in the terminal first before sending",
+      "Codex 终端输入框里已有未发送的草稿，已保留草稿未发送，请先在终端处理": "Codex already has an unsent draft in the terminal input — draft was kept and nothing was sent",
     };
     if (Object.prototype.hasOwnProperty.call(map, raw)) return map[raw];
+    const codexPrefix = raw.match(/^(?:codex_resume_picker|codex_panel_open|codex_panel_manual|codex_draft_present):\s*(.+)$/);
+    if (codexPrefix) return localizeServerText(codexPrefix[1]);
+    const codexOpenPanel = raw.match(/^Codex 终端当前被 (.+?) 面板挡住且未能自动关闭，请先在终端关闭后再发$/);
+    if (codexOpenPanel) return `Codex has the ${codexOpenPanel[1]} panel covering the input and could not close it automatically — close it in the terminal and try again`;
+    const codexManualPanel = raw.match(/^Codex 终端正打开 (.+?) 面板，未自动关闭，请先在终端关闭后再发$/);
+    if (codexManualPanel) return `Codex has the ${codexManualPanel[1]} panel open — close it in the terminal first before sending`;
     const truncatedStop = raw.match(/^生成未完成（模型异常中止：([^）]+)）$/);
     if (truncatedStop) return `Response cut off (stopped with ${truncatedStop[1]})`;
     const allFailed = raw.match(/^主通道及\s*(\d+)\s*个备用通道均失败[（(](.+)[）)]$/);

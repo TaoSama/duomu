@@ -109,8 +109,9 @@ type Herdr struct {
 	askProbing map[string]bool          // pane → async blocked refresh in flight
 	compactChk map[string]compactCheck  // pane → recent clean compaction check for working panes
 	reading    map[string]*inflightRead // pane → in-flight detection/text/0 read
-	unfolded   map[string]time.Time     // pane → when Codex's queued question was last opened
-	nowFn      func() time.Time         // test clock; nil uses time.Now
+	unfolded       map[string]time.Time     // pane → when Codex's queued question was last opened
+	modelSwitching map[string]chan struct{} // pane → in-flight Codex /model switch barrier
+	nowFn          func() time.Time         // test clock; nil uses time.Now
 
 	writeLocks sync.Map // pane → *paneRWLock: checked writes hold it alone, others share it (writePane)
 
