@@ -22,6 +22,10 @@ FEED_TYPES = {"inbox": 1, "done": 2}
 RATE_LIMITED = 429
 
 
+def _temporary(status):
+    return status is not None and (status in (0, 408, RATE_LIMITED) or 500 <= status < 600)
+
+
 def _failure(exc):
     """The gateway status behind a failed pull (0: no answer, None: unrelated to transport) and the wait it asked for."""
     while exc is not None:
@@ -278,8 +282,7 @@ class DocFeed:
         """Why the last scan stopped short, for the caller's retry: a refused sign-in outweighs a temporary failure."""
         if any(status in (401, 403) for status, _ in self.failures):
             return "denied", ""
-        waits = [wait for status, wait in self.failures
-                 if status is not None and (status in (0, 408, RATE_LIMITED) or status >= 500)]
+        waits = [wait for status, wait in self.failures if _temporary(status)]
         return ("fetch", max(waits)) if waits else ("incomplete", "")
 
     def scan(self, receive, state, save, stop):
@@ -318,8 +321,9 @@ class DocFeed:
             try:
                 feeds, messages, next_cursor = self._page(client, feed_type, cursor)
             except (OSError, peer.Error, ValueError) as exc:
-                # Feishu may have refused a stale cursor; unreachable or rate limited, keep it for the retry.
-                if not cursor or restarted or _failure(exc)[0] in (0, RATE_LIMITED):
+                status = _failure(exc)[0]
+                # Keep the cursor across temporary failures and refused sign-ins; otherwise retry once from the head.
+                if not cursor or restarted or _temporary(status) or status in (401, 403):
                     raise
                 if stop.is_set() or client is not self.backend.client:
                     return False
