@@ -419,6 +419,7 @@ type haManager struct {
 	bootLoadErr                   string
 	loadWarnings                  []string
 	installed                     *HAInstalledReceipt
+	provenEpoch                   uint64 // monotonic highest generation proven locally or from a verified peer
 	lastOp                        *HALastOp
 	lastClaimAt                   time.Time
 	lastClaimBoot                 time.Duration

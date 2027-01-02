@@ -58,9 +58,12 @@ func (m *haManager) dropOwner(primary haOwner) error {
 	if owner != nil && owner.ID != "" && owner.ID != primary.ID {
 		return haOwnedError{owner.Name}
 	}
+	prevProven := m.provenEpoch
 	m.cfg.Owner = &haOwner{}
+	m.provenEpoch = m.cfg.Lease.Epoch
 	if err := m.saveConfigLocked(); err != nil {
 		m.cfg.Owner = owner
+		m.provenEpoch = prevProven
 		return fmt.Errorf("save the state: %w", err)
 	}
 	m.claim.id = randomToken()

@@ -74,11 +74,12 @@ func isFailbackDemotedPending(p *HATransition) bool {
 }
 
 // minProvenPeerEpoch returns the highest generation this hub has already
-// served, promoted to, confirmed peer demotion at, or installed during
-// failback. A hub never takes over data from a peer older than this floor and
-// never clears its pending record until the peer proves a generation >= floor.
-func minProvenPeerEpoch(lease HALease, pending *HATransition) uint64 {
-	floor := lease.Epoch
+// served, promoted to, confirmed peer demotion at, installed during failback,
+// or persisted in provenEpoch across undo/restart/retry. A hub never takes
+// over data from a peer older than this floor and never clears its pending
+// record until the peer proves a generation >= floor.
+func minProvenPeerEpoch(lease HALease, pending *HATransition, provenEpoch uint64) uint64 {
+	floor := max(lease.Epoch, provenEpoch)
 	if pending != nil && pending.Epoch > floor {
 		if pending.Action != "failback" || isFailbackDemotedPending(pending) {
 			floor = pending.Epoch
@@ -95,12 +96,12 @@ func minProvenPeerEpoch(lease HALease, pending *HATransition) uint64 {
 // peer answering standby at a lower epoch cannot prove it never promoted and
 // rolled back, so every caller gets haNextNone ("unknown, needs the manual
 // isolation check"). Likewise, a peer older than minProvenPeerEpoch (already
-// served or installed) is always rejected with haNextNone.
-func nextOfSwitch(action string, lease HALease, pending *HATransition, peer haSwitchState) haNext {
+// served, proven, or installed) is always rejected with haNextNone.
+func nextOfSwitch(action string, lease HALease, pending *HATransition, provenEpoch uint64, peer haSwitchState) haNext {
 	back := action == "failback"
 	toStandby := pending != nil && pending.Action != "failback"
 	promoteSent := isPromoteSentPending(pending)
-	floor := minProvenPeerEpoch(lease, pending)
+	floor := minProvenPeerEpoch(lease, pending, provenEpoch)
 
 	if peer.Role == "unknown" || peer.Role == "" {
 		return haNextNone
@@ -121,17 +122,17 @@ func nextOfSwitch(action string, lease HALease, pending *HATransition, peer haSw
 		return haNextNone
 	}
 	if promoteSent {
-		// Only a standby that explicitly promoted and later demoted at >= pending.Epoch
+		// Only a standby that explicitly promoted and later demoted at >= floor
 		// with Latest data may be pulled back via failback. Any lower-epoch or
 		// non-latest standby reply cannot prove it was not rolled back after
 		// promoting, so every path stays unknown and refuses to reopen writes.
-		if back && peer.Latest && pending.Epoch > 0 && peer.Epoch >= pending.Epoch {
+		if back && peer.Latest && pending.Epoch > 0 && peer.Epoch >= floor {
 			return haNextDemote
 		}
 		return haNextNone
 	}
 	switch {
-	case pending != nil && !toStandby && back && peer.Epoch == pending.Epoch:
+	case pending != nil && !toStandby && back && peer.Epoch == pending.Epoch && peer.Epoch >= floor:
 		return haNextPull
 	case peer.Latest && (lease.Fenced || lease.HolderID != "primary" || peer.Epoch > lease.Epoch):
 		if back && peer.Epoch >= floor {
@@ -149,9 +150,9 @@ func nextOfSwitch(action string, lease HALease, pending *HATransition, peer haSw
 
 // nextOfSwitchReject builds the shared peerRole and error (wrapping
 // errHAStateUnknown) whenever nextOfSwitch returns haNextNone.
-func nextOfSwitchReject(standbyName string, lease HALease, pending *HATransition, peer haSwitchState) (string, error) {
+func nextOfSwitchReject(standbyName string, lease HALease, pending *HATransition, provenEpoch uint64, peer haSwitchState) (string, error) {
 	toStandby := pending != nil && pending.Action != "failback"
-	floor := minProvenPeerEpoch(lease, pending)
+	floor := minProvenPeerEpoch(lease, pending, provenEpoch)
 	if peer.Role == "primary" && peer.Epoch < floor {
 		return "unknown", fmt.Errorf("%w: %s is primary at stale epoch %d < confirmed epoch %d: check which hub has the latest data, see the runbook", errHAStateUnknown, standbyName, peer.Epoch, floor)
 	}
@@ -163,7 +164,7 @@ func nextOfSwitchReject(standbyName string, lease HALease, pending *HATransition
 			return "unknown", fmt.Errorf("%w: promote was already sent (op %s); %s answering standby (epoch=%d) cannot prove it was not rolled back after promoting: confirm peer isolation or recover manually", errHAStateUnknown, pending.OpID, standbyName, peer.Epoch)
 		}
 	}
-	if isFailbackDemotedPending(pending) && peer.Epoch < floor {
+	if peer.Epoch < floor && (pending == nil || pending.Action == "failback" || isPromoteSentPending(pending)) {
 		return "unknown", fmt.Errorf("%w: %s is %s at stale epoch %d < confirmed epoch %d: check which hub has the latest data, see the runbook", errHAStateUnknown, standbyName, peer.Role, peer.Epoch, floor)
 	}
 	peerRole := peer.Role
@@ -434,6 +435,7 @@ func (m *haManager) undoFailback(ctx context.Context, standby WarmStandby, cause
 	m.mu.RLock()
 	configLost := m.configLost
 	lease := m.cfg.Lease
+	provenEpoch := m.provenEpoch
 	var pendingCopy *HATransition
 	var pendingHub, pendingInst, pendingOpID, pendingStage string
 	var pendingEpoch uint64
@@ -475,18 +477,19 @@ func (m *haManager) undoFailback(ctx context.Context, standby WarmStandby, cause
 	if peer.InstanceID != expectedInst {
 		return m.stayUncertain("failback", standby, step, "unknown", fmt.Errorf("%w; standby instance changed (%q != %q)", cause, peer.InstanceID, expectedInst))
 	}
-	next := nextOfSwitch("failback", lease, pendingCopy, peer)
+	next := nextOfSwitch("failback", lease, pendingCopy, provenEpoch, peer)
 	if next != haNextDemote && next != haNextPull {
-		peerRole, rejectErr := nextOfSwitchReject(standby.Name, lease, pendingCopy, peer)
+		peerRole, rejectErr := nextOfSwitchReject(standby.Name, lease, pendingCopy, provenEpoch, peer)
 		if peerRole != "primary" {
 			peerRole = "unknown"
 		}
 		return m.stayUncertain("failback", standby, step, peerRole, errors.Join(cause, rejectErr))
 	}
 	epoch := peer.Epoch
+	floor := minProvenPeerEpoch(lease, pendingCopy, provenEpoch)
 	if peer.Role == "primary" {
-		if pendingEpoch > 0 && peer.Epoch < pendingEpoch {
-			return m.stayUncertain("failback", standby, step, "unknown", fmt.Errorf("%w; standby primary at stale epoch %d < %d", cause, peer.Epoch, pendingEpoch))
+		if peer.Epoch < floor || (pendingEpoch > 0 && peer.Epoch < pendingEpoch) {
+			return m.stayUncertain("failback", standby, step, "unknown", fmt.Errorf("%w; standby primary at stale epoch %d < %d", cause, peer.Epoch, max(floor, pendingEpoch)))
 		}
 	} else {
 		if next != haNextPull || peer.Role != "standby" {
@@ -503,15 +506,25 @@ func (m *haManager) undoFailback(ctx context.Context, standby WarmStandby, cause
 		}
 		// From here on it may take writes at any time, even if its answer gets
 		// lost, so what was installed here from it is no longer good. Durably
-		// void any installed receipt BEFORE sending /api/ha/undo.
+		// persist the proven demotion epoch floor AND void any installed
+		// receipt BEFORE sending /api/ha/undo.
 		m.mu.Lock()
 		opID := pendingOpID
 		if m.cfg.Pending != nil && m.cfg.Pending.OpID != "" {
 			opID = m.cfg.Pending.OpID
 		}
+		prevInstalled := m.installed
+		prevPending := m.cfg.Pending
+		prevProven := m.provenEpoch
+		m.raiseProvenEpochLocked(epoch)
 		m.installed = nil
 		m.cfg.Pending = &HATransition{Epoch: epoch, Action: "failback", OpID: opID, TargetID: standby.ID, TargetURL: standby.URL, TargetHubID: expectedHub, TargetInstanceID: expectedInst, Holder: m.primaryName(), Stage: "failback_uncertain", StartedAt: m.now()}
 		err := m.saveLocalStateLocked()
+		if err != nil {
+			m.installed = prevInstalled
+			m.cfg.Pending = prevPending
+			m.provenEpoch = prevProven
+		}
 		m.mu.Unlock()
 		if err != nil {
 			return m.stayUncertain("failback", standby, step, peer.Role, fmt.Errorf("%w; save the state: %v", cause, err))

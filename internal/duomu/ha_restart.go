@@ -941,6 +941,7 @@ func (m *haManager) reconcileUncertainPromote(ctx context.Context, standby WarmS
 	configLost := m.configLost
 	lostReason := m.configLostReason
 	lease := m.cfg.Lease
+	provenEpoch := m.provenEpoch
 	var pendingCopy *HATransition
 	pendingHub := ""
 	pendingInst := ""
@@ -1000,7 +1001,7 @@ func (m *haManager) reconcileUncertainPromote(ctx context.Context, standby WarmS
 
 	// Single shared decision for every reconciliation, failover, drill, undo,
 	// and boot-arbitration path.
-	switch nextOfSwitch(action, lease, pendingCopy, peer) {
+	switch nextOfSwitch(action, lease, pendingCopy, provenEpoch, peer) {
 	case haNextDone:
 		matchedOp := opID
 		if opID != "" && peer.Epoch >= pendingEpoch && peer.SettledOpID != opID {
@@ -1035,7 +1036,7 @@ func (m *haManager) reconcileUncertainPromote(ctx context.Context, standby WarmS
 		}
 		return m.Status(), cause
 	default:
-		peerRole, rejectErr := nextOfSwitchReject(standby.Name, lease, pendingCopy, peer)
+		peerRole, rejectErr := nextOfSwitchReject(standby.Name, lease, pendingCopy, provenEpoch, peer)
 		return m.Status(), m.stayUncertainWithOp(action, opID, standby, step, peerRole, errors.Join(cause, rejectErr))
 	}
 }
@@ -1249,16 +1250,18 @@ func (m *haManager) resumeInstalledFailbackLocked(ctx context.Context, standby W
 	if peer.Role == "primary" {
 		m.mu.RLock()
 		lease := m.cfg.Lease
+		provenEpoch := m.provenEpoch
 		m.mu.RUnlock()
-		if peer.Epoch < minProvenPeerEpoch(lease, &pCopy) {
+		if peer.Epoch < minProvenPeerEpoch(lease, &pCopy, provenEpoch) {
 			// Peer is older than what this hub already demoted/installed:
 			// void Installed, keep Pending at the confirmed failback epoch
 			// (demoting Stage from failback_installed -> failback_sync_pending so
 			// a subsequent restart still opens the verified installed DB read-only
 			// while preserving the epoch floor across restarts), and refuse until
 			// the peer proves a generation at least this new.
-			peerRole, rejectErr := nextOfSwitchReject(standby.Name, lease, &pCopy, peer)
+			peerRole, rejectErr := nextOfSwitchReject(standby.Name, lease, &pCopy, provenEpoch, peer)
 			m.mu.Lock()
+			m.raiseProvenEpochLocked(pCopy.Epoch)
 			m.installed = nil
 			if m.cfg.Pending != nil && m.cfg.Pending.Action == "failback" && m.cfg.Pending.Stage == "failback_installed" {
 				m.cfg.Pending.Stage = "failback_sync_pending"
@@ -1271,6 +1274,7 @@ func (m *haManager) resumeInstalledFailbackLocked(ctx context.Context, standby W
 		err := fmt.Errorf("%s is already primary at epoch %d", standby.Name, peer.Epoch)
 		m.mu.Lock()
 		now := m.now()
+		m.raiseProvenEpochLocked(peer.Epoch)
 		m.installed = nil
 		m.cfg.Pending = nil
 		m.cfg.Lease = HALease{Epoch: peer.Epoch, Holder: standby.Name, HolderID: standby.ID, HolderURL: standby.URL, Fenced: true, UpdatedAt: now}
@@ -1285,12 +1289,14 @@ func (m *haManager) resumeInstalledFailbackLocked(ctx context.Context, standby W
 		// Rule 3: void ONLY Installed and KEEP Pending; show reason with existing pull-back entry.
 		m.mu.RLock()
 		lease := m.cfg.Lease
+		provenEpoch := m.provenEpoch
 		m.mu.RUnlock()
 		peerRole := peer.Role
-		if peer.Epoch < minProvenPeerEpoch(lease, &pCopy) {
+		if peer.Epoch < minProvenPeerEpoch(lease, &pCopy, provenEpoch) {
 			peerRole = "unknown"
 		}
 		m.mu.Lock()
+		m.raiseProvenEpochLocked(pCopy.Epoch)
 		m.installed = nil
 		_ = m.saveLocalStateLocked()
 		m.mu.Unlock()

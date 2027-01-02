@@ -402,7 +402,7 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 	}
 	defer m.switchMu.Unlock()
 	m.mu.RLock()
-	active, configured, lost, lease := m.activeWarmLocked(), m.cfg.ActiveWarmID != "", m.configLost, m.cfg.Lease
+	active, configured, lost, lease, provenEpoch := m.activeWarmLocked(), m.cfg.ActiveWarmID != "", m.configLost, m.cfg.Lease, m.provenEpoch
 	var pendingCopy *HATransition
 	if m.cfg.Pending != nil {
 		cp := *m.cfg.Pending
@@ -448,12 +448,13 @@ func (m *haManager) startAfterClaim(ctx context.Context) error {
 			m.waitAtBoot(wait)
 			return fmt.Errorf("%s has not said that it is on standby: %w", standby.Name, err)
 		}
-		if nextOfSwitch("failback", lease, pendingCopy, peer) != haNextWrite {
-			if peer.Role == "primary" || peer.Epoch > epoch {
+		if nextOfSwitch("failback", lease, pendingCopy, provenEpoch, peer) != haNextWrite {
+			floor := minProvenPeerEpoch(lease, pendingCopy, provenEpoch)
+			if (peer.Role == "primary" && peer.Epoch >= floor) || peer.Epoch > max(epoch, floor) {
 				m.fenceSelf(peer.Epoch, standby.ID, standby.Name, "standby already promoted at higher epoch")
 				return errHALeaseHeld
 			}
-			_, rejectErr := nextOfSwitchReject(standby.Name, lease, pendingCopy, peer)
+			_, rejectErr := nextOfSwitchReject(standby.Name, lease, pendingCopy, provenEpoch, peer)
 			m.waitAtBoot(HABootWait{Reason: "unknown", Standby: standby.Name, Error: rejectErr.Error()})
 			return rejectErr
 		}

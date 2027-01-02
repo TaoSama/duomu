@@ -69,6 +69,7 @@ type HALocalState struct {
 	SwitchTimings     map[string]HASwitchTiming `json:"switch_timings,omitempty"`
 	Drill             *HADrill                  `json:"drill,omitempty"`
 	Installed         *HAInstalledReceipt       `json:"installed,omitempty"`
+	ProvenEpoch       uint64                    `json:"proven_epoch,omitempty"`
 	InstanceID        string                    `json:"instance_id,omitempty"`
 	LastOp            *HALastOp                 `json:"last_op,omitempty"`
 	ContactGen        uint64                    `json:"contact_gen,omitempty"`
@@ -185,6 +186,24 @@ func (m *haManager) loadLocalState() bool {
 	m.leaseExpiresAt = st.LeaseExpiresAt
 	m.cfg.Pending = st.Pending
 	m.cfg.LastTransition = st.LastTransition
+	// Derive the monotonic proven-epoch floor cleanly even from v2027.0103.x
+	// state files that have no proven_epoch field. Never inflate provenEpoch
+	// on promote_sent (sent, not proven — guarded by isPromoteSentPending),
+	// and re-anchor to Lease.Epoch after explicit runbook released-by-hand
+	// recovery on an unpaired primary so an abandoned pairing cannot block a
+	// new one.
+	if m.role == "primary" && st.ActiveWarmID == "" && m.cfg.Pending == nil &&
+		m.cfg.LastTransition != nil && m.cfg.LastTransition.Action == haTransitionByHand {
+		m.provenEpoch = m.cfg.Lease.Epoch
+	} else {
+		m.provenEpoch = max(st.ProvenEpoch, m.cfg.Lease.Epoch)
+		if m.cfg.Pending != nil && isFailbackDemotedPending(m.cfg.Pending) && m.cfg.Pending.Epoch > m.provenEpoch {
+			m.provenEpoch = m.cfg.Pending.Epoch
+		}
+		if m.cfg.LastTransition != nil && m.cfg.LastTransition.Stage == "committed" && m.cfg.LastTransition.Epoch > m.provenEpoch {
+			m.provenEpoch = m.cfg.LastTransition.Epoch
+		}
+	}
 	if st.Owner != nil || m.cfg.Owner == nil || st.Version < haLocalStateVersion { // an older version drops it
 		m.cfg.Owner = st.Owner
 	} else {
@@ -295,6 +314,16 @@ func (m *haManager) loadLocalState() bool {
 	return true
 }
 
+func (m *haManager) raiseProvenEpochLocked(epoch uint64) {
+	if epoch > m.provenEpoch {
+		m.provenEpoch = epoch
+	}
+}
+
+func (m *haManager) provenEpochLocked() uint64 {
+	return minProvenPeerEpoch(m.cfg.Lease, m.cfg.Pending, m.provenEpoch)
+}
+
 func (m *haManager) saveLocalStateLocked() error {
 	if m.configLost {
 		return errHAConfigLost
@@ -308,6 +337,13 @@ func (m *haManager) saveLocalStateLocked() error {
 	}
 	if m.instanceID == "" {
 		m.instanceID = randomToken()
+	}
+	m.raiseProvenEpochLocked(m.cfg.Lease.Epoch)
+	if m.cfg.Pending != nil && isFailbackDemotedPending(m.cfg.Pending) {
+		m.raiseProvenEpochLocked(m.cfg.Pending.Epoch)
+	}
+	if m.cfg.LastTransition != nil && m.cfg.LastTransition.Stage == "committed" {
+		m.raiseProvenEpochLocked(m.cfg.LastTransition.Epoch)
 	}
 	st := HALocalState{
 		Version:              haLocalStateVersion,
@@ -342,6 +378,7 @@ func (m *haManager) saveLocalStateLocked() error {
 		SwitchTimings:        m.timings,
 		Drill:                m.drill,
 		Installed:            m.cloneInstalledLocked(),
+		ProvenEpoch:          m.provenEpoch,
 		LastOp:               func() *HALastOp { if m.lastOp == nil { return nil }; cp := *m.lastOp; return &cp }(),
 		ContactGen:           m.contactGen,
 		LastClaimAt:          m.lastClaimAt,

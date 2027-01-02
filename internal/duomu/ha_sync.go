@@ -1770,6 +1770,9 @@ func (m *haManager) AddWarmStandby(ctx context.Context, name, rawURL, peerTok st
 	m.cfg.WarmStandbys = append(m.cfg.WarmStandbys, ws)
 	if enable {
 		m.cfg.ActiveWarmID = ws.ID
+		if m.role == "primary" && m.cfg.Pending == nil {
+			m.provenEpoch = m.cfg.Lease.Epoch
+		}
 	}
 	m.configVersion++
 	m.bumpPolicyLocked()
@@ -2052,6 +2055,9 @@ func (m *haManager) SetActiveWarmStandby(ctx context.Context, id string, oldOff 
 	m.cfg.WarmStandbys[idx].LastSyncAt = now
 	m.cfg.WarmStandbys[idx].LastError = ""
 	m.cfg.ActiveWarmID = id
+	if m.role == "primary" && m.cfg.Pending == nil {
+		m.provenEpoch = m.cfg.Lease.Epoch
+	}
 	m.configVersion++
 	m.bumpPolicyLocked()
 	err = m.saveConfigLocked()
@@ -2269,6 +2275,7 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 	standby := *active
 	pName := m.primaryName()
 	localEpoch := m.cfg.Lease.Epoch
+	provenEpoch := m.provenEpoch
 	primaryWrites := m.role == "primary"
 	lease := m.cfg.Lease
 	onStandby := m.isLeaseHeldByStandbyLocked()
@@ -2405,10 +2412,10 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 	)
 	next := haNextPromote
 	if !primaryWrites || pending != nil {
-		next = nextOfSwitch(action, lease, pending, peer)
+		next = nextOfSwitch(action, lease, pending, provenEpoch, peer)
 	}
 	if next == haNextNone {
-		peerRole, rejectErr := nextOfSwitchReject(standby.Name, lease, pending, peer)
+		peerRole, rejectErr := nextOfSwitchReject(standby.Name, lease, pending, provenEpoch, peer)
 		return m.Status(), m.stayUncertainWithOp(action, opID, standby, 1, peerRole, rejectErr)
 	}
 	if action != "failback" {
@@ -2755,6 +2762,14 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 			return notSwitched(errors.Join(err, saveErr))
 		}
 		m.mu.Lock()
+		prevPending := m.cfg.Pending
+		prevProven := m.provenEpoch
+		if peer.Role == "primary" {
+			// Record the peer's already-proven serving epoch (not nextEpoch,
+			// which is unproven until demotion succeeds) so retries/notDemoted
+			// never lower the floor below what the peer already proved.
+			m.raiseProvenEpochLocked(peer.Epoch)
+		}
 		m.cfg.Pending = &HATransition{
 			Epoch:            nextEpoch,
 			Action:           "failback",
@@ -2768,6 +2783,8 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 			StartedAt:        now,
 		}
 		if err := m.saveConfigLocked(); err != nil {
+			m.cfg.Pending = prevPending
+			m.provenEpoch = prevProven
 			m.mu.Unlock()
 			return m.Status(), fmt.Errorf("step 1 persist failback pending: %w", err)
 		}
@@ -2802,6 +2819,14 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 				return m.Status(), m.stayUncertainWithOp("failback", opID, standby, 1, peerRole, errors.Join(err, claimErr))
 			}
 			if peer.Role == "primary" {
+				m.mu.RLock()
+				floor := m.provenEpochLocked()
+				m.mu.RUnlock()
+				if peer.Epoch < floor {
+					return m.Status(), m.stayUncertainWithOp("failback", opID, standby, 1, "unknown",
+						errors.Join(err, fmt.Errorf("%w: %s is primary at stale epoch %d < confirmed epoch %d: check which hub has the latest data, see the runbook",
+							errHAStateUnknown, standby.Name, peer.Epoch, floor)))
+				}
 				return notDemoted(err)
 			}
 		}
@@ -2810,6 +2835,11 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 	}
 
 	m.mu.Lock()
+	prevStage := m.cfg.Pending.Stage
+	prevOp := m.cfg.Pending.OpID
+	prevHub := m.cfg.Pending.TargetHubID
+	prevProven := m.provenEpoch
+	m.raiseProvenEpochLocked(nextEpoch)
 	m.cfg.Pending.Stage = "failback_sync_pending"
 	m.cfg.Pending.OpID = opID
 	if m.cfg.Pending.TargetHubID == "" && savedHub != "" {
@@ -2818,6 +2848,10 @@ func (m *haManager) switchOnce(ctx context.Context, action, reqOpID string, mayS
 	m.failover.Step = 2
 	m.failover.UpdatedAt = m.now()
 	if err := m.saveConfigLocked(); err != nil {
+		m.cfg.Pending.Stage = prevStage
+		m.cfg.Pending.OpID = prevOp
+		m.cfg.Pending.TargetHubID = prevHub
+		m.provenEpoch = prevProven
 		m.mu.Unlock()
 		return m.Status(), fmt.Errorf("step 2 persist failback sync pending: %w", err)
 	}
