@@ -204,6 +204,9 @@
     if (p === "/api/super/kb/group") {
       if (init?.method === "POST") {
         const body = JSON.parse(init.body);
+        if (body.version !== mockGroup.version || body.departments !== mockDepartments.digest) {
+          return new Response(JSON.stringify({ error: "changed", code: "changed" }), { status: 409, headers: { "Content-Type": "application/json" } });
+        }
         const sameBlock = JSON.stringify(body.block || []) === JSON.stringify(mockGroup.block || []);
         if (body.enabled && mockGroup.pending !== 0) {
           return new Response(JSON.stringify({ error: "pending", code: "pending" }), { status: 409, headers: { "Content-Type": "application/json" } });
@@ -234,6 +237,9 @@
       if (init?.method === "POST") {
         const body = JSON.parse(init.body);
         if (Array.isArray(body.departments)) {
+          if (body.digest !== mockDepartments.digest) {
+            return new Response(JSON.stringify({ error: "changed", code: "changed" }), { status: 409, headers: { "Content-Type": "application/json" } });
+          }
           const uniq = [...new Set(body.departments.map((s) => String(s).trim()).filter(Boolean))].sort();
           mockDepartments = { digest: "demo-" + Date.now(), count: uniq.length, at: "2026-12-30T10:00:00Z", departments: uniq };
         } else {

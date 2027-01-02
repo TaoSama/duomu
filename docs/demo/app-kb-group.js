@@ -66,6 +66,14 @@ duomuApp.register(function* (shared) {
     return true;
   }
 
+  function sameTextSet(a, b) {
+    const sa = new Set((a || []).map((s) => String(s ?? "").trim()).filter(Boolean));
+    const sb = new Set((b || []).map((s) => String(s ?? "").trim()).filter(Boolean));
+    if (sa.size !== sb.size) return false;
+    for (const v of sa) if (!sb.has(v)) return false;
+    return true;
+  }
+
   function diffCount(before, after) {
     const sb = new Set(before);
     const sa = new Set(after);
@@ -75,9 +83,21 @@ duomuApp.register(function* (shared) {
     return n;
   }
 
+  // Re-apply only the human's own additions and removals onto the latest server list.
+  function mergeList(base, draft, latest) {
+    const baseSet = new Set(base);
+    const draftSet = new Set(draft);
+    const added = draft.filter((x) => !baseSet.has(x));
+    const removed = new Set(base.filter((x) => !draftSet.has(x)));
+    const kept = latest.filter((x) => !removed.has(x));
+    const keptSet = new Set(kept);
+    const freshAdded = added.filter((x) => !keptSet.has(x));
+    return [...freshAdded, ...kept];
+  }
+
   const problems = new Map([
-    ["damaged", ["kb.groupProblemDamaged", "名单有误，现在搜什么都不给。改好后保存"]],
-    ["takeover", ["kb.groupProblemTakeover", "主备切换过，两份名单都可能不是最新的，现在搜什么都不给。核对后保存名单"]],
+    ["damaged", ["kb.groupProblemDamaged", "名单有误，现在搜什么都不给。改好后保存，保存后搜索会关闭，判完后再手动开启"]],
+    ["takeover", ["kb.groupProblemTakeover", "主备切换过，两份名单都可能不是最新的，现在搜什么都不给。核对后保存，保存后搜索会关闭，判完后再手动开启"]],
   ]);
   const departmentProblems = new Map([
     ["damaged", ["kb.groupDepartmentsDamaged", "部门名单读不出来，现在谁都不放行"]],
@@ -144,39 +164,58 @@ duomuApp.register(function* (shared) {
   let activePoll = null;
   let activeSheet = null;
   let relabel = () => {};
+  // Persist open sheet state and last loaded views across page re-mounts (e.g. language switch).
+  const sheetState = { kind: null, deptDraft: null, blockDraft: null, whyState: null };
+  let lastCfg = null;
+  let lastDeptView = null;
+
+  function onSettingsRoute() {
+    if (typeof location === "undefined" || !location.hash) return true;
+    return location.hash.startsWith("#/auto/hooks/ext/kb");
+  }
+
+  function destroySheet() {
+    if (sheetState.whyState) clearTimeout(sheetState.whyState.timer);
+    sheetState.kind = null;
+    sheetState.deptDraft = null;
+    sheetState.blockDraft = null;
+    sheetState.whyState = null;
+    const dlg = activeSheet;
+    activeSheet = null;
+    if (!dlg) return;
+    shared.resetSheetEdits?.(dlg);
+    if (dlg.open && typeof dlg.close === "function") {
+      try { dlg.close(); } catch {}
+    }
+    dlg.remove?.();
+  }
 
   function stopKBGroupPoll() {
     activePoll?.stop();
     activePoll = null;
-    if (activeSheet?.open) {
-      try { activeSheet.close(); } catch {}
-    }
-    activeSheet?.remove?.();
-    activeSheet = null;
+    // Keep the open sheet and its draft when re-mounting in place (language switch).
+    if (!onSettingsRoute()) destroySheet();
   }
 
+  globalThis.addEventListener?.("hashchange", () => {
+    if (activeSheet && !onSettingsRoute()) destroySheet();
+  });
   globalThis.DuomuI18n?.onChange?.(() => relabel());
 
   async function hydrateKBGroupCard(root) {
     if (!root) return;
-    stopKBGroupPoll();
+    activePoll?.stop();
 
     const pollCtrl = { active: true, timer: 0, stop() { this.active = false; clearTimeout(this.timer); } };
     activePoll = pollCtrl;
     const live = () => pollCtrl.active && root.isConnected;
 
-    let cfg = null;
-    let deptView = null;
+    let cfg = lastCfg;
+    let deptView = lastDeptView;
     let cfgLoadErr = null;
     let deptLoadErr = null;
     let cardErr = null;
     let busy = false;
-
-    // Open sheet state (kept intact across language switches & save errors)
-    let sheetKind = null; // null | "depts" | "block" | "why"
-    let deptDraft = null; // { items: string[], filter: string, pasteOpen: boolean, pasteDraft: string, limit: number, saving: boolean, error: fn|null }
-    let blockDraft = null; // { mentions: string[], names: string[], tab: "mentions"|"names", filter: string, pasteOpen: boolean, pasteDraft: string, limit: number, saving: boolean, error: fn|null }
-    let whyState = null; // { query: string, loading: boolean, items: [], allowed: 0, blocked: 0, pending: 0, error: fn|null, seq: number, timer: 0 }
 
     const savedMentions = () => (cfg?.block || []).filter((b) => Boolean(b.mention)).map((b) => b.text);
     const savedNames = () => (cfg?.block || []).filter((b) => !b.mention).map((b) => b.text);
@@ -198,8 +237,20 @@ duomuApp.register(function* (shared) {
         try {
           const fresh = await shared.api(PATH);
           if (!live()) return;
-          cfg = fresh;
-          drawCard();
+          // Polling may only update counts for the same version while a draft is open;
+          // never silently advance cfg/draft past another device's edit.
+          if (cfg && fresh.version === cfg.version) {
+            cfg = lastCfg = {
+              ...cfg,
+              allowed: fresh.allowed,
+              blocked: fresh.blocked,
+              pending: fresh.pending,
+            };
+            drawCard();
+          } else if (!sheetState.blockDraft) {
+            cfg = lastCfg = fresh;
+            drawCard();
+          }
         } catch {
           // Keep last known counts; retry next tick while checking.
         }
@@ -326,9 +377,11 @@ duomuApp.register(function* (shared) {
       const mCount = savedMentions().length;
       const eCount = savedNames().length;
       const unseen = !deptView;
-      // Keep the switch unavailable to turn on until pending is a real 0.
-      // When already on, turning it off stays available as an immediate stop.
-      const toggleDisabled = busy || !cfg || unseen || Boolean(cfg.problem) || (!cfg.enabled && !pendingIsRealZero());
+      // Turning on requires no problem and a real pending=0.
+      // Turning off stays available whenever the server can accept it (not damaged).
+      const canTurnOff = Boolean(cfg?.enabled) && cfg.problem !== "damaged";
+      const canTurnOn = !cfg?.enabled && !cfg?.problem && pendingIsRealZero();
+      const toggleDisabled = busy || !cfg || unseen || !(canTurnOff || canTurnOn);
 
       root.innerHTML = `<div class="kb-grp-head set-row-field">
           <div class="kb-grp-head-left">
@@ -376,14 +429,14 @@ duomuApp.register(function* (shared) {
     }
 
     async function toggleEnabled() {
-      if (busy || !cfg || !deptView || cfg.problem) return;
-      if (!cfg.enabled && !pendingIsRealZero()) return;
+      if (busy || !cfg || !deptView) return;
+      if (cfg.enabled ? cfg.problem === "damaged" : (cfg.problem || !pendingIsRealZero())) return;
       busy = true;
       cardErr = null;
       drawCard();
       const next = { enabled: !cfg.enabled, block: cfg.block };
       try {
-        cfg = await shared.api(PATH, {
+        cfg = lastCfg = await shared.api(PATH, {
           body: { ...next, version: cfg.version, takeover: cfg.takeover, departments: deptView.digest ?? "" },
         });
         shared.toast?.(tt("kb.saved", "已保存"));
@@ -391,8 +444,8 @@ duomuApp.register(function* (shared) {
         cardErr = () => failureText(err, next.block, saveFailed());
         if (err?.status === 409) {
           await Promise.all([
-            shared.api(PATH).then((fresh) => { cfg = fresh; }).catch(() => {}),
-            shared.api(DEPARTMENTS).then((fresh) => { deptView = fresh; }).catch(() => {}),
+            shared.api(PATH).then((fresh) => { cfg = lastCfg = fresh; }).catch(() => {}),
+            shared.api(DEPARTMENTS).then((fresh) => { deptView = lastDeptView = fresh; }).catch(() => {}),
           ]);
         }
       }
@@ -411,8 +464,11 @@ duomuApp.register(function* (shared) {
         if (ev.target === dlg) closeSheet();
       });
       dlg.addEventListener("close", () => {
-        if (whyState) clearTimeout(whyState.timer);
-        sheetKind = null;
+        if (sheetState.whyState) clearTimeout(sheetState.whyState.timer);
+        sheetState.kind = null;
+        sheetState.deptDraft = null;
+        sheetState.blockDraft = null;
+        sheetState.whyState = null;
         if (activeSheet === dlg) activeSheet = null;
         dlg.remove();
       });
@@ -422,22 +478,19 @@ duomuApp.register(function* (shared) {
     }
 
     function closeSheet() {
-      if (whyState) clearTimeout(whyState.timer);
-      const dlg = activeSheet;
-      sheetKind = null;
-      if (!dlg) return;
-      shared.resetSheetEdits?.(dlg);
-      if (dlg.open && typeof dlg.close === "function") dlg.close();
-      else dlg.remove();
+      destroySheet();
     }
 
     function openSheet(kind) {
       if (kind === "depts" && !deptView) return;
       if ((kind === "block" || kind === "why") && !cfg) return;
-      sheetKind = kind;
+      sheetState.kind = kind;
       if (kind === "depts") {
         const items = [...savedDepts()];
-        deptDraft = {
+        sheetState.deptDraft = {
+          baseDigest: deptView.digest ?? "",
+          baseItems: [...items],
+          baseProblem: deptView.problem || "",
           items,
           filter: "",
           pasteOpen: items.length === 0,
@@ -449,7 +502,16 @@ duomuApp.register(function* (shared) {
       } else if (kind === "block") {
         const mentions = savedMentions();
         const names = savedNames();
-        blockDraft = {
+        sheetState.blockDraft = {
+          baseVersion: cfg.version,
+          baseTakeover: cfg.takeover,
+          baseEnabled: Boolean(cfg.enabled),
+          baseProblem: cfg.problem || "",
+          baseDeptDigest: deptView?.digest ?? "",
+          hasDeptDigest: Boolean(deptView),
+          baseBlock: (cfg.block || []).map((b) => (b.mention ? { text: b.text, mention: true } : { text: b.text })),
+          baseMentions: [...mentions],
+          baseNames: [...names],
           mentions,
           names,
           tab: "mentions",
@@ -461,7 +523,7 @@ duomuApp.register(function* (shared) {
           error: null,
         };
       } else if (kind === "why") {
-        whyState = { query: "", loading: true, items: [], allowed: allowedCount(), blocked: blockedCount(), pending: pendingCount(), error: null, seq: 0, timer: 0 };
+        sheetState.whyState = { query: "", loading: true, items: [], allowed: allowedCount(), blocked: blockedCount(), pending: pendingCount(), error: null, seq: 0, timer: 0 };
       }
       const dlg = ensureDialog();
       renderSheet(dlg);
@@ -471,6 +533,7 @@ duomuApp.register(function* (shared) {
 
     // === Departments Sheet ===
     function deptListInnerHTML() {
+      const deptDraft = sheetState.deptDraft;
       const q = deptDraft.filter.trim().toLowerCase();
       const filtered = [];
       for (let i = 0; i < deptDraft.items.length; i++) {
@@ -483,18 +546,19 @@ duomuApp.register(function* (shared) {
         ? shown.map((it) => `<div class="kb-grp-item">
             <span class="kb-grp-item-name" title="${esc(it.name)}">${esc(it.name)}</span>
             <span class="kb-grp-item-acts">
-              <button type="button" class="icon-btn kb-grp-rm" data-kb-grp-rm-dept="${it.idx}" aria-label="${esc(tt("kb.remove", "移除"))}">${ico("x")}</button>
+              <button type="button" class="icon-btn kb-grp-rm" data-kb-grp-rm-dept="${it.idx}" aria-label="${esc(tt("kb.remove", "移除"))}"${deptDraft.saving ? " disabled" : ""}>${ico("x")}</button>
             </span>
           </div>`).join("")
         : `<div class="kb-grp-list-empty">${esc(q ? tt("kb.groupFilterEmpty", "没有匹配项") : tt("kb.groupListEmpty", "暂无条目"))}</div>`;
       return `<div class="kb-grp-list-scroll${deptDraft.pasteOpen ? " has-paste" : ""}">${rows}</div>
         <div class="kb-grp-list-foot">
           <span>${esc(tt("kb.groupShowing", "显示 {shown} / {total}", { shown: shown.length, total: filtered.length }))}</span>
-          ${more > 0 ? `<button type="button" class="btn ghost small" data-kb-grp-act="dept-more">${esc(tt("kb.groupShowMore", "再显示 {n} 条", { n: Math.min(LIST_PAGE, more) }))}</button>` : ""}
+          ${more > 0 ? `<button type="button" class="btn ghost small" data-kb-grp-act="dept-more"${deptDraft.saving ? " disabled" : ""}>${esc(tt("kb.groupShowMore", "再显示 {n} 条", { n: Math.min(LIST_PAGE, more) }))}</button>` : ""}
         </div>`;
     }
 
     function proposalBannerHTML() {
+      const deptDraft = sheetState.deptDraft;
       const p = deptView?.proposed;
       if (!p) return "";
       const day = (when) => new Date(when).toLocaleDateString("sv-SE");
@@ -510,14 +574,17 @@ duomuApp.register(function* (shared) {
     }
 
     function deptDirty() {
-      return !sameDepts(deptDraft.items, savedDepts());
+      const deptDraft = sheetState.deptDraft;
+      return !sameDepts(deptDraft.items, deptDraft.baseItems);
     }
 
     function renderDeptsSheet(dlg) {
+      const deptDraft = sheetState.deptDraft;
       const dirty = deptDirty();
-      const changes = diffCount(normDepts(savedDepts()), normDepts(deptDraft.items));
+      const changes = diffCount(normDepts(deptDraft.baseItems), normDepts(deptDraft.items));
       const pasteLines = splitLines(deptDraft.pasteDraft);
-      const canSave = !deptDraft.saving && (dirty || Boolean(deptView?.problem)) && normDepts(deptDraft.items).length > 0;
+      const locked = deptDraft.saving;
+      const canSave = !locked && (dirty || Boolean(deptDraft.baseProblem)) && normDepts(deptDraft.items).length > 0;
       dlg.innerHTML = `<div class="sheet-handle"></div>
         <div class="sheet-head">
           <h3>${esc(tt("kb.groupDepartments", "可提问部门"))} <span class="sheet-head-count" id="kb-grp-dept-count">${deptDraft.items.length}</span></h3>
@@ -529,36 +596,39 @@ duomuApp.register(function* (shared) {
           <div class="kb-grp-toolbar">
             <div class="input-group">
               ${ico("search")}
-              <input type="search" id="kb-grp-dept-search" value="${esc(deptDraft.filter)}" placeholder="${esc(tt("kb.groupSearchDeptPh", "搜索部门名…"))}" aria-label="${esc(tt("kb.groupSearchDeptPh", "搜索部门名…"))}">
+              <input type="search" id="kb-grp-dept-search" value="${esc(deptDraft.filter)}" placeholder="${esc(tt("kb.groupSearchDeptPh", "搜索部门名…"))}" aria-label="${esc(tt("kb.groupSearchDeptPh", "搜索部门名…"))}"${locked ? " disabled" : ""}>
             </div>
             <div class="kb-grp-acts">
-              <button type="button" class="btn small" id="kb-grp-dept-paste-toggle" data-kb-grp-act="dept-toggle-paste">${esc(deptDraft.pasteOpen ? tt("kb.groupClosePaste", "收起粘贴") : tt("kb.groupBulkPaste", "批量粘贴"))}</button>
+              <button type="button" class="btn small" id="kb-grp-dept-paste-toggle" data-kb-grp-act="dept-toggle-paste"${locked ? " disabled" : ""}>${esc(deptDraft.pasteOpen ? tt("kb.groupClosePaste", "收起粘贴") : tt("kb.groupBulkPaste", "批量粘贴"))}</button>
             </div>
           </div>
           ${deptDraft.pasteOpen ? `<div class="kb-grp-paste">
             <div class="kb-grp-paste-head"><b>${esc(tt("kb.groupPasteDeptTitle", "批量粘贴部门名"))}</b></div>
-            <textarea id="kb-grp-dept-paste" rows="3" spellcheck="false" placeholder="${esc(tt("kb.groupPasteDeptPh", "每行一个完整部门名…"))}">${esc(deptDraft.pasteDraft)}</textarea>
+            <textarea id="kb-grp-dept-paste" rows="3" spellcheck="false" placeholder="${esc(tt("kb.groupPasteDeptPh", "每行一个完整部门名…"))}"${locked ? " disabled" : ""}>${esc(deptDraft.pasteDraft)}</textarea>
             <div class="kb-grp-paste-foot">
               <span class="tnum" id="kb-grp-paste-ready">${pasteLines.length ? esc(tt("kb.groupPasteReady", "{n} 行待加入", { n: pasteLines.length })) : ""}</span>
               <div class="kb-grp-acts">
-                <button type="button" class="btn small ghost" data-kb-grp-act="dept-toggle-paste">${esc(tt("kb.groupCancel", "取消"))}</button>
-                <button type="button" class="btn small primary" id="kb-grp-dept-paste-apply" data-kb-grp-act="dept-apply-paste"${pasteLines.length ? "" : " disabled"}>${esc(tt("kb.groupPasteAdd", "加入名单（{n} 行）", { n: pasteLines.length }))}</button>
+                <button type="button" class="btn small ghost" data-kb-grp-act="dept-toggle-paste"${locked ? " disabled" : ""}>${esc(tt("kb.groupCancel", "取消"))}</button>
+                <button type="button" class="btn small primary" id="kb-grp-dept-paste-apply" data-kb-grp-act="dept-apply-paste"${locked || !pasteLines.length ? " disabled" : ""}>${esc(tt("kb.groupPasteAdd", "加入名单（{n} 行）", { n: pasteLines.length }))}</button>
               </div>
             </div>
           </div>` : ""}
           <div class="kb-grp-list-box" id="kb-grp-dept-list">${deptListInnerHTML()}</div>
         </div>
         <div class="sheet-foot">
-          <span class="kb-grp-foot-status">${esc(dirty ? tt("kb.groupDirtyCount", "已改 {n} 处", { n: changes }) : tt("kb.groupSynced", "已同步"))}</span>
-          <div class="kb-grp-foot-btns">
-            <button type="button" class="btn small ghost" data-kb-grp-act="close">${esc(tt("kb.groupCancel", "取消"))}</button>
-            <button type="button" class="btn small primary" id="kb-grp-dept-save" data-kb-grp-act="dept-save"${canSave ? "" : " disabled"}>${esc(tt("kb.groupSave", "保存名单"))}</button>
+          <div class="kb-grp-foot-row">
+            <span class="kb-grp-foot-status">${esc(locked ? tt("kb.groupSaving", "保存中…") : dirty ? tt("kb.groupDirtyCount", "已改 {n} 处", { n: changes }) : tt("kb.groupSynced", "已同步"))}</span>
+            <div class="kb-grp-foot-btns">
+              <button type="button" class="btn small ghost" data-kb-grp-act="close">${esc(tt("kb.groupCancel", "取消"))}</button>
+              <button type="button" class="btn small primary" id="kb-grp-dept-save" data-kb-grp-act="dept-save"${canSave ? "" : " disabled"}>${esc(locked ? tt("kb.groupSaving", "保存中…") : tt("kb.groupSave", "保存名单"))}</button>
+            </div>
           </div>
         </div>`;
       bindDeptsSheet(dlg);
     }
 
     function bindDeptsSheet(dlg) {
+      const deptDraft = sheetState.deptDraft;
       const search = dlg.querySelector("#kb-grp-dept-search");
       search?.addEventListener("input", () => {
         deptDraft.filter = search.value;
@@ -591,8 +661,9 @@ duomuApp.register(function* (shared) {
       for (const btn of dlg.querySelectorAll("[data-kb-grp-act]")) {
         btn.addEventListener("click", () => {
           const act = btn.dataset.kbGrpAct;
-          if (act === "close") closeSheet();
-          else if (act === "dept-toggle-paste") { deptDraft.pasteOpen = !deptDraft.pasteOpen; renderDeptsSheet(dlg); }
+          if (act === "close") { closeSheet(); return; }
+          if (deptDraft.saving) return;
+          if (act === "dept-toggle-paste") { deptDraft.pasteOpen = !deptDraft.pasteOpen; renderDeptsSheet(dlg); }
           else if (act === "dept-apply-paste") applyDeptPaste(dlg);
           else if (act === "dept-save") void saveDepts(dlg);
         });
@@ -601,8 +672,10 @@ duomuApp.register(function* (shared) {
     }
 
     function bindDeptListButtons(dlg, scope) {
+      const deptDraft = sheetState.deptDraft;
       for (const btn of scope.querySelectorAll("[data-kb-grp-rm-dept]")) {
         btn.addEventListener("click", () => {
+          if (deptDraft.saving) return;
           const idx = Number(btn.dataset.kbGrpRmDept);
           if (Number.isInteger(idx) && idx >= 0 && idx < deptDraft.items.length) {
             deptDraft.items.splice(idx, 1);
@@ -612,6 +685,7 @@ duomuApp.register(function* (shared) {
         });
       }
       scope.querySelector('[data-kb-grp-act="dept-more"]')?.addEventListener("click", () => {
+        if (deptDraft.saving) return;
         deptDraft.limit += LIST_PAGE;
         const box = dlg.querySelector("#kb-grp-dept-list");
         if (box) {
@@ -622,6 +696,8 @@ duomuApp.register(function* (shared) {
     }
 
     function applyDeptPaste(dlg) {
+      const deptDraft = sheetState.deptDraft;
+      if (deptDraft.saving) return;
       const added = splitLines(deptDraft.pasteDraft);
       if (!added.length) return;
       const have = new Set(deptDraft.items);
@@ -638,67 +714,94 @@ duomuApp.register(function* (shared) {
     }
 
     async function confirmProposed(dlg) {
-      if (deptDraft.saving || !deptView?.proposed) return;
-      deptDraft.saving = true;
-      deptDraft.error = null;
-      renderDeptsSheet(dlg);
+      const myDraft = sheetState.deptDraft;
+      const myDlg = dlg;
+      if (!myDraft || myDraft.saving || !deptView?.proposed) return;
+      const stillMine = () => activeSheet === myDlg && sheetState.kind === "depts" && sheetState.deptDraft === myDraft;
+      myDraft.saving = true;
+      myDraft.error = null;
+      renderDeptsSheet(myDlg);
       try {
-        deptView = await shared.api(DEPARTMENTS, { body: { digest: deptView.proposed.digest } });
+        deptView = lastDeptView = await shared.api(DEPARTMENTS, { body: { digest: deptView.proposed.digest } });
         shared.toast?.(tt("kb.saved", "已保存"));
-        deptDraft.saving = false;
+        myDraft.saving = false;
         drawCard();
-        closeSheet();
+        if (stillMine()) closeSheet();
         return;
       } catch (err) {
-        deptDraft.error = () => failureText(err, null, saveFailed());
+        myDraft.error = () => failureText(err, null, saveFailed());
         if (err?.status === 409) {
-          deptView = await shared.api(DEPARTMENTS).catch(() => deptView);
+          deptView = lastDeptView = await shared.api(DEPARTMENTS).catch(() => deptView);
         }
       }
-      deptDraft.saving = false;
+      myDraft.saving = false;
       drawCard();
-      if (sheetKind === "depts" && activeSheet === dlg) renderDeptsSheet(dlg);
+      if (stillMine()) renderDeptsSheet(myDlg);
     }
 
     async function saveDepts(dlg) {
-      if (deptDraft.saving || !deptView) return;
-      const next = normDepts(deptDraft.items);
-      if (!next.length) {
-        deptDraft.error = () => say(errors.get("empty_departments"));
-        renderDeptsSheet(dlg);
+      const myDraft = sheetState.deptDraft;
+      const myDlg = dlg;
+      if (!myDraft || myDraft.saving) return;
+      const stillMine = () => activeSheet === myDlg && sheetState.kind === "depts" && sheetState.deptDraft === myDraft;
+      const unapplied = splitLines(myDraft.pasteDraft).length;
+      if (unapplied > 0) {
+        myDraft.pasteOpen = true;
+        myDraft.error = () => tt("kb.groupUnappliedPaste", "粘贴框里还有 {n} 行未加入名单，请先点「加入名单」或清空后再保存", { n: unapplied });
+        renderDeptsSheet(myDlg);
+        myDlg.querySelector("#kb-grp-dept-paste")?.focus?.();
         return;
       }
-      if (!deptDirty() && !deptView.problem) return;
-      deptDraft.saving = true;
-      deptDraft.error = null;
-      renderDeptsSheet(dlg);
+      const next = normDepts(myDraft.items);
+      if (!next.length) {
+        myDraft.error = () => say(errors.get("empty_departments"));
+        renderDeptsSheet(myDlg);
+        return;
+      }
+      if (!deptDirty() && !myDraft.baseProblem) return;
+      myDraft.saving = true;
+      myDraft.error = null;
+      renderDeptsSheet(myDlg);
       try {
-        deptView = await shared.api(DEPARTMENTS, {
-          body: { digest: deptView.digest ?? "", departments: next },
+        deptView = lastDeptView = await shared.api(DEPARTMENTS, {
+          body: { digest: myDraft.baseDigest, departments: next },
         });
         shared.toast?.(tt("kb.saved", "已保存"));
-        deptDraft.saving = false;
+        myDraft.saving = false;
         drawCard();
-        closeSheet();
+        if (stillMine()) closeSheet();
         return;
       } catch (err) {
-        deptDraft.error = () => failureText(err, next, saveFailed());
         if (err?.status === 409) {
-          // Keep user's typed draft & pasteDraft intact on top of the latest digest.
-          deptView = await shared.api(DEPARTMENTS).catch(() => deptView);
+          const fresh = await shared.api(DEPARTMENTS).catch(() => null);
+          if (fresh) {
+            const latest = Array.isArray(fresh.departments) ? fresh.departments : [];
+            myDraft.items = mergeList(myDraft.baseItems, myDraft.items, latest);
+            myDraft.baseItems = [...latest];
+            myDraft.baseDigest = fresh.digest ?? "";
+            myDraft.baseProblem = fresh.problem || "";
+            deptView = lastDeptView = fresh;
+            myDraft.error = () => tt("kb.groupErrorMerged", "名单刚在别处改过，已按最新名单合并你的增删。核对后再点保存");
+          } else {
+            myDraft.error = () => failureText(err, next, saveFailed());
+          }
+        } else {
+          myDraft.error = () => failureText(err, next, saveFailed());
         }
       }
-      deptDraft.saving = false;
+      myDraft.saving = false;
       drawCard();
-      if (sheetKind === "depts" && activeSheet === dlg) renderDeptsSheet(dlg);
+      if (stillMine()) renderDeptsSheet(myDlg);
     }
 
     // === Withheld Content Sheet ===
     function currentBlockList() {
+      const blockDraft = sheetState.blockDraft;
       return blockDraft.tab === "mentions" ? blockDraft.mentions : blockDraft.names;
     }
 
     function blockListInnerHTML() {
+      const blockDraft = sheetState.blockDraft;
       const list = currentBlockList();
       const q = blockDraft.filter.trim().toLowerCase();
       const filtered = [];
@@ -721,7 +824,7 @@ duomuApp.register(function* (shared) {
               <span class="kb-grp-item-name" title="${esc(it.text)}">${esc(it.text)}</span>
               <span class="kb-grp-item-acts">
                 ${tag}
-                <button type="button" class="icon-btn kb-grp-rm" data-kb-grp-rm-block="${it.idx}" aria-label="${esc(tt("kb.remove", "移除"))}">${ico("x")}</button>
+                <button type="button" class="icon-btn kb-grp-rm" data-kb-grp-rm-block="${it.idx}" aria-label="${esc(tt("kb.remove", "移除"))}"${blockDraft.saving ? " disabled" : ""}>${ico("x")}</button>
               </span>
             </div>`;
           }).join("")
@@ -729,34 +832,66 @@ duomuApp.register(function* (shared) {
       return `<div class="kb-grp-list-scroll${blockDraft.pasteOpen ? " has-paste" : ""}">${rows}</div>
         <div class="kb-grp-list-foot">
           <span>${esc(tt("kb.groupShowing", "显示 {shown} / {total}", { shown: shown.length, total: filtered.length }))}</span>
-          ${more > 0 ? `<button type="button" class="btn ghost small" data-kb-grp-act="block-more">${esc(tt("kb.groupShowMore", "再显示 {n} 条", { n: Math.min(LIST_PAGE, more) }))}</button>` : ""}
+          ${more > 0 ? `<button type="button" class="btn ghost small" data-kb-grp-act="block-more"${blockDraft.saving ? " disabled" : ""}>${esc(tt("kb.groupShowMore", "再显示 {n} 条", { n: Math.min(LIST_PAGE, more) }))}</button>` : ""}
         </div>`;
     }
 
     function blockDraftItems() {
+      const blockDraft = sheetState.blockDraft;
       return normBlock(blockDraft.mentions, blockDraft.names);
     }
 
     function blockDirty() {
-      return !sameBlock(blockDraftItems(), cfg?.block || []);
+      const blockDraft = sheetState.blockDraft;
+      return !sameBlock(blockDraftItems(), blockDraft.baseBlock);
+    }
+
+    function blockMentionsDirty() {
+      const blockDraft = sheetState.blockDraft;
+      return !sameTextSet(blockDraft.mentions, blockDraft.baseMentions);
     }
 
     function blockDiffCount() {
+      const blockDraft = sheetState.blockDraft;
       const toKeys = (arr) => arr.map((x) => (x.mention ? "m:" : "n:") + x.text);
-      return diffCount(toKeys(cfg?.block || []), toKeys(blockDraftItems()));
+      return diffCount(toKeys(blockDraft.baseBlock), toKeys(blockDraftItems()));
+    }
+
+    function blockSaveNoteText(blockDraft, mentionsDirty) {
+      if (mentionsDirty && blockDraft.baseEnabled) {
+        return tt("kb.groupRecheckTurnsOffNote", "先关搜索并用付费小模型重判，需手动再开");
+      }
+      if (mentionsDirty) {
+        return tt("kb.groupRecheckPaidNote", "保存将用付费小模型重判");
+      }
+      if (blockDraft.baseEnabled) {
+        return tt("kb.groupTurnsOffManualNote", "保存先关搜索，需手动再开");
+      }
+      return "";
     }
 
     function renderBlockSheet(dlg) {
+      const blockDraft = sheetState.blockDraft;
       const dirty = blockDirty();
+      const mentionsDirty = blockMentionsDirty();
       const changes = blockDiffCount();
       const pasteLines = splitLines(blockDraft.pasteDraft);
-      const unseenDept = !deptView;
-      const canSave = !blockDraft.saving && !unseenDept && (dirty || Boolean(cfg?.problem));
-      const statusTxt = dirty
-        ? tt("kb.groupDirtyCount", "已改 {n} 处", { n: changes })
-        : cfg?.version
-          ? tt("kb.groupSyncedVersion", "已同步 · v{v}", { v: cfg.version })
-          : tt("kb.groupSynced", "已同步");
+      const locked = blockDraft.saving;
+      const unseenDept = !blockDraft.hasDeptDigest && !deptView;
+      const canSave = !locked && !unseenDept && (dirty || Boolean(blockDraft.baseProblem));
+      const saveNote = blockSaveNoteText(blockDraft, mentionsDirty);
+      const saveBtnTxt = locked
+        ? tt("kb.groupSaving", "保存中…")
+        : mentionsDirty
+          ? tt("kb.groupSaveRecheck", "保存并重判")
+          : tt("kb.groupSave", "保存名单");
+      const statusTxt = locked
+        ? tt("kb.groupSaving", "保存中…")
+        : dirty
+          ? tt("kb.groupDirtyCount", "已改 {n} 处", { n: changes })
+          : blockDraft.baseVersion
+            ? tt("kb.groupSyncedVersion", "已同步 · v{v}", { v: blockDraft.baseVersion })
+            : tt("kb.groupSynced", "已同步");
       dlg.innerHTML = `<div class="sheet-handle"></div>
         <div class="sheet-head">
           <h3>${esc(tt("kb.groupBlockTitle", "不给的内容"))}</h3>
@@ -765,50 +900,51 @@ duomuApp.register(function* (shared) {
         <div class="sheet-body">
           ${blockDraft.error ? `<div class="kb-grp-alert is-err" role="alert"><div class="kb-grp-alert-main">${ico("triangle-alert")}<span class="kb-grp-alert-text">${esc(blockDraft.error())}</span></div></div>` : ""}
           <div class="seg" role="tablist">
-            <button type="button" role="tab" aria-selected="${blockDraft.tab === "mentions"}" class="${blockDraft.tab === "mentions" ? "on" : ""}" data-kb-grp-tab="mentions">${esc(tt("kb.groupMentions", "提到就挡"))} (${blockDraft.mentions.length})</button>
-            <button type="button" role="tab" aria-selected="${blockDraft.tab === "names"}" class="${blockDraft.tab === "names" ? "on" : ""}" data-kb-grp-tab="names">${esc(tt("kb.groupNames", "只挡此名"))} (${blockDraft.names.length})</button>
+            <button type="button" role="tab" aria-selected="${blockDraft.tab === "mentions"}" class="${blockDraft.tab === "mentions" ? "on" : ""}" data-kb-grp-tab="mentions"${locked ? " disabled" : ""}>${esc(tt("kb.groupMentions", "提到就挡"))} (${blockDraft.mentions.length})</button>
+            <button type="button" role="tab" aria-selected="${blockDraft.tab === "names"}" class="${blockDraft.tab === "names" ? "on" : ""}" data-kb-grp-tab="names"${locked ? " disabled" : ""}>${esc(tt("kb.groupNames", "只挡此名"))} (${blockDraft.names.length})</button>
           </div>
           <div class="kb-grp-toolbar">
             <div class="input-group">
               ${ico("search")}
-              <input type="search" id="kb-grp-block-search" value="${esc(blockDraft.filter)}" placeholder="${esc(tt("kb.groupSearchBlockPh", "搜索关键词或名字…"))}" aria-label="${esc(tt("kb.groupSearchBlockPh", "搜索关键词或名字…"))}">
+              <input type="search" id="kb-grp-block-search" value="${esc(blockDraft.filter)}" placeholder="${esc(tt("kb.groupSearchBlockPh", "搜索关键词或名字…"))}" aria-label="${esc(tt("kb.groupSearchBlockPh", "搜索关键词或名字…"))}"${locked ? " disabled" : ""}>
             </div>
             <div class="kb-grp-acts">
-              <button type="button" class="btn small" id="kb-grp-block-paste-toggle" data-kb-grp-act="block-toggle-paste">${esc(blockDraft.pasteOpen ? tt("kb.groupClosePaste", "收起粘贴") : tt("kb.groupBulkPaste", "批量粘贴"))}</button>
+              <button type="button" class="btn small" id="kb-grp-block-paste-toggle" data-kb-grp-act="block-toggle-paste"${locked ? " disabled" : ""}>${esc(blockDraft.pasteOpen ? tt("kb.groupClosePaste", "收起粘贴") : tt("kb.groupBulkPaste", "批量粘贴"))}</button>
             </div>
           </div>
           ${blockDraft.pasteOpen ? `<div class="kb-grp-paste">
             <div class="kb-grp-paste-head">
               <b>${esc(tt("kb.groupPasteBlockTitle", "批量粘贴屏蔽项"))}</b>
-              <span class="kb-grp-paste-hint">${esc(tt("kb.groupPasteFormatHint", "每行一条；群 ID 或飞书文档链接放行首"))}</span>
             </div>
-            <textarea id="kb-grp-block-paste" rows="3" spellcheck="false" placeholder="${esc(tt("kb.groupPasteBlockPh", "每行一条；群 ID 或飞书文档链接放行首"))}">${esc(blockDraft.pasteDraft)}</textarea>
+            <textarea id="kb-grp-block-paste" rows="3" spellcheck="false" placeholder="${esc(tt("kb.groupPasteBlockPh", "每行一条；群 ID 或飞书文档链接放行首"))}"${locked ? " disabled" : ""}>${esc(blockDraft.pasteDraft)}</textarea>
             <div class="kb-grp-paste-foot">
               <span class="tnum" id="kb-grp-paste-ready">${pasteLines.length ? esc(tt("kb.groupPasteReady", "{n} 行待加入", { n: pasteLines.length })) : ""}</span>
               <div class="kb-grp-acts">
-                <button type="button" class="btn small ghost" data-kb-grp-act="block-toggle-paste">${esc(tt("kb.groupCancel", "取消"))}</button>
-                <button type="button" class="btn small primary" id="kb-grp-block-paste-apply" data-kb-grp-act="block-apply-paste"${pasteLines.length ? "" : " disabled"}>${esc(tt("kb.groupPasteAdd", "加入名单（{n} 行）", { n: pasteLines.length }))}</button>
+                <button type="button" class="btn small ghost" data-kb-grp-act="block-toggle-paste"${locked ? " disabled" : ""}>${esc(tt("kb.groupCancel", "取消"))}</button>
+                <button type="button" class="btn small primary" id="kb-grp-block-paste-apply" data-kb-grp-act="block-apply-paste"${locked || !pasteLines.length ? " disabled" : ""}>${esc(tt("kb.groupPasteAdd", "加入名单（{n} 行）", { n: pasteLines.length }))}</button>
               </div>
             </div>
           </div>` : ""}
           <div class="kb-grp-list-box" id="kb-grp-block-list">${blockListInnerHTML()}</div>
-          <p class="kb-grp-recheck-note" id="kb-grp-recheck-note">${esc(cfg?.enabled
-            ? tt("kb.groupRecheckTurnsOffNote", "保存改动会先关闭搜索，并用付费小模型重判全库，判完前保持关闭。")
-            : tt("kb.groupRecheckPaidNote", "保存改动会调用付费小模型重判全库。"))}</p>
         </div>
         <div class="sheet-foot">
-          <span class="kb-grp-foot-status">${esc(statusTxt)}</span>
-          <div class="kb-grp-foot-btns">
-            <button type="button" class="btn small ghost" data-kb-grp-act="close">${esc(tt("kb.groupCancel", "取消"))}</button>
-            <button type="button" class="btn small primary" id="kb-grp-block-save" data-kb-grp-act="block-save"${canSave ? "" : " disabled"}>${esc(tt("kb.groupSaveRecheck", "保存并重判"))}</button>
+          ${saveNote ? `<p class="kb-grp-recheck-note" id="kb-grp-recheck-note">${esc(saveNote)}</p>` : ""}
+          <div class="kb-grp-foot-row">
+            <span class="kb-grp-foot-status">${esc(statusTxt)}</span>
+            <div class="kb-grp-foot-btns">
+              <button type="button" class="btn small ghost" data-kb-grp-act="close">${esc(tt("kb.groupCancel", "取消"))}</button>
+              <button type="button" class="btn small primary" id="kb-grp-block-save" data-kb-grp-act="block-save"${canSave ? "" : " disabled"}>${esc(saveBtnTxt)}</button>
+            </div>
           </div>
         </div>`;
       bindBlockSheet(dlg);
     }
 
     function bindBlockSheet(dlg) {
+      const blockDraft = sheetState.blockDraft;
       for (const tab of dlg.querySelectorAll("[data-kb-grp-tab]")) {
         tab.addEventListener("click", () => {
+          if (blockDraft.saving) return;
           blockDraft.tab = tab.dataset.kbGrpTab;
           blockDraft.limit = LIST_PAGE;
           renderBlockSheet(dlg);
@@ -816,6 +952,7 @@ duomuApp.register(function* (shared) {
       }
       const search = dlg.querySelector("#kb-grp-block-search");
       search?.addEventListener("input", () => {
+        if (blockDraft.saving) return;
         blockDraft.filter = search.value;
         blockDraft.limit = LIST_PAGE;
         const box = dlg.querySelector("#kb-grp-block-list");
@@ -826,6 +963,7 @@ duomuApp.register(function* (shared) {
       });
       const paste = dlg.querySelector("#kb-grp-block-paste");
       paste?.addEventListener("input", () => {
+        if (blockDraft.saving) return;
         blockDraft.pasteDraft = paste.value;
         const n = splitLines(paste.value).length;
         const ready = dlg.querySelector("#kb-grp-paste-ready");
@@ -837,6 +975,7 @@ duomuApp.register(function* (shared) {
         }
       });
       paste?.addEventListener("keydown", (ev) => {
+        if (blockDraft.saving) return;
         if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
           ev.preventDefault();
           applyBlockPaste(dlg);
@@ -845,8 +984,9 @@ duomuApp.register(function* (shared) {
       for (const btn of dlg.querySelectorAll("[data-kb-grp-act]")) {
         btn.addEventListener("click", () => {
           const act = btn.dataset.kbGrpAct;
-          if (act === "close") closeSheet();
-          else if (act === "block-toggle-paste") { blockDraft.pasteOpen = !blockDraft.pasteOpen; renderBlockSheet(dlg); }
+          if (act === "close") { closeSheet(); return; }
+          if (blockDraft.saving) return;
+          if (act === "block-toggle-paste") { blockDraft.pasteOpen = !blockDraft.pasteOpen; renderBlockSheet(dlg); }
           else if (act === "block-apply-paste") applyBlockPaste(dlg);
           else if (act === "block-save") void saveBlock(dlg);
         });
@@ -855,8 +995,10 @@ duomuApp.register(function* (shared) {
     }
 
     function bindBlockListButtons(dlg, scope) {
+      const blockDraft = sheetState.blockDraft;
       for (const btn of scope.querySelectorAll("[data-kb-grp-rm-block]")) {
         btn.addEventListener("click", () => {
+          if (blockDraft.saving) return;
           const list = currentBlockList();
           const idx = Number(btn.dataset.kbGrpRmBlock);
           if (Number.isInteger(idx) && idx >= 0 && idx < list.length) {
@@ -867,6 +1009,7 @@ duomuApp.register(function* (shared) {
         });
       }
       scope.querySelector('[data-kb-grp-act="block-more"]')?.addEventListener("click", () => {
+        if (blockDraft.saving) return;
         blockDraft.limit += LIST_PAGE;
         const box = dlg.querySelector("#kb-grp-block-list");
         if (box) {
@@ -877,6 +1020,8 @@ duomuApp.register(function* (shared) {
     }
 
     function applyBlockPaste(dlg) {
+      const blockDraft = sheetState.blockDraft;
+      if (blockDraft.saving) return;
       const added = splitLines(blockDraft.pasteDraft);
       if (!added.length) return;
       const list = currentBlockList();
@@ -893,57 +1038,126 @@ duomuApp.register(function* (shared) {
       renderBlockSheet(dlg);
     }
 
+    async function mergeBlockOnConflict(myDraft) {
+      const [freshCfg, freshDept] = await Promise.all([
+        shared.api(PATH).catch(() => null),
+        shared.api(DEPARTMENTS).catch(() => null),
+      ]);
+      if (freshCfg) {
+        const latestMentions = (freshCfg.block || []).filter((b) => Boolean(b.mention)).map((b) => b.text);
+        const latestNames = (freshCfg.block || []).filter((b) => !b.mention).map((b) => b.text);
+        myDraft.mentions = mergeList(myDraft.baseMentions, myDraft.mentions, latestMentions);
+        myDraft.names = mergeList(myDraft.baseNames, myDraft.names, latestNames);
+        myDraft.baseMentions = [...latestMentions];
+        myDraft.baseNames = [...latestNames];
+        myDraft.baseBlock = (freshCfg.block || []).map((b) => (b.mention ? { text: b.text, mention: true } : { text: b.text }));
+        myDraft.baseVersion = freshCfg.version;
+        myDraft.baseTakeover = freshCfg.takeover;
+        myDraft.baseEnabled = Boolean(freshCfg.enabled);
+        myDraft.baseProblem = freshCfg.problem || "";
+        cfg = lastCfg = freshCfg;
+      }
+      if (freshDept) {
+        myDraft.baseDeptDigest = freshDept.digest ?? "";
+        myDraft.hasDeptDigest = true;
+        deptView = lastDeptView = freshDept;
+      }
+      return Boolean(freshCfg || freshDept);
+    }
+
     async function saveBlock(dlg) {
-      if (blockDraft.saving || !cfg || !deptView) return;
+      const myDraft = sheetState.blockDraft;
+      const myDlg = dlg;
+      if (!myDraft || myDraft.saving) return;
+      const stillMine = () => activeSheet === myDlg && sheetState.kind === "block" && sheetState.blockDraft === myDraft;
+      const unapplied = splitLines(myDraft.pasteDraft).length;
+      if (unapplied > 0) {
+        myDraft.pasteOpen = true;
+        myDraft.error = () => tt("kb.groupUnappliedPaste", "粘贴框里还有 {n} 行未加入名单，请先点「加入名单」或清空后再保存", { n: unapplied });
+        renderBlockSheet(myDlg);
+        myDlg.querySelector("#kb-grp-block-paste")?.focus?.();
+        return;
+      }
       const dirty = blockDirty();
-      if (!dirty && !cfg.problem) return;
+      if (!dirty && !myDraft.baseProblem) return;
       const nextBlock = blockDraftItems();
-      blockDraft.saving = true;
-      blockDraft.error = null;
-      renderBlockSheet(dlg);
+      myDraft.saving = true;
+      myDraft.error = null;
+      renderBlockSheet(myDlg);
+      let step = 2;
+      let turnedOffInThisSave = false;
       try {
-        // Server refuses changing the withheld list while search is on:
-        // turn off first, then save the new list; stay off if the second step fails and never re-enable automatically.
-        if (cfg.enabled && dirty && cfg.problem !== "damaged") {
-          cfg = await shared.api(PATH, {
+        // Always send the version/digest the draft was opened from so polling never hides a concurrent edit.
+        // Whenever there is a problem ("damaged" or "takeover"), save directly with enabled=false to clear it.
+        if (myDraft.baseEnabled && dirty && !myDraft.baseProblem) {
+          step = 1;
+          const turnedOff = await shared.api(PATH, {
             body: {
               enabled: false,
-              block: cfg.block,
-              version: cfg.version,
-              takeover: cfg.takeover,
-              departments: deptView.digest ?? "",
+              block: myDraft.baseBlock,
+              version: myDraft.baseVersion,
+              takeover: myDraft.baseTakeover,
+              departments: myDraft.baseDeptDigest,
             },
           });
+          cfg = lastCfg = turnedOff;
+          myDraft.baseVersion = turnedOff.version;
+          myDraft.baseTakeover = turnedOff.takeover;
+          myDraft.baseEnabled = false;
+          myDraft.baseProblem = turnedOff.problem || "";
+          turnedOffInThisSave = true;
           drawCard();
+          if (!stillMine()) {
+            myDraft.saving = false;
+            return;
+          }
+          step = 2;
         }
-        cfg = await shared.api(PATH, {
+        cfg = lastCfg = await shared.api(PATH, {
           body: {
-            enabled: dirty ? false : cfg.enabled,
+            enabled: (dirty || Boolean(myDraft.baseProblem)) ? false : myDraft.baseEnabled,
             block: nextBlock,
-            version: cfg.version,
-            takeover: cfg.takeover,
-            departments: deptView.digest ?? "",
+            version: myDraft.baseVersion,
+            takeover: myDraft.baseTakeover,
+            departments: myDraft.baseDeptDigest,
           },
         });
         shared.toast?.(tt("kb.saved", "已保存"));
-        blockDraft.saving = false;
+        myDraft.saving = false;
         drawCard();
         schedulePoll();
-        closeSheet();
+        if (stillMine()) closeSheet();
         return;
       } catch (err) {
-        blockDraft.error = () => failureText(err, nextBlock, saveFailed());
-        if (err?.status === 409) {
-          // Refresh latest server versions while keeping all user edits intact.
-          await Promise.all([
-            shared.api(PATH).then((fresh) => { cfg = fresh; }).catch(() => {}),
-            shared.api(DEPARTMENTS).then((fresh) => { deptView = fresh; }).catch(() => {}),
-          ]);
+        const errCode = err?.code || err?.data?.code || "";
+        if (err?.status === 409 && errCode !== "pending") {
+          const merged = await mergeBlockOnConflict(myDraft);
+          if (merged) {
+            myDraft.error = () => turnedOffInThisSave
+              ? tt("kb.groupErrorMergedAfterOff", "搜索已先关闭，但名单刚在别处改过，已按最新名单合并你的增删。核对后再点保存")
+              : tt("kb.groupErrorMerged", "名单刚在别处改过，已按最新名单合并你的增删。核对后再点保存");
+          } else {
+            myDraft.error = () => failureText(err, nextBlock, saveFailed());
+          }
+        } else if (step === 1) {
+          // Turning off failed before step 2: search stays on with the old list (or unknown while offline); never show it as off.
+          myDraft.error = () => isOfflineError(err)
+            ? tt("kb.groupErrorTurnOffOffline", "网络已断开，搜索仍开着且沿用旧名单（状态待恢复连接后核实）；已保留你的编辑")
+            : tt("kb.groupErrorTurnOffFailed", "没关掉搜索也没保存，搜索仍开着且沿用旧名单；已保留你的编辑，稍后再试");
+        } else if (turnedOffInThisSave) {
+          myDraft.error = () => isOfflineError(err)
+            ? tt("kb.groupErrorSaveAfterOffOffline", "网络已断开，搜索已先关闭，新名单未保存；已保留你的编辑，恢复连接后再保存")
+            : tt("kb.groupErrorSaveAfterOff", "搜索已先关闭，但新名单未保存：{reason}", { reason: failureText(err, nextBlock, saveFailed()) });
+        } else {
+          myDraft.error = () => failureText(err, nextBlock, saveFailed());
+          if (err?.status === 409) {
+            await mergeBlockOnConflict(myDraft);
+          }
         }
       }
-      blockDraft.saving = false;
+      myDraft.saving = false;
       drawCard();
-      if (sheetKind === "block" && activeSheet === dlg) renderBlockSheet(dlg);
+      if (stillMine()) renderBlockSheet(myDlg);
     }
 
     // === Inspect ("查原因") Sheet ===
@@ -955,6 +1169,7 @@ duomuApp.register(function* (shared) {
     }
 
     function whyHitsHTML() {
+      const whyState = sheetState.whyState;
       if (whyState.error) {
         return `<div class="kb-grp-alert is-err" role="alert"><div class="kb-grp-alert-main">${ico("triangle-alert")}<span class="kb-grp-alert-text">${esc(whyState.error())}</span></div></div>`;
       }
@@ -990,6 +1205,7 @@ duomuApp.register(function* (shared) {
     }
 
     function whyTotalText() {
+      const whyState = sheetState.whyState;
       if (!whyState || whyState.pending === null) {
         return tt("kb.groupInspectNotCounted", "待判：未统计");
       }
@@ -1002,6 +1218,7 @@ duomuApp.register(function* (shared) {
     }
 
     function renderWhySheet(dlg) {
+      const whyState = sheetState.whyState;
       dlg.innerHTML = `<div class="sheet-handle"></div>
         <div class="sheet-head">
           <h3>${esc(tt("kb.groupInspect", "查原因"))}</h3>
@@ -1015,9 +1232,11 @@ duomuApp.register(function* (shared) {
           <div id="kb-grp-why-results">${whyHitsHTML()}</div>
         </div>
         <div class="sheet-foot">
-          <span class="kb-grp-foot-status" id="kb-grp-why-total">${esc(whyTotalText())}</span>
-          <div class="kb-grp-foot-btns">
-            <button type="button" class="btn small" data-kb-grp-act="close">${esc(tt("kb.close", "关闭"))}</button>
+          <div class="kb-grp-foot-row">
+            <span class="kb-grp-foot-status" id="kb-grp-why-total">${esc(whyTotalText())}</span>
+            <div class="kb-grp-foot-btns">
+              <button type="button" class="btn small" data-kb-grp-act="close">${esc(tt("kb.close", "关闭"))}</button>
+            </div>
           </div>
         </div>`;
       const search = dlg.querySelector("#kb-grp-why-search");
@@ -1032,12 +1251,13 @@ duomuApp.register(function* (shared) {
     }
 
     async function runInspect(query) {
-      if (!whyState || sheetKind !== "why") return;
+      const whyState = sheetState.whyState;
+      if (!whyState || sheetState.kind !== "why") return;
       const seq = ++whyState.seq;
       whyState.loading = true;
       whyState.error = null;
       const updateResults = () => {
-        if (!activeSheet || sheetKind !== "why") return;
+        if (!activeSheet || sheetState.kind !== "why") return;
         const box = activeSheet.querySelector("#kb-grp-why-results");
         if (box) box.innerHTML = whyHitsHTML();
         const tot = activeSheet.querySelector("#kb-grp-why-total");
@@ -1047,13 +1267,13 @@ duomuApp.register(function* (shared) {
       try {
         const qs = query.trim() ? `?q=${encodeURIComponent(query.trim())}` : "";
         const res = await shared.api(INSPECT_PATH + qs);
-        if (!whyState || seq !== whyState.seq) return;
+        if (sheetState.whyState !== whyState || seq !== whyState.seq) return;
         whyState.items = Array.isArray(res?.items) ? res.items : [];
         whyState.allowed = nonNegInt(res?.allowed);
         whyState.blocked = nonNegInt(res?.blocked);
         whyState.pending = nonNegInt(res?.pending);
       } catch (err) {
-        if (!whyState || seq !== whyState.seq) return;
+        if (sheetState.whyState !== whyState || seq !== whyState.seq) return;
         whyState.error = () => isOfflineError(err)
           ? tt("kb.groupInspectOffline", "网络已断开，暂无法查询")
           : tt("kb.groupInspectFailed", "查不到条目状态，稍后再试");
@@ -1063,17 +1283,17 @@ duomuApp.register(function* (shared) {
     }
 
     function renderSheet(dlg) {
-      if (sheetKind === "depts") renderDeptsSheet(dlg);
-      else if (sheetKind === "block") renderBlockSheet(dlg);
-      else if (sheetKind === "why") renderWhySheet(dlg);
+      if (sheetState.kind === "depts" && sheetState.deptDraft) renderDeptsSheet(dlg);
+      else if (sheetState.kind === "block" && sheetState.blockDraft) renderBlockSheet(dlg);
+      else if (sheetState.kind === "why" && sheetState.whyState) renderWhySheet(dlg);
     }
 
     async function loadAll() {
       cfgLoadErr = deptLoadErr = cardErr = null;
       drawCard();
       await Promise.all([
-        shared.api(PATH).then((fresh) => { cfg = fresh; }).catch(() => { cfgLoadErr = loadFailed; }),
-        shared.api(DEPARTMENTS).then((fresh) => { deptView = fresh; }).catch(() => { deptLoadErr = loadFailed; }),
+        shared.api(PATH).then((fresh) => { cfg = lastCfg = fresh; }).catch(() => { cfgLoadErr = loadFailed; }),
+        shared.api(DEPARTMENTS).then((fresh) => { deptView = lastDeptView = fresh; }).catch(() => { deptLoadErr = loadFailed; }),
       ]);
       if (!live()) return;
       drawCard();
@@ -1081,10 +1301,15 @@ duomuApp.register(function* (shared) {
     }
 
     relabel = () => {
-      if (!live()) return;
-      drawCard();
-      if (activeSheet && sheetKind) renderSheet(activeSheet);
+      if (live()) drawCard();
+      if (activeSheet && sheetState.kind) renderSheet(activeSheet);
     };
+
+    // If a sheet was already open when the page re-mounted (e.g. language switch),
+    // re-render it in the active language and bind it to this card without touching its draft.
+    if (activeSheet && sheetState.kind) {
+      renderSheet(activeSheet);
+    }
 
     await loadAll();
   }

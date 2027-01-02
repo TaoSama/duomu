@@ -576,12 +576,16 @@ a.kb-src-row:hover { background: var(--bg-2); }
 .kb-grp-hit-row .pill::before { width: 5px; height: 5px; }
 
 .kb-grp-recheck-note {
-  margin: 0; font-size: var(--fs-small); color: var(--t-secondary);
+  margin: 0; font-size: var(--fs-small); line-height: 1.4; color: var(--t-secondary);
 }
 .kb-grp-sheet .sheet-foot {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  display: flex; flex-direction: column; gap: 6px;
   padding: 10px 16px 14px; border-top: var(--bw) solid var(--line);
   background: var(--bg); font-size: var(--fs-small);
+}
+.kb-grp-foot-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; min-width: 0;
 }
 .kb-grp-foot-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--t-meta); }
 .kb-grp-foot-btns { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; flex: none; }
@@ -679,14 +683,21 @@ a.kb-src-row:hover { background: var(--bg-2); }
   .kb-grp-nav-row { padding: 10px 14px; }
   .kb-grp-paste textarea { font-size: var(--fs-lead); }
   .kb-grp-sheet {
-    position: fixed; inset: auto 0 0 0; margin: 0;
+    position: fixed;
+    inset: auto 0 0 0;
+    margin: 0 0 max(0px, calc(100dvh - var(--vh, 100dvh) - var(--vtop, 0px))) 0;
     width: 100%; max-width: 100%;
-    max-height: min(84vh, calc(var(--vh) * .84));
+    max-height: min(92dvh, calc(var(--vh, 100dvh) - 12px - env(safe-area-inset-top)));
     border-radius: calc(18px * var(--round)) calc(18px * var(--round)) 0 0;
     border-bottom: 0; border-left: 0; border-right: 0;
   }
   .kb-grp-sheet .sheet-handle { display: block; }
   .kb-grp-sheet .sheet-foot { padding: 10px 14px max(14px, env(safe-area-inset-bottom)); }
+  html.kb-open .kb-grp-sheet .sheet-handle { display: none; }
+  html.kb-open .kb-grp-sheet .sheet-head { padding: 10px 14px 8px; }
+  html.kb-open .kb-grp-sheet .sheet-body { padding: 8px 14px 10px; gap: 8px; }
+  html.kb-open .kb-grp-sheet .sheet-foot { padding: 8px 14px 10px; }
+  html.kb-open .kb-grp-sheet .kb-grp-list-scroll.has-paste { max-height: 110px; }
 }
 @media (max-width: 599.98px) {
   .kb-set-actions { flex-wrap: nowrap; }
