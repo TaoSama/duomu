@@ -185,6 +185,10 @@ test("F6: parseOKR unified progress, target, date, edge-number, and colon rules"
     ["- [~] **Rev28**：缓存命中率提高到 95%，进度 3/8", 0.375, "rev 28"],
     ["- [~] **Rev29**：首批灰度已完成 1,200%", 1, "rev 29"],
     ["- [~] **Rev30**：预计于 5/15 完成，实际进度 80%", 0.8, "rev 30"],
+    // Fourth review phrases (rule 1: progress cue before the number always wins over intervening target word):
+    ["- [~] **Rev31**：目前已完成目标的 40%，剩余 3/5 待处理", 0.4, "rev 31: 已完成 before 40% wins over 目标 and 3/5"],
+    ["- [~] **Rev32**：已完成季度目标的 75%，还差 1/4", 0.75, "rev 32: 已完成 before 75% wins over 季度目标 and 1/4"],
+    ["- [~] **Rev33**：已完成年度目标的 60%", 0.6, "rev 33: 已完成 before 60% wins over 年度目标"],
   ];
   const md = ["## O1 Table", ...cases.map(([line]) => line)].join("\n");
   const okr = T.parseOKR(md);

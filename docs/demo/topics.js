@@ -77,7 +77,7 @@
         const clamped = Math.min(1, val);
         const pre = before.match(PROG_PRE_RE);
         const boundPost = isPct && BOUND_POST_RE.test(after);
-        if (pre && !BOUND_PRE_RE.test(pre[1]) && !boundPost) { if (explicit === null) explicit = clamped; continue; }
+        if (pre) { if (explicit === null) explicit = clamped; continue; }
         if (isPct) {
           if (BOUND_PRE_RE.test(before) || REACH_PRE_RE.test(before) || boundPost) continue;
           if (barePct === null) barePct = clamped;
