@@ -39,7 +39,7 @@ var (
 
 const daySummaryPasswordMin = 8
 
-func daySummarySecret(text string) bool {
+func daySummaryKnownSecret(text string) bool {
 	if larkCredentialType(text) != "" || slices.ContainsFunc(daySummarySecrets, func(re *regexp.Regexp) bool { return re.MatchString(text) }) {
 		return true
 	}
@@ -55,9 +55,16 @@ func daySummarySecret(text string) bool {
 			return true
 		}
 	}
+	return false
+}
+
+func daySummarySecret(text string) bool {
+	if daySummaryKnownSecret(text) {
+		return true
+	}
 	// A document's address or a machine's number is long too, and no secret.
 	return slices.ContainsFunc(daySummaryRandomRe.FindAllString(daySummaryURLRe.ReplaceAllString(text, ""), -1), func(s string) bool {
-		return mixed(s) && !daySummarySerialRe.MatchString(s)
+		return strings.ContainsFunc(s, unicode.IsDigit) && strings.ContainsFunc(s, unicode.IsLetter) && !daySummarySerialRe.MatchString(s)
 	})
 }
 

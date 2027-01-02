@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -25,7 +24,7 @@ func TestKBGroupNextNeedsAnotherAllowedPart(t *testing.T) {
 	}{
 		{"nothing", -1, 0, 0},
 		{"only the first", 0, 1, 0},
-		{"only the last", kbGroupPageParts + 1, 0, kbGroupPageParts + 1},
+		{"only the last", kbGroupPageParts + 1, 1, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var lines []string
@@ -43,12 +42,6 @@ func TestKBGroupNextNeedsAnotherAllowedPart(t *testing.T) {
 			}
 			if tc.allowed < 0 && (strings.Contains(raw, `"next"`) || !strings.Contains(raw, kbGroupNothing)) {
 				t.Errorf("revealed a withheld document: %s", raw)
-			}
-			if tc.wantNext != 0 {
-				page, _ := r.read(url.Values{"doc": {kbGroupTestDocx}, "from": {fmt.Sprint(out.Next)}})
-				if len(page.Results) != 1 || !strings.Contains(page.Results[0].Text, "可读") || page.Next != 0 {
-					t.Errorf("last page: %d results, next=%d", len(page.Results), page.Next)
-				}
 			}
 		})
 	}

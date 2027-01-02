@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"path"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,7 +37,7 @@ func newKBGroupReadRequest(q url.Values) (in kbGroupReadRequest, ok bool) {
 		Path: get("path"), Find: clipRunesExact(get("find"), kbGroupQueryRunes), Repos: clipRunesExact(get("repos"), kbGroupQueryRunes)}
 	if from := get("from"); from != "" {
 		n, err := strconv.Atoi(from)
-		if err != nil || n < 0 || n >= kbGroupPartsMax {
+		if err != nil || n < 0 || n >= kbGroupPartsMax || n%kbGroupPageParts != 0 {
 			return in, false
 		}
 		in.From = n
@@ -52,7 +51,7 @@ func newKBGroupReadRequest(q url.Values) (in kbGroupReadRequest, ok bool) {
 func (in kbGroupReadRequest) ask() kbGroupAsk {
 	from := ""
 	if in.From > 0 {
-		from = fmt.Sprintf("（从第 %d 段起）", in.From+1)
+		from = fmt.Sprintf("（第 %d 页）", in.From/kbGroupPageParts+1)
 	}
 	switch {
 	case in.Doc != "":
@@ -136,10 +135,21 @@ func (s *Server) kbGroupReadChecked(ctx context.Context, in kbGroupReadRequest, 
 	if len(checked.Reasons) != q.Upto {
 		return reply, errors.New("incomplete part verdicts")
 	}
-	end := min(in.From+kbGroupPageParts, len(q.Parts))
-	for i := in.From; i < end; i++ {
-		if reason := checked.Reasons[i]; reason != "" {
-			reply.Withheld[reason]++
+	// Public offsets count only allowed parts. Original positions stay in Shown.
+	allowed := 0
+	for i, reason := range checked.Reasons {
+		if reason != "" {
+			if allowed >= in.From {
+				reply.Withheld[reason]++
+			}
+			continue
+		}
+		if allowed == in.From+kbGroupPageParts {
+			reply.Next = allowed
+			break
+		}
+		allowed++
+		if allowed <= in.From {
 			continue
 		}
 		if last := len(reply.Results) - 1; q.Whole && last >= 0 {
@@ -148,9 +158,6 @@ func (s *Server) kbGroupReadChecked(ctx context.Context, in kbGroupReadRequest, 
 		}
 		reply.Results = append(reply.Results, q.Parts[i])
 		reply.Shown = append(reply.Shown, kbGroupNote{Ref: fmt.Sprintf("%s 第 %d 段起", q.Parts[i].URL, i+1), Title: q.Parts[i].Title})
-	}
-	if offset := slices.Index(checked.Reasons[end:], ""); offset >= 0 {
-		reply.Next = end + offset
 	}
 	return reply, nil
 }

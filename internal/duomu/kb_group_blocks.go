@@ -12,22 +12,18 @@ import (
 
 const kbGroupOmitted = "\n[已省略嵌入内容]\n"
 
-// Metadata belongs to the policy and model, never to the returned text of an
-// unread attachment. Keep all links, even when a block has several of them.
+var larkLineTags = []string{"title", "p", "h1", "h2", "h3", "h4", "h5", "h6", "h7", "h8", "h9", "li", "tr", "pre",
+	"blockquote", "callout", "checkbox", "figure", "hr", "table", "ul", "ol"}
+
+// Every attribute participates in the policy. Resource identifiers stay local
+// and are checked separately from prose, since their random shape is expected.
 func (text *kbGroupText) blockAttribute(key, value string) {
 	if strings.TrimSpace(value) == "" {
 		return
 	}
-	switch key {
-	case "src", "token", "doc-id", "file-token", "document-token", "wiki-token", "app-token":
-		// Opaque resource IDs are checked against document identities locally.
-		// They are neither prose nor a reason to send a media handle to a model.
-		if larkObjectToken.MatchString(value) {
-			text.IDs = append(text.IDs, kbGroupDocKeyPrefix+value)
-			return
-		}
-		fallthrough
-	case "caption", "alt", "name", "title", "user-name", "file-name", "filename", "href", "url":
+	if (key == "src" || key == "id" || key == "token" || strings.HasSuffix(key, "-id") || strings.HasSuffix(key, "-token")) && larkObjectToken.MatchString(value) {
+		text.IDs = append(text.IDs, kbGroupDocKeyPrefix+value)
+	} else {
 		text.Names = append(text.Names, value)
 	}
 }
@@ -68,6 +64,11 @@ func (text *kbGroupText) groupBlockText(doc larkArtifactReadResult, host string)
 			}
 			f := frame{start: readable}
 			switch name {
+			case "html5-block":
+				if err := text.checkHTMLBlock(doc.HTMLBlocks[attrs["data-ref"]]); err != nil {
+					return "", err
+				}
+				fallthrough
 			case "img", "whiteboard", "source", "file", "bitable", "base_ref", "base-ref":
 				f.omit = true
 				if omitted == 0 {
@@ -76,24 +77,17 @@ func (text *kbGroupText) groupBlockText(doc larkArtifactReadResult, host string)
 				omitted++
 			case "synced-source", "synced_source", "synced-reference", "synced_reference", "readonly-block":
 				f.required = true
-			case "html5-block":
-				body, err := text.groupHTMLText(doc.HTMLBlocks[attrs["data-ref"]])
-				if err != nil {
-					return "", err
+			case "sheet", "cite":
+				if omitted > 0 && (name == "sheet" || attrs["file-type"] == "sheets") {
+					return "", errors.New("sheet inside omitted content")
 				}
-				if omitted == 0 {
-					line()
-					out.WriteString(body)
-					readable++
-					line()
-				} else {
-					text.Names = append(text.Names, body)
+				if name == "cite" {
+					break
 				}
-			case "sheet":
 				if attrs["token"] == "" {
 					return "", errors.New("missing embedded sheet token")
 				}
-			case "a", "button", "bookmark", "chat_card", "cite", "br", "span", "b", "strong", "i", "em", "u", "s", "del", "code",
+			case "a", "button", "bookmark", "chat_card", "br", "span", "b", "strong", "i", "em", "u", "s", "del", "code",
 				"grid", "column", "colgroup", "col", "tbody", "thead", "tfoot", "td", "th", "sub-page", "sub-page-list", "task", "time",
 				"title", "p", "h1", "h2", "h3", "h4", "h5", "h6", "h7", "h8", "h9", "li", "tr", "pre",
 				"blockquote", "callout", "checkbox", "figure", "hr", "table", "ul", "ol":
@@ -155,45 +149,36 @@ func (text *kbGroupText) groupBlockText(doc larkArtifactReadResult, host string)
 	}
 }
 
-// HTML sidecars can contain ordinary HTML void elements and named entities.
-// Never interpret their markup as document XML or return executable content.
-func (text *kbGroupText) groupHTMLText(raw string) (string, error) {
+// HTML is evidence for the check only. Check both individual text nodes
+// and their concatenation so inline markup cannot split a listed phrase.
+func (text *kbGroupText) checkHTMLBlock(raw string) error {
 	z := html.NewTokenizer(strings.NewReader(raw))
-	var out strings.Builder
-	var skip string
-	readable := false
+	var body strings.Builder
 	for {
-		switch z.Next() {
+		kind := z.Next()
+		switch kind {
 		case html.ErrorToken:
 			if err := z.Err(); !errors.Is(err, io.EOF) {
-				return "", err
+				return err
 			}
-			if !readable {
-				return "", errors.New("missing HTML block text")
+			value := strings.TrimSpace(body.String())
+			if value == "" {
+				return errors.New("missing HTML block text")
 			}
-			return strings.TrimSpace(out.String()), nil
+			text.Names = append(text.Names, value)
+			return nil
 		case html.StartTagToken, html.SelfClosingTagToken:
-			tag := z.Token()
-			for _, a := range tag.Attr {
+			if kind == html.SelfClosingTagToken {
+				z.NextIsNotRawText()
+			}
+			for _, a := range z.Token().Attr {
 				text.blockAttribute(a.Key, a.Val)
 			}
-			switch tag.Data {
-			case "script", "style":
-				skip = tag.Data
-			case "img", "video", "audio", "iframe", "object", "embed":
-				out.WriteString(kbGroupOmitted)
-			case "br", "p", "div", "li", "tr":
-				out.WriteByte('\n')
-			}
-		case html.EndTagToken:
-			if token := z.Token(); token.Data == skip {
-				skip = ""
-			}
 		case html.TextToken:
-			if skip == "" {
-				body := string(z.Text())
-				readable = readable || strings.TrimSpace(body) != ""
-				out.WriteString(body)
+			value := string(z.Text())
+			body.WriteString(value)
+			if v := strings.TrimSpace(value); v != "" {
+				text.Names = append(text.Names, v)
 			}
 		}
 	}
