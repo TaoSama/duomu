@@ -42,6 +42,7 @@ duomuApp.register(function* (shared) {
       altBtn.classList.toggle("danger", !!alt && altWarn);
     }
     askDlg.classList.toggle("ask-compact", compact);
+    askDlg.classList.toggle("ask-choice", !!alt);
     askDlg.returnValue = "";
     askDlg.showModal();
     if (value === undefined) okBtn.focus(); else { input.focus(); input.select(); }
@@ -65,7 +66,7 @@ duomuApp.register(function* (shared) {
       altBtn.classList.remove("danger", "warn");
     }
   }
-  askDlg.addEventListener("close", () => { if (!askDlg.open) { askDlg.classList.remove("ask-compact"); clearClosedAsk(); askEnd?.(askDlg.returnValue); } });
+  askDlg.addEventListener("close", () => { if (!askDlg.open) { askDlg.classList.remove("ask-compact", "ask-choice"); clearClosedAsk(); askEnd?.(askDlg.returnValue); } });
   askDlg.addEventListener("click", (e) => { if (e.target.closest("[data-ask-cancel]") || e.target === askDlg) askDlg.close(""); });
   // Enter that picks an input-method word must not submit.
   (0, shared.$)("#ask-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && (0, shared.composing)(e)) e.preventDefault(); });
@@ -545,85 +546,199 @@ duomuApp.register(function* (shared) {
   const changingArchive = new Set();
   const archiveClosesPane = (r) => r.kind === "codex" && r.src === "pane";
   const RUNNING_PANE_STATES = new Set(["working", "blocked", "compacting", "waiting", "starting"]);
-  const isRunningPaneRow = (r) => !!r && r.src === "pane" && !r.term &&
-    (RUNNING_PANE_STATES.has(r.rawStatus) || RUNNING_PANE_STATES.has(r.status));
+  const findExt = (id) => (typeof shared.ext !== "undefined" && Array.isArray(shared.ext)
+    ? shared.ext.find((e) => e.id === id)
+    : null);
+  const isStoppableExternal = (e) => !!e && !!e.live && !!e.can_stop && e.send_via === "headless" &&
+    !e.read_only && e.can_send !== false && RUNNING_PANE_STATES.has(e.status);
+  const isRunningCategory = (category) => category === "running_pane" || category === "running_ext";
   const archiveErrorDetail = (err) => [404, 405].includes(err.status)
     ? (globalThis.DuomuI18n?.t("ctx.oldVersion") ?? "这台电脑的 Duomu 版本可能较旧")
     : err.status ? err.message : (globalThis.DuomuI18n?.t("ctx.unreachable") ?? "连接不到这台电脑，请重试");
+  const stopErrorDetail = (err) => err?.status ? (err.message || archiveErrorDetail(err))
+    : err?.name === "TypeError" ? (globalThis.DuomuI18n?.t("ctx.unreachable") ?? "连接不到这台电脑，请重试")
+    : (err?.message || archiveErrorDetail(err));
 
-  async function stopRunningPane(r) {
-    const livePane = (0, shared.find)(r.id);
-    if (livePane && livePane.session !== r.session) {
-      return { ok: false, reason: "pane_changed" };
+  function snapshotArchiveTarget(r) {
+    if (!r || r.term) return { category: "normal" };
+    if (r.src === "pane") {
+      const livePane = (0, shared.find)(r.id);
+      if (livePane) {
+        const worker = typeof shared.workerAtPane === "function" ? (0, shared.workerAtPane)(r.id, livePane) : null;
+        const running = RUNNING_PANE_STATES.has(livePane.status);
+        return {
+          category: running ? "running_pane" : (archiveClosesPane(r) ? "idle_codex_pane" : "normal"),
+          hasPane: true,
+          gen: livePane.gen,
+          workerName: worker?.name || "",
+          workerCreatedAt: worker?.created_at || "",
+        };
+      }
+      const running = RUNNING_PANE_STATES.has(r.rawStatus) || RUNNING_PANE_STATES.has(r.status);
+      return {
+        category: running ? "running_pane" : (archiveClosesPane(r) ? "idle_codex_pane" : "normal"),
+        hasPane: false,
+        gen: undefined,
+        workerName: "",
+        workerCreatedAt: "",
+      };
     }
-    if (!livePane) return { ok: true, closed: false };
-    const worker = typeof shared.workerAtPane === "function" ? (0, shared.workerAtPane)(r.id, livePane) : null;
+    if (r.src === "ext") {
+      const liveExt = findExt(r.id);
+      if (liveExt) {
+        return { category: liveExt.session === r.session && isStoppableExternal(liveExt) ? "running_ext" : "normal" };
+      }
+      const rowRunningExt = !!r.live && !!(r.canStop ?? r.can_stop) && (r.sendVia ?? r.send_via) === "headless" &&
+        !(r.readOnly ?? r.read_only) && (r.canSend ?? r.can_send) !== false &&
+        (RUNNING_PANE_STATES.has(r.rawStatus) || RUNNING_PANE_STATES.has(r.status));
+      return { category: rowRunningExt ? "running_ext" : "normal" };
+    }
+    return { category: "normal" };
+  }
+
+  function verifyArchiveTarget(r, snap, stopRunning) {
+    if (!r || r.term) return { ok: true };
+    if (r.src === "pane") {
+      const livePane = (0, shared.find)(r.id);
+      if (!livePane) {
+        if (snap.category === "running_pane") {
+          return { ok: false, reason: stopRunning ? "stop_unconfirmed" : "state_changed" };
+        }
+        if (snap.category === "idle_codex_pane") return { ok: false, reason: "pane_changed" };
+        return { ok: true };
+      }
+      if (!snap.hasPane || livePane.session !== r.session || livePane.gen !== snap.gen) {
+        return { ok: false, reason: "pane_changed" };
+      }
+      const curWorker = typeof shared.workerAtPane === "function" ? (0, shared.workerAtPane)(r.id, livePane) : null;
+      if ((curWorker?.name || "") !== snap.workerName || (curWorker?.created_at || "") !== snap.workerCreatedAt) {
+        return { ok: false, reason: "pane_changed" };
+      }
+      const curCategory = RUNNING_PANE_STATES.has(livePane.status)
+        ? "running_pane"
+        : (archiveClosesPane(r) ? "idle_codex_pane" : "normal");
+      if (curCategory !== snap.category) return { ok: false, reason: "state_changed" };
+      return { ok: true };
+    }
+    if (r.src === "ext" && typeof shared.ext !== "undefined" && Array.isArray(shared.ext)) {
+      const liveExt = findExt(r.id);
+      if (!liveExt) {
+        if (snap.category === "running_ext") {
+          return { ok: false, reason: stopRunning ? "stop_unconfirmed" : "state_changed" };
+        }
+        return { ok: true };
+      }
+      if (liveExt.session !== r.session && (snap.category === "running_ext" || isStoppableExternal(liveExt))) {
+        return { ok: false, reason: "pane_changed" };
+      }
+      const curCategory = isStoppableExternal(liveExt) ? "running_ext" : "normal";
+      if (curCategory !== snap.category) return { ok: false, reason: "state_changed" };
+    }
+    return { ok: true };
+  }
+
+  function removeOriginalPane(r, snap) {
+    const matches = (a) => {
+      if (a.pane_id !== r.id || a.session !== r.session || a.gen !== snap.gen) return false;
+      const curW = typeof shared.workerAtPane === "function" ? (0, shared.workerAtPane)(r.id, a) : null;
+      return !curW || ((curW.name || "") === snap.workerName && (curW.created_at || "") === snap.workerCreatedAt);
+    };
+    const removedCurrent = shared.view === "pane" && shared.current === r.id && shared.state.agents.some(matches);
+    shared.state = { ...shared.state, agents: shared.state.agents.filter((a) => !matches(a)) };
+    if (removedCurrent) (0, shared.goBack)(true);
+  }
+
+  async function stopRunningPane(r, snap) {
+    const check = verifyArchiveTarget(r, snap, true);
+    if (!check.ok) return check;
     try {
-      if (worker?.created_at) {
-        await (0, shared.api)("/api/super/stop", { body: { worker: worker.name, created_at: worker.created_at }, hub: false });
+      if (snap.workerCreatedAt) {
+        await (0, shared.api)("/api/super/stop", { body: { worker: snap.workerName, created_at: snap.workerCreatedAt }, hub: false });
       } else {
-        const expect = { kind: r.kind, session: r.session, gen: livePane.gen };
+        const expect = { kind: r.kind, session: r.session, gen: snap.gen };
         await (0, shared.api)((0, shared.paneURL)(r.id, "close"), { body: { expect } });
       }
     } catch (err) {
       if (err?.code === "pane_changed") return { ok: false, reason: "pane_changed" };
-      const detail = err?.status ? (err.message || archiveErrorDetail(err))
-        : err?.name === "TypeError" ? (globalThis.DuomuI18n?.t("ctx.unreachable") ?? "连接不到这台电脑，请重试")
-        : (err?.message || archiveErrorDetail(err));
-      return { ok: false, reason: "stop_failed", detail };
+      return { ok: false, reason: "stop_failed", detail: stopErrorDetail(err) };
     }
-    shared.state = { ...shared.state, agents: shared.state.agents.filter((a) => a.pane_id !== r.id) };
-    if (shared.view === "pane" && shared.current === r.id) (0, shared.goBack)(true);
+    removeOriginalPane(r, snap);
+    return { ok: true, closed: true };
+  }
+
+  async function stopRunningExternal(r, snap) {
+    const check = verifyArchiveTarget(r, snap, true);
+    if (!check.ok) return check;
+    try {
+      const res = await (0, shared.api)(`/api/external/${encodeURIComponent(r.id)}/stop`, { body: {} });
+      if (!res?.stopped) return { ok: false, reason: "stop_unconfirmed" };
+    } catch (err) {
+      return { ok: false, reason: "stop_failed", detail: stopErrorDetail(err) };
+    }
+    return { ok: true, closed: true };
+  }
+
+  async function closeIdleCodexPane(r, snap) {
+    const check = verifyArchiveTarget(r, snap, false);
+    if (!check.ok) return check;
+    try {
+      const expect = { kind: r.kind, session: r.session, gen: snap.gen };
+      await (0, shared.api)((0, shared.paneURL)(r.id, "close"), { body: { expect } });
+    } catch (err) {
+      if (err?.code === "pane_changed") return { ok: false, reason: "pane_changed" };
+      return { ok: false, reason: "stop_failed", detail: stopErrorDetail(err) };
+    }
+    removeOriginalPane(r, snap);
     return { ok: true, closed: true };
   }
 
   // The operation itself has no dialog, toast or list refresh. Single-session
   // and project actions share it, so both persist Duomu state and synchronize
   // the agent's native archive in exactly the same order.
-  async function changeArchive(r, archived, { stopRunning = false } = {}) {
+  async function changeArchive(r, archived, { stopRunning = false, markOnly = false, snapshot = null } = {}) {
     if (changingArchive.has(r.key)) return { ok: false, reason: "busy" };
-    const running = archived && isRunningPaneRow(r);
-    const keepRunningCodex = running && !stopRunning && archiveClosesPane(r);
-    const closeIdleCodex = archived && !running && archiveClosesPane(r);
-    if (closeIdleCodex && (0, shared.find)(r.id)?.session !== r.session) {
-      return { ok: false, reason: "pane_changed" };
+    const snap = archived ? (snapshot || snapshotArchiveTarget(r)) : null;
+    if (archived) {
+      const check = verifyArchiveTarget(r, snap, stopRunning);
+      if (!check.ok) return check;
     }
+    const markOnlyArchive = archived && (
+      (snap.category === "running_pane" && !stopRunning && archiveClosesPane(r)) ||
+      (snap.category === "running_ext" && !stopRunning)
+    );
     changingArchive.add(r.key);
     try {
-      let closed = closeIdleCodex;
-      if (running && stopRunning) {
-        const stopped = await stopRunningPane(r);
-        if (!stopped.ok) return stopped;
-        closed = stopped.closed;
-      }
-      if (archived) await (0, shared.setMark)(r.key, { collie_archived: true, archive: { name: r.name, cwd: r.cwd, surface: r.surface } });
-      if (keepRunningCodex) return { ok: true, note: "" };
-      if (!archived && archiveClosesPane(r) && (0, shared.find)(r.id)) {
+      if (!archived && markOnly) {
         await (0, shared.setMark)(r.key, { collie_archived: false });
         return { ok: true, note: "" };
       }
+      let closed = false;
+      if (archived) {
+        if (snap.category === "running_pane" && stopRunning) {
+          const stopped = await stopRunningPane(r, snap);
+          if (!stopped.ok) return stopped;
+          closed = stopped.closed;
+        } else if (snap.category === "running_ext" && stopRunning) {
+          const stopped = await stopRunningExternal(r, snap);
+          if (!stopped.ok) return stopped;
+          closed = stopped.closed;
+        } else if (snap.category === "idle_codex_pane") {
+          const res = await closeIdleCodexPane(r, snap);
+          if (!res.ok) return res;
+          closed = res.closed;
+        }
+        await (0, shared.setMark)(r.key, { collie_archived: true, archive: { name: r.name, cwd: r.cwd, surface: r.surface } });
+        if (markOnlyArchive) return { ok: true, note: "", markOnly: true };
+      }
       let result;
       try {
-        if (closeIdleCodex) {
-          // Close only while the pane still holds this session: one that
-          // replaced it keeps running, and this one is archived all the same.
-          const expect = { kind: r.kind, session: r.session, gen: (0, shared.find)(r.id)?.gen };
-          try {
-            await (0, shared.api)((0, shared.paneURL)(r.id, "close"), { body: { expect } });
-            shared.state = { ...shared.state, agents: shared.state.agents.filter((a) => a.pane_id !== r.id) };
-            if (shared.view === "pane" && shared.current === r.id) (0, shared.goBack)(true);
-          } catch (err) {
-            if (err.code !== "pane_changed") throw err;
-            closed = false;
-          }
-        }
         result = await (0, shared.api)(`/api/sessions/${sessionPath(r)}/${archived ? "archive" : "unarchive"}`, { body: { kind: r.kind, surface: r.surface, just_closed: closed } });
       } catch (err) {
         // Duomu archive state is deliberately retained when native sync fails.
-        return { ok: false, partial: archived, reason: "native", detail: archiveErrorDetail(err) };
+        return { ok: false, partial: archived, reason: "native", detail: archiveErrorDetail(err), markOnly: false };
       }
       if (!archived) await (0, shared.setMark)(r.key, { collie_archived: false });
-      return { ok: true, note: result.note || "" };
+      return { ok: true, note: result.note || "", markOnly: false };
     } finally {
       changingArchive.delete(r.key);
     }
@@ -631,6 +746,8 @@ duomuApp.register(function* (shared) {
   function archiveResultMessage(r, archived, result) {
     const agent = shared.AGENT_LABEL[r.kind] || r.kind;
     if (result.reason === "pane_changed") return globalThis.DuomuI18n?.t("ctx.paneChanged") ?? "窗格里的会话已变化，请重新选择要归档的会话";
+    if (result.reason === "state_changed") return globalThis.DuomuI18n?.t("ctx.archiveStateChanged") ?? "会话运行状态已变化，已跳过，请重新确认";
+    if (result.reason === "stop_unconfirmed") return globalThis.DuomuI18n?.t("ctx.archiveStopUnconfirmed") ?? "无法确认会话已停止，未归档";
     if (result.reason === "stop_failed") return globalThis.DuomuI18n?.t("ctx.archiveStopFailed", { detail: result.detail }) ?? `停止失败，未归档：${result.detail}`;
     if (result.reason === "busy") return globalThis.DuomuI18n?.t("ctx.archiveInProgress") ?? "另一个归档操作正在进行";
     if (!result.ok && result.reason === "native") {
@@ -646,10 +763,11 @@ duomuApp.register(function* (shared) {
     }
     return archived ? (globalThis.DuomuI18n?.t("ctx.archivedDone") ?? "已归档") : (globalThis.DuomuI18n?.t("ctx.unarchivedDone") ?? "已取消归档");
   }
-  async function archiveRow(r, archived) {
+  async function archiveRow(r, archived, { markOnly = false } = {}) {
     if (changingArchive.has(r.key)) return { ok: false, reason: "busy" };
-    const closePane = archived && archiveClosesPane(r);
-    const running = archived && isRunningPaneRow(r);
+    const snap = archived ? snapshotArchiveTarget(r) : null;
+    const closePane = archived && snap.category === "idle_codex_pane";
+    const running = archived && isRunningCategory(snap.category);
     let stopRunning = false;
     if (archived) {
       if (running) {
@@ -670,9 +788,11 @@ duomuApp.register(function* (shared) {
         ok: globalThis.DuomuI18n?.t("side.archive") ?? "归档",
       })) return;
     }
-    const result = await changeArchive(r, archived, { stopRunning });
+    const result = await changeArchive(r, archived, { stopRunning, markOnly, snapshot: snap });
     if (result.reason === "busy") return result;
-    const undo = archived && (result.ok || result.partial) ? { action: { label: globalThis.DuomuI18n?.t("ctx.undo") ?? "撤销", onClick: () => archiveRow(r, false) } } : undefined;
+    const undo = archived && (result.ok || result.partial)
+      ? { action: { label: globalThis.DuomuI18n?.t("ctx.undo") ?? "撤销", onClick: () => archiveRow(r, false, { markOnly: !!result.markOnly }) } }
+      : undefined;
     (0, shared.toast)(archiveResultMessage(r, archived, result), !result.ok || result.note ? "attn" : "", undo);
     if (result.ok) {
       (0, shared.loadExternal)();
@@ -700,8 +820,9 @@ duomuApp.register(function* (shared) {
       (0, shared.toast)(globalThis.DuomuI18n?.t("side.archiveProjectEmpty") ?? "项目中没有可归档的会话", "attn");
       return { results: [] };
     }
-    const runningCount = sessions.filter(isRunningPaneRow).length;
-    const idleCodexPanes = sessions.filter((r) => archiveClosesPane(r) && !isRunningPaneRow(r)).length;
+    const snapshots = sessions.map((row) => ({ row, snap: snapshotArchiveTarget(row) }));
+    const runningCount = snapshots.filter(({ snap }) => isRunningCategory(snap.category)).length;
+    const idleCodexPanes = snapshots.filter(({ snap }) => snap.category === "idle_codex_pane").length;
     let stopRunning = false;
     if (runningCount > 0) {
       const text = idleCodexPanes
@@ -730,9 +851,9 @@ duomuApp.register(function* (shared) {
     }
 
     const results = [];
-    for (const row of sessions) {
+    for (const { row, snap } of snapshots) {
       try {
-        results.push({ row, result: await changeArchive(row, true, { stopRunning }) });
+        results.push({ row, result: await changeArchive(row, true, { stopRunning, snapshot: snap }) });
       } catch (err) {
         results.push({ row, result: { ok: false, reason: "error", detail: err.message || String(err) } });
       }
