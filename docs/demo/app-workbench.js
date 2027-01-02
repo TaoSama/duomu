@@ -187,7 +187,7 @@ duomuApp.register(function* (shared) {
   const workbench = window.duomuWorkbench.mount({
     // The assistant needs room for a third column in addition to navigation and content.
     narrowViewport: globalThis.matchMedia?.("(max-width: 760px), (max-height: 500px) and (pointer: coarse)") ?? shared.narrowMQ,
-    api:shared.api, toast:shared.toast, esc:shared.esc, ask:shared.ask, busy:shared.busy, syncPick: shared.syncPick, goHome: shared.goWbHome, afterOverlayBack: shared.afterOverlayBack, agenda: workbenchAgenda, openTaskFile:shared.openTaskFile,
+    api:shared.api, handOffOnce: (...args) => (0, shared.handOffOnce)(...args), toast:shared.toast, esc:shared.esc, ask:shared.ask, busy:shared.busy, syncPick: shared.syncPick, goHome: shared.goWbHome, afterOverlayBack: shared.afterOverlayBack, agenda: workbenchAgenda, openTaskFile:shared.openTaskFile,
     todayCapture: {
       toast: shared.toast,
       sendSuper: (...args) => (0, shared.sendSuper)(...args),

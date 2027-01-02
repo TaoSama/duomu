@@ -14,11 +14,14 @@ before(async () => { browser = await createRequire(import.meta.url)(playwright).
 after(async () => { await browser?.close(); });
 
 async function open(t, hash, ...held) {
+  return openIn(t, "zh", hash, ...held);
+}
+async function openIn(t, lang, hash, ...held) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block", locale: "zh-CN", reducedMotion: "reduce" });
   t.after(() => context.close());
-  await context.addInitScript((held) => {
-    localStorage.setItem("duomu.lang", JSON.stringify("zh"));
-    const sent = window.__sent = { texts: [], ids: [], fail: false, release: null, releases: {} };
+  await context.addInitScript(([lang, held]) => {
+    localStorage.setItem("duomu.lang", JSON.stringify(lang));
+    const sent = window.__sent = { texts: [], ids: [], fail: false, release: null, releases: {} }, arrived = new Set();
     document.addEventListener("DOMContentLoaded", () => {
       const demo = window.fetch.bind(window);
       window.fetch = async (input, init = {}) => {
@@ -29,12 +32,16 @@ async function open(t, hash, ...held) {
         sent.texts.push(said.text);
         sent.ids.push(said.client_id);
         await new Promise((go) => { sent.release = sent.releases[path] = go; });
-        if (sent.cut) { demo(input, init); throw new TypeError("Failed to fetch"); } // it arrived, the answer did not
+        const replayed = arrived.has(said.client_id);
+        if (sent.lost === "request") throw new TypeError("Failed to fetch");
+        if (said.client_id && !sent.fail) arrived.add(said.client_id);
+        if (sent.lost === "answer") throw new TypeError("Failed to fetch");
+        if (replayed && !sent.fail) return Response.json({ entry: "e-before", text: said.text, replayed });
         if (sent.fail) return new Response(JSON.stringify({ error: "发送失败" }), { status: 400, headers: { "Content-Type": "application/json" } });
         return demo(input, init);
       };
     });
-  }, held);
+  }, [lang, held]);
   await installDemoRoute(context);
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
@@ -304,49 +311,143 @@ for (const [first, second] of [["collie", "reply"], ["reply", "collie"]]) for (c
   });
 }
 
-for (const [where, start, input, send] of [
-  ["GitHub task", (t) => openGitHub(t, "collie"), GH, GH_SEND],
-  ["chat handed to Duomu", openHandoff, INPUT, HANDOFF],
-]) {
-  const lose = async (t) => {
-    const page = await start(t);
-    await page.evaluate(() => { window.__sent.cut = true; });
-    await page.locator(send).click();
-    await sentCount(page, 1);
-    await release(page);
-    await page.waitForFunction((b) => !document.querySelector(b).disabled, send);
-    assert.equal(await page.locator(input).inputValue(), "第一条");
+// The places that hand something to Duomu; what they send again is up to one helper.
+const DRAFT = "#wb-triage-draft", SAY = "/api/super/say";
+const wbItem = async (page) => {
+  await page.evaluate(async () => {
+    const { pending } = await (await fetch("/api/super")).json();
+    window.wbItem ||= pending.find((p) => p.options?.length && !p.require_choice).id;
+    location.hash = `#/wb/_/item/${window.wbItem}`;
+  });
+  await page.locator(DRAFT).waitFor();
+};
+const PLACES = {
+  "GitHub task": {
+    input: GH, send: GH_SEND, hash: "#/inbox/github/example%2Fshop-api%23412", done: ["已带上下文发给 Duomu", "Sent to Duomu with context"],
+    enter: (page) => page.locator('#inbox-detail [data-gh-mode="collie"]').click(),
+    leave: async (page) => { await openItem(page, OTHER, "collie"); await openItem(page, FIRST, "collie"); },
+  },
+  "chat handed to Duomu": {
+    input: INPUT, send: HANDOFF, hash: "#/auto/inbox", done: ["已带上下文发给 Duomu", "Sent to Duomu with context"],
+    enter: async (page) => { await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click(); await pick(page, "collie"); },
+    leave: async (page) => {
+      await page.locator('.inbox-row[data-conv]:not([data-conv="larkx:oc_5"])').first().click();
+      await page.locator('.inbox-row[data-conv="larkx:oc_5"]').click();
+      await pick(page, "collie");
+    },
+  },
+  "workbench item": {
+    input: DRAFT, send: '[data-wb-triage-action="delegate"]', hash: "#/wb", done: ["已交给 Duomu", "Handed off to Duomu"], confirm: true,
+    enter: wbItem,
+    leave: async (page) => {
+      await page.evaluate(() => { location.hash = "#/wb"; });
+      await page.locator(DRAFT).waitFor({ state: "detached" });
+      await wbItem(page);
+    },
+  },
+};
+for (const [where, { input, send, hash, done, confirm, enter, leave }] of Object.entries(PLACES)) {
+  const start = async (t, lang = "zh") => {
+    const page = await openIn(t, lang, hash, SAY);
+    await enter(page);
+    await page.locator(input).fill("第一条");
+    // Every notice, however soon the next one takes its place.
+    await page.evaluate(() => {
+      window.notices = [];
+      const box = document.querySelector("#toasts") || document.body;
+      new MutationObserver((list) => list.forEach(({ addedNodes }) => addedNodes.forEach((n) => n.textContent && window.notices.push(n.textContent))))
+        .observe(box, { childList: true, subtree: true });
+    });
     return page;
   };
-  const again = async (page, n) => {
+  // One click, answered: how is "", "request" or "answer" lost, or "refused".
+  const click = async (page, how = "") => {
+    const n = await page.evaluate((how) => {
+      const { __sent: sent } = window;
+      sent.lost = how === "refused" ? "" : how;
+      sent.fail = how === "refused";
+      window.notices.length = 0;
+      return sent.texts.length + 1;
+    }, how);
     await page.locator(send).click();
+    if (confirm) await page.locator("#ask-ok").click();
     await sentCount(page, n);
     await release(page);
-    return page.evaluate(() => window.__sent);
+    await page.waitForFunction(([b, away]) => window.notices.length && (away || !document.querySelector(b)?.disabled), [send, confirm && !how]);
+    return page.evaluate(() => ({ ids: window.__sent.ids, texts: window.__sent.texts, notices: window.notices.join("|") }));
   };
+  const AGAIN = { zh: "上次已送到，没有重发", en: "Already sent last time; not sent again" };
 
-  test(`${where}: arrived but unanswered, the next click sends the same message once`, async (t) => {
-    const page = await lose(t);
-    const lost = await again(page, 2);
-    await page.waitForFunction((b) => !document.querySelector(b).disabled, send);
-    await page.evaluate(() => { window.__sent.cut = false; });
-    await again(page, 3);
-    await value(page, input, "");
-    const { ids, texts } = await page.evaluate(() => window.__sent);
-    assert.ok(ids[0], "has a client_id");
-    assert.deepEqual([new Set(ids).size, new Set(texts).size, lost.ids.length], [1, 1, 2]);
-    // It went through, so the same words are a new message now.
-    await page.locator(input).fill("第一条");
-    const next = await again(page, 4);
-    assert.notEqual(next.ids[3], ids[0]);
+  for (const lang of ["zh", "en"]) test(`${where}: arrived but unanswered, the next click says so and the one after is new (${lang})`, async (t) => {
+    const page = await start(t, lang);
+    await click(page, "answer");
+    assert.equal(await page.locator(input).inputValue(), "第一条");
+    // The answer that says so may be lost as well.
+    await click(page, "answer");
+    const again = await click(page);
+    assert.ok(again.ids[0], "has a client_id");
+    assert.equal(new Set(again.ids).size, 1);
+    assert.ok(again.notices.includes(AGAIN[lang]), again.notices);
+    for (const words of done) assert.ok(!again.notices.includes(words), again.notices);
+    assert.equal(await page.getByText(/已附带「|Sent to Duomu with last/).count(), 0);
+    assert.equal(await page.locator(input).inputValue(), "第一条", "still there to send again");
+    const next = await click(page);
+    assert.notEqual(next.ids[3], next.ids[0]);
+    assert.ok(next.notices.includes(done[lang === "en" ? 1 : 0]), next.notices);
+    if (!confirm) await value(page, input, "");
   });
 
-  test(`${where}: words changed after an unanswered try are a message of their own`, async (t) => {
-    const page = await lose(t);
-    await page.evaluate(() => { window.__sent.cut = false; });
-    await page.locator(input).fill("第二条");
-    const { ids, texts } = await again(page, 2);
-    assert.ok(ids[1] && ids[1] !== ids[0]);
-    assert.match(texts[1], /\n第二条\n/);
+  test(`${where}: the same words typed again, or after leaving, are a message of their own`, async (t) => {
+    const page = await start(t);
+    await click(page, "answer");
+    await page.locator(input).fill("");
+    await page.locator(input).fill("第一条");
+    await click(page, "answer");
+    await leave(page);
+    await page.locator(input).fill("第一条");
+    const { ids, notices } = await click(page);
+    assert.equal(new Set(ids).size, 3);
+    assert.ok(notices.includes(done[0]) && !notices.includes(AGAIN.zh), notices);
+  });
+
+  test(`${where}: a refusal after an unanswered try keeps that message, a first one does not`, async (t) => {
+    const page = await start(t);
+    await click(page, "refused");
+    await click(page, "answer");
+    await click(page, "refused");
+    const { ids, notices } = await click(page);
+    assert.notEqual(ids[0], ids[1]);
+    assert.deepEqual([ids[2], ids[3]], [ids[1], ids[1]]);
+    assert.ok(notices.includes(AGAIN.zh), notices);
   });
 }
+
+test("a chat handed over again after a lost request carries what came in since", async (t) => {
+  const { hash, enter } = PLACES["chat handed to Duomu"], page = await open(t, hash, SAY);
+  await enter(page);
+  await page.locator(INPUT).fill("第一条");
+  const go = async (n, lost) => {
+    await page.evaluate((lost) => { window.__sent.lost = lost; }, lost);
+    await page.locator(HANDOFF).click();
+    await sentCount(page, n);
+    await release(page);
+    await page.waitForFunction((b) => !document.querySelector(b).disabled, HANDOFF);
+  };
+  await go(1, "request");
+  // A message comes in and the page draws it, with the note still in the box.
+  await page.evaluate(() => {
+    const before = window.fetch;
+    window.fetch = async (input, init) => {
+      const res = await before(input, init), url = String(input?.url || input);
+      if (init?.method === "POST" || !/\/api\/inbox\/conv/.test(url)) return res;
+      const body = await res.json();
+      if (body.msgs?.length) body.msgs = [...body.msgs, { ...body.msgs.at(-1), id: "m-new", mine: false, text: "刚来的新消息", at: new Date().toISOString() }];
+      return Response.json(body);
+    };
+  });
+  await page.waitForFunction(() => document.querySelector("#inbox-detail")?.textContent.includes("刚来的新消息"));
+  await go(2, "");
+  const { ids, texts } = await page.evaluate(() => window.__sent);
+  assert.equal(ids[0], ids[1]);
+  assert.ok(!texts[0].includes("刚来的新消息") && texts[1].includes("刚来的新消息"), texts[1]);
+});

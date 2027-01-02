@@ -58,6 +58,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			queuedWriteError(w, err)
 		} else {
+			ack["replayed"] = true // the page says so instead of "sent"
 			writeJSON(w, 200, ack)
 		}
 		return

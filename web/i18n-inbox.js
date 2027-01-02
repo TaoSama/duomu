@@ -236,6 +236,7 @@
     "inbox.needDuomuNote": ["先输入要交给 Duomu 处理的说明", "Enter instructions for Duomu first"],
     "inbox.sentBanner": ["已附带「{name}」最近 {n} 条消息发给 Duomu（未发回{ch}）", "Sent to Duomu with last {n} messages from \"{name}\" (not sent to {ch})"],
     "inbox.sentBannerFiles": ["已附带「{name}」最近 {n} 条消息和 {files} 个附件发给 Duomu（未发回{ch}）", "Sent to Duomu with last {n} messages & {files} files from \"{name}\" (not sent to {ch})"],
+    "inbox.alreadySent": ["上次已送到，没有重发", "Already sent last time; not sent again"],
     "inbox.sentToDuomu": ["已带上下文发给 Duomu", "Sent to Duomu with context"],
     "inbox.origChat": ["原会话", "original chat"],
     "inbox.personalNoFiles": ["以本人身份只发文字。请移除附件，或选择「以机器人发送」。", "Personal sends support text only. Remove attachments or choose \"Send as bot\"."],

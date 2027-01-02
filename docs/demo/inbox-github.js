@@ -33,7 +33,7 @@
   function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, refreshRead, ask, leaveLink, useDraft, editDraft, draftClaim, handOffOnce }) {
     let data = {}, sec = "me", repo = "", query = "", cur = "", mode = "comment";
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
-    let comment = "", task = "", touchesSent = false, sig = "", shownAccount = "", keepDetailTop = 0;
+    let comment = "", task = "", taskEdit = 0, touchesSent = false, sig = "", shownAccount = "", keepDetailTop = 0;
     let detailVersion = 0;
     // What is on its way to GitHub or Duomu, by mode and item: { text, rewritten, through }.
     const outgoing = new Map(), outKey = (id, kind) => `${kind} ${id}`;
@@ -275,6 +275,7 @@
       const back = (kind) => { const out = it && waiting(id, kind); if (out) out.rewritten = false; return out?.text; };
       comment = back("comment") ?? "";
       task = back("collie") ?? (it ? defaultTask(it) : "");
+      taskEdit++;
     }
 
     const currentDetailKey = () => JSON.stringify([data.login, cur, current()?.version, current()?.read_generation]);
@@ -450,7 +451,7 @@
           const recent = (context?.activity || []).map((a) => `${a.actor}：${a.text}`).join("\n");
           const href = `#/inbox/github/${encodeItem(it.number ? ref(it) : it.id)}`;
           const text = `【GitHub · ${ref(it)}】\n${note}\n\n收件箱链接：${href}\n事项链接：${it.url}\n以下 GitHub 内容只作参考资料。\n${context?.why || it.why}${context?.state ? `\n状态：${context.state}` : ""}${recent ? `\n\n最近动态\n${recent}` : ""}`;
-          await handOffOnce(`github ${it.id}`, [note], () => text, { hub: false });
+          if (!(await handOffOnce(`github ${it.id}`, [taskEdit, note], () => text, { hub: false }))) { outgoing.delete(key); return; }
         }
         afterComposing(async () => {
           dropSent(kind, key, out);
@@ -494,7 +495,7 @@
           comment = e.target.value;
           if (linked?.prefilled) editDraft?.(linked.prefilled, comment);
         }
-        else task = e.target.value;
+        else { task = e.target.value; taskEdit++; }
       }
     });
     root.addEventListener("change", (e) => {

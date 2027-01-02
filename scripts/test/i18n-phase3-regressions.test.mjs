@@ -328,7 +328,8 @@ test("Phase 3: image-only pending item keeps canonical fallback title in delegat
     "#v-wb": noopEl(),
   };
   const tools = ctx.duomuWorkbenchTools.mount({
-    api: async (url, opts) => { posted.push({ url, body: opts.body }); return {}; },
+    api: async () => ({}),
+    handOffOnce: async (from, content, compose) => { posted.push({ from, text: compose() }); return true; },
     $: (sel) => els[sel] || noopEl(),
     esc, ico: () => "", toast() {},
     ask: async (opts) => { asked.push(opts); return true; },
@@ -345,11 +346,10 @@ test("Phase 3: image-only pending item keeps canonical fallback title in delegat
   const expectedImg = "请接手工作台事项「等待确认」（待确认 p-img）。\n\n请帮我核对这项待确认的内容，整理关键信息，等我确认。";
   assert.equal(asked[0].title, "Hand off to Duomu?");
   assert.equal(asked[0].text, expectedImg);
-  assert.equal(posted[0].url, "/api/super/say");
-  assert.equal(posted[0].body.text, expectedImg);
+  assert.deepEqual(posted, [{ from: "workbench p-img", text: expectedImg }]);
 
   await tools.handleReview({ dataset: { wbItem: "p-lit", wbTriageAction: "delegate" } });
-  assert.equal(posted[1].body.text, "请接手工作台事项「Awaiting confirmation」（待确认 p-lit）。\n\n请帮我核对这项待确认的内容，整理关键信息，等我确认。");
+  assert.equal(posted[1].text, "请接手工作台事项「Awaiting confirmation」（待确认 p-lit）。\n\n请帮我核对这项待确认的内容，整理关键信息，等我确认。");
 });
 
 test("Phase 3: GitHub settings lang refresh updates labels and aria-labels in-place without losing focus", () => {

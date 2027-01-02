@@ -160,9 +160,12 @@
     } };
   }
 
-  function mount({ api, $, esc, ico, toast, ask, busy, share, viewport, storage, decisions, item, module, readable, route, read, confirmSummary, active, goHome, afterOverlayBack = (run) => run(), refresh }) {
+  function mount({ api, handOffOnce, $, esc, ico, toast, ask, busy, share, viewport, storage, decisions, item, module, readable, route, read, confirmSummary, active, goHome, afterOverlayBack = (run) => run(), refresh }) {
     let snoozing = "", assisting, confirming, sending = false;
     const acting = new Set();
+    let draftEdit = 0; // changes with every edit of the draft, and on leaving the item
+    globalThis.document?.addEventListener?.("input", (e) => { if (e.target?.id === "wb-triage-draft") draftEdit++; });
+    globalThis.addEventListener?.("hashchange", () => { draftEdit++; });
     const assistant = () => $("#wb-assistant");
     const snooze = () => $("#wb-snooze");
     const answers = mountAnswers({ api, $, esc });
@@ -211,9 +214,10 @@
             const draft = $("#wb-triage-draft");
             const request = window.duomuWorkbenchText.preview(draft.value).trim();
             if (!request) { draft.focus(); toast(tx("wb.triageNeedDraft", "请填写要交给 Duomu 的草稿"), "attn"); return; }
+            const edit = draftEdit;
             const text = window.duomuWorkbenchTodayData.handoffText(current.canonicalTitle || current.title, id, request);
             if (!(await ask({ title: tx("wb.triageDelegateTitle", "交给 Duomu？"), text, ok: tx("inbox.handoffBtn", "交给 Duomu") })) || !active(id) || !item(id)) return;
-            await api("/api/super/say", { body: { text } });
+            if (!(await handOffOnce(`workbench ${id}`, [edit, request], () => text))) return;
             toast(tx("wb.triageDelegated", "已交给 Duomu"));
             if (active(id)) goHome();
           } finally { acting.delete(id); busy(button, false); }
