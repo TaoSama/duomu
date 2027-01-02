@@ -87,3 +87,74 @@ test("the day or time an extension writes comes out of the detail; tones are esc
   assert.deepEqual({ ...rowTime("1 项待评审") }, { detail: "1 项待评审", at: "", date: "" });
   assert.match(figuresHTML([{ label: "<b>", value: "1", tone: "warn" }], esc), /&lt;b&gt;.*data-tone="warn"/s);
 });
+
+test("describeReading resolves label, day, pending state and number consistently", () => {
+  const zh = load("zh").duomuWorkbenchReading, en = load("en").duomuWorkbenchReading;
+  const now = Date.parse("2027-01-03T02:12:00+08:00");
+  assert.deepEqual(
+    { ...zh.describeReading({ label: "每日用电 1", value: "9.42 kWh", detail: "数据日期 · 2027-01-01" }, now) },
+    { label: "每日用电", date: "2027-01-01", day: "前天", at: "", detail: "", missing: false, number: "9.42", unit: "kWh", text: "9.42 kWh" }
+  );
+  assert.deepEqual(
+    { ...en.describeReading({ label: "Daily power 1", value: "unavailable", date: "2027-01-02" }, now) },
+    { label: "Daily power", date: "2027-01-02", day: "Yesterday", at: "", detail: "", missing: true, number: "No data yet", unit: "", text: "No data yet" }
+  );
+  assert.deepEqual(
+    { ...zh.describeReading({ label: "每日用电 3", value: "11.50 kWh", date: "2026-12-31" }, now) },
+    { label: "每日用电", date: "2026-12-31", day: "三天前", at: "", detail: "", missing: false, number: "11.5", unit: "kWh", text: "11.5 kWh" }
+  );
+});
+
+test("summaryText formats dated, pending+arrived, midnight-shifted, and undated readings consistently in both languages", () => {
+  const zh = load("zh").duomuWorkbenchReading, en = load("en").duomuWorkbenchReading;
+  const morning = Date.parse("2027-01-02T07:30:00+08:00");
+  const evening = Date.parse("2027-01-02T19:45:00+08:00");
+  const beforeMidnight = Date.parse("2027-01-02T23:59:00+08:00");
+  const afterMidnight = Date.parse("2027-01-03T02:12:00+08:00");
+
+  // 07:30 morning placeholder: Yesterday has not arrived yet, 2 days ago has arrived.
+  // Both are visible so Today never silently replaces a missing yesterday.
+  const morningPair = {
+    text: "每日用电（2027-01-01 暂无数据 · 2026-12-31 8.32 kWh）",
+    metrics: [
+      { label: "每日用电 1", value: "", date: "2027-01-01" },
+      { label: "每日用电 2", value: "8.32 kWh", date: "2026-12-31" },
+    ],
+  };
+  assert.equal(zh.summaryText(morningPair, morning), "每日用电（昨天 暂无数据 · 前天 8.32 kWh）");
+  assert.equal(en.summaryText(morningPair, morning), "每日用电 (Yesterday: No data yet · 2 days ago: 8.32 kWh)");
+  assert.equal(
+    en.summaryText({
+      metrics: [
+        { label: "Daily power 1", value: "", date: "2027-01-01" },
+        { label: "Daily power 2", value: "8.32 kWh", date: "2026-12-31" },
+      ],
+    }, morning),
+    "Daily power (Yesterday: No data yet · 2 days ago: 8.32 kWh)"
+  );
+
+  // Single pending day when no earlier day exists
+  const pendingOnly = { text: "每日用电（2027-01-01）暂无数据", empty: true, metrics: [{ label: "每日用电 1", value: "", date: "2027-01-01" }] };
+  assert.equal(zh.summaryText(pendingOnly, morning), "每日用电（昨天）暂无数据");
+  assert.equal(en.summaryText(pendingOnly, morning), "每日用电 (Yesterday) No data yet");
+
+  // 19:45 evening real reading + 23:59 -> 02:12 midnight rollover
+  const live = { text: "每日用电（2027-01-01）9.42 kWh", metrics: [{ label: "每日用电 1", value: "9.42 kWh", date: "2027-01-01" }] };
+  assert.equal(zh.summaryText(live, evening), "每日用电（昨天）9.42 kWh");
+  assert.equal(en.summaryText(live, evening), "每日用电 (Yesterday) 9.42 kWh");
+  assert.equal(zh.summaryText(live, beforeMidnight), "每日用电（昨天）9.42 kWh");
+  assert.equal(zh.summaryText(live, afterMidnight), "每日用电（前天）9.42 kWh");
+  assert.equal(en.summaryText(live, afterMidnight), "每日用电 (2 days ago) 9.42 kWh");
+
+  // Trailing-zero rounding matches overview card (11.50 -> 11.5) and real 0 stays 0
+  assert.equal(zh.summaryText({ metrics: [{ label: "每日用电 3", value: "11.50 kWh", date: "2026-12-31" }] }, afterMidnight), "每日用电（三天前）11.5 kWh");
+  assert.equal(zh.summaryText({ metrics: [{ label: "每日用电 1", value: "0 kWh", date: "2027-01-01" }] }, afterMidnight), "每日用电（前天）0 kWh");
+
+  // Undated sensor ending in digit never guesses a day and separates digit from reading
+  assert.equal(zh.summaryText({ metrics: [{ label: "每日用电 1", value: "9.42 kWh" }] }, afterMidnight), "每日用电 1 · 9.42 kWh");
+  assert.equal(en.summaryText({ metrics: [{ label: "Daily power 1", value: "9.42 kWh" }] }, afterMidnight), "Daily power 1 · 9.42 kWh");
+
+  // Plain undated metric & device state prefix
+  assert.equal(zh.summaryText({ state: "阅读灯 开启", metrics: [{ label: "温度", value: "22.0 °C" }] }, afterMidnight), "阅读灯 开启 · 温度 22 °C");
+  assert.equal(zh.summaryText({ state: "阅读灯 开启", metrics: [{ label: "每日用电 1", value: "9.42 kWh", date: "2027-01-01" }] }, afterMidnight), "阅读灯 开启 · 每日用电（前天）9.42 kWh");
+});

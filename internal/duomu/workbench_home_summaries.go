@@ -17,8 +17,10 @@ const (
 )
 
 type wbHomeSummary struct {
-	Text  string `json:"text"`
-	Empty bool   `json:"empty,omitempty"`
+	Text    string         `json:"text"`
+	Empty   bool           `json:"empty,omitempty"`
+	State   string         `json:"state,omitempty"`
+	Metrics []wbCardMetric `json:"metrics,omitempty"`
 }
 
 func (s *Server) wbHomeSummaries(w http.ResponseWriter, r *http.Request) {
@@ -96,26 +98,42 @@ func wbHomeViewSummary(view extproto.WorkbenchView) wbHomeSummary {
 	if wbViewDisconnected(status) {
 		return wbHomeSummary{Text: status, Empty: true}
 	}
-	var metric, state string
+	var metrics []wbCardMetric
+	var state string
 	for _, section := range view.Sections {
 		for _, row := range section.Rows {
+			if row.Kind == "metric" {
+				if m, ok := wbViewRowMetric(row); ok {
+					metrics = append(metrics, m)
+				}
+				continue
+			}
 			label, value := wbHomeLine(row.Label), wbHomeLine(row.Value)
 			if label == "" || wbNoValue(value) {
 				continue
-			}
-			if row.Kind == "metric" && metric == "" {
-				metric = label + " " + value
 			}
 			if row.Kind == "text" && (state == "" || value == "开启" && !strings.HasSuffix(state, " 开启")) {
 				state = label + " " + value
 			}
 		}
 	}
-	if state != "" && metric != "" {
-		return wbHomeSummary{Text: wbHomeLine(state + " · " + metric)}
+	if picked := wbHomeSummaryMetrics(metrics); len(picked) > 0 {
+		metricText := wbMetricsSummaryText(picked)
+		text := metricText
+		if state != "" {
+			text = wbHomeLine(state + " · " + metricText)
+		}
+		allMissing := true
+		for _, m := range picked {
+			if m.Value != "" {
+				allMissing = false
+				break
+			}
+		}
+		return wbHomeSummary{Text: text, Empty: state == "" && allMissing, State: state, Metrics: picked}
 	}
-	if text := state + metric; text != "" {
-		return wbHomeSummary{Text: wbHomeLine(text)}
+	if state != "" {
+		return wbHomeSummary{Text: wbHomeLine(state)}
 	}
 	if status == "" {
 		status = "原生视图已就绪"

@@ -259,6 +259,134 @@ test("the preview writes days and missing figures as the card does", async (t) =
   assert.deepEqual(rows.map((x) => x.replace(/\s+/g, " ").trim()), ["Power 昨天 暂无数据", "Power 前天 0.001 kWh", "Temp 5 小时前 21 °C"]);
 });
 
+test("electricity reading stays consistent across Today, Overview, and Module page through morning, 19:45, midnight and 02:12", async (t) => {
+  const extId = "ext-11a0b2c3d4e5f60718293a4b5c6d";
+  const makeView = (v1, d1 = "2027-01-01") => ({
+    version: 1,
+    status: "已连接 · 实时更新",
+    updated_at: "2027-01-02T11:45:00Z",
+    sections: [{
+      title: "能耗与传感器",
+      rows: [
+        { kind: "metric", label: "每日用电 1", value: v1, detail: "数据日期 · " + d1 },
+        { kind: "metric", label: "每日用电 2", value: "8.32 kWh", detail: "数据日期 · 2026-12-31" },
+        { kind: "metric", label: "每日用电 3", value: "11.50 kWh", detail: "数据日期 · 2026-12-30" },
+      ],
+    }],
+  });
+  const makeCard = (v1, d1 = "2027-01-01") => ({
+    state: "ready",
+    at: "2027-01-02T11:45:00Z",
+    metrics: [
+      { label: "每日用电 1", value: v1 === "暂无数据" ? "" : v1, date: d1 },
+      { label: "每日用电 2", value: "8.32 kWh", date: "2026-12-31" },
+      { label: "每日用电 3", value: "11.50 kWh", date: "2026-12-30" },
+    ],
+  });
+  const makeSummary = (v1, d1 = "2027-01-01") => v1 === "暂无数据"
+    ? {
+      text: `每日用电（${d1} 暂无数据 · 2026-12-31 8.32 kWh）`,
+      metrics: [
+        { label: "每日用电 1", value: "", date: d1 },
+        { label: "每日用电 2", value: "8.32 kWh", date: "2026-12-31" },
+      ],
+    }
+    : {
+      text: `每日用电（${d1}）${v1}`,
+      metrics: [{ label: "每日用电 1", value: v1, date: d1 }],
+    };
+
+  for (const [lang, wantMorning, wantEvening, want0212] of [
+    ["zh", "每日用电（昨天 暂无数据 · 前天 8.32 kWh）", "每日用电（昨天）9.42 kWh", "每日用电（前天）9.42 kWh"],
+    ["en", "每日用电 (Yesterday: No data yet · 2 days ago: 8.32 kWh)", "每日用电 (Yesterday) 9.42 kWh", "每日用电 (2 days ago) 9.42 kWh"],
+  ]) {
+    const context = await browser.newContext({
+      viewport: { width: 1440, height: 900 }, timezoneId: "Asia/Shanghai",
+      locale: lang === "en" ? "en-US" : "zh-CN", serviceWorkers: "block", reducedMotion: "reduce",
+    });
+    t.after(() => context.close());
+    await context.clock.install({ time: new Date("2027-01-02T07:30:00+08:00") });
+    await context.route("**/*", (route) => route.abort());
+    await installDemoRoute(context);
+    await context.addInitScript((lg) => localStorage.setItem("duomu.lang", JSON.stringify(lg)), lang);
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    const errors = [];
+    page.on("pageerror", (err) => errors.push(err.message));
+    t.after(() => assert.deepEqual(errors, []));
+    await page.goto("http://collie-test.local/#/duomu");
+    await page.waitForFunction(() => !!document.querySelector("#v-wb")?.hidden);
+    await page.evaluate(({ extId, morningCard, morningView, morningSummary }) => {
+      window.__ha = { card: morningCard, view: morningView, summary: morningSummary };
+      const demo = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = new URL(typeof input === "string" ? input : input.url, location.href);
+        const json = (body) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+        if (url.pathname.endsWith("/api/wb")) {
+          const data = await (await demo(input, init)).json();
+          const m = data.modules.find((x) => x.id === extId);
+          if (m) { m.title = "Home Assistant"; m.sensitive = true; }
+          return json(data);
+        }
+        if (url.pathname.endsWith("/api/wb/home-summaries") && url.searchParams.get("source") === "extension") {
+          return json({ summaries: { [extId]: window.__ha.summary } });
+        }
+        if (url.pathname.endsWith("/api/wb/cards")) {
+          return json({ cards: { [extId]: window.__ha.card }, reading: [] });
+        }
+        if (url.pathname.endsWith(`/${extId}/render`)) {
+          return json({ state: "ready", view: window.__ha.view });
+        }
+        return demo(input, init);
+      };
+    }, { extId, morningCard: makeCard("暂无数据"), morningView: makeView("暂无数据"), morningSummary: makeSummary("暂无数据") });
+
+    // 1. 07:30 morning on Today: pending Yesterday is visible alongside 2 days ago
+    await page.evaluate(() => { location.hash = "#/wb"; });
+    const todayRow = page.locator(".wb-agenda-glance .wb-agenda-reading.is-module-summary", { hasText: "Home Assistant" });
+    await todayRow.locator(":scope > :last-child", { hasText: wantMorning }).waitFor();
+    assert.doesNotMatch(await todayRow.innerText(), /每日用电 1/);
+
+    // 2. 19:45 evening real reading arrives -> Today updates to 9.42 kWh (Yesterday)
+    await page.evaluate(({ card, view, summary }) => {
+      window.__ha = { card, view, summary };
+    }, { card: makeCard("9.42 kWh"), view: makeView("9.42 kWh"), summary: makeSummary("9.42 kWh") });
+    await page.clock.setSystemTime(new Date("2027-01-02T19:45:00+08:00"));
+    await page.clock.runFor(31_000);
+    await todayRow.locator(":scope > :last-child", { hasText: wantEvening }).waitFor();
+    assert.doesNotMatch(await todayRow.innerText(), /1\s+9\.42/);
+
+    // 3. Cross midnight live while Today stays open (23:59:30 -> 00:00:30, then 02:12):
+    // Today flips from 昨天 -> 前天 (Yesterday -> 2 days ago) with no server change.
+    await page.clock.setSystemTime(new Date("2027-01-02T23:59:30+08:00"));
+    await page.clock.runFor(61_000);
+    await todayRow.locator(":scope > :last-child", { hasText: want0212 }).waitFor();
+    await page.clock.setSystemTime(new Date("2027-01-03T02:12:00+08:00"));
+    await page.clock.runFor(61_000);
+    await todayRow.locator(":scope > :last-child", { hasText: want0212 }).waitFor();
+
+    // 4. Overview card at 02:12 SGT matches the same day and value, and also rolls over at midnight while open
+    await page.evaluate(() => { location.hash = "#/wb/_/modules"; });
+    await page.waitForSelector(`[data-wb-tile="${extId}"] .wb-fig`);
+    const cardFigs = await fig(page, extId);
+    assert.equal(cardFigs[0], lang === "en" ? "每日用电 2 days ago=9.42kWh" : "每日用电 前天=9.42kWh");
+    assert.equal(cardFigs[1], lang === "en" ? "3 days ago=8.32kWh" : "三天前=8.32kWh");
+    await page.clock.setSystemTime(new Date("2027-01-03T23:59:30+08:00"));
+    await page.clock.runFor(61_000);
+    await page.waitForFunction(({ id, want }) => {
+      const tile = document.querySelector(`[data-wb-tile="${id}"] .wb-fig`);
+      return tile && tile.textContent.includes(want);
+    }, { id: extId, want: lang === "en" ? "3 days ago" : "三天前" });
+
+    // 5. Module page at 02:12 SGT matches the same day and value
+    await page.clock.setSystemTime(new Date("2027-01-03T02:12:00+08:00"));
+    await page.evaluate((id) => { location.hash = "#/wb/" + id; }, extId);
+    await page.waitForSelector(".wb-ext-figures .wb-fig");
+    const extText = (await page.locator(".wb-ext-figures .wb-fig").first().innerText()).replace(/\s+/g, " ");
+    assert.match(extText, lang === "en" ? /每日用电.*2 days ago.*9\.42\s*kWh/ : /每日用电.*前天.*9\.42\s*kWh/);
+  }
+});
+
 for (const [width, height] of [[768, 1000], [360, 780], [390, 844], [1440, 900]]) test(`names, figures and buttons keep clear of each other and of the picture at ${width}`, async (t) => {
   const at = "2026-12-30T11:00:00Z";
   const long = (n) => ({ state: "ready", at, metrics: Array.from({ length: n }, (_, i) => ({ label: "Meter " + i, value: "-99999.99 kWh" })) });

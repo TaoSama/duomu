@@ -20,9 +20,127 @@ const (
 var (
 	wbTimestamp    = regexp.MustCompile(`\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[-+]\d\d:\d\d)`)
 	wbReadingDay   = regexp.MustCompile(`(?:^|·)\s*(\d{4}-\d\d-\d\d)\s*$`) // as in web/time.js readingDay
+	wbSeriesSuffix = regexp.MustCompile(`\s*\d+$`)                         // as in web/workbench-reading.js seriesName
 	wbCountDetail  = regexp.MustCompile(`[（(]([^（）()]+)[）)]\s*$`)
 	wbDetailFigure = regexp.MustCompile(`^(\D{1,20}?)\s*(\d[\d,]*)$`)
 )
+
+// wbViewRowMetric parses one metric row of an extension view into the same
+// structured figure used by overview cards and Today summaries.
+func wbViewRowMetric(row extproto.WorkbenchRow) (wbCardMetric, bool) {
+	if row.Kind != "metric" {
+		return wbCardMetric{}, false
+	}
+	m := wbCardMetric{Label: clip(oneLine(row.Label), wbCardLabelMax), Value: oneLine(row.Value), Tone: row.Tone, Trend: row.Trend}
+	if day := wbReadingDay.FindStringSubmatch(row.Detail); day != nil {
+		if parsed, err := time.Parse(time.DateOnly, day[1]); err == nil {
+			m.Date = parsed.Format(time.DateOnly)
+		}
+	}
+	if at, err := time.Parse(time.RFC3339Nano, wbTimestamp.FindString(row.Detail)); err == nil {
+		m.At = at
+	}
+	if !m.settle() {
+		return wbCardMetric{}, false
+	}
+	return m, true
+}
+
+// wbSeriesName strips the trailing index from a dated series label ("每日用电 1" -> "每日用电").
+func wbSeriesName(label string) string {
+	if trimmed := strings.TrimSpace(wbSeriesSuffix.ReplaceAllString(label, "")); trimmed != "" {
+		return trimmed
+	}
+	return label
+}
+
+// wbHomeSummaryMetrics picks the summary figures for Today from a view's settled
+// metrics: for an undated metric, the first one; for a dated series, the newest
+// arrived day and, if a newer day is still pending, that pending day first so
+// Today never silently hides a missing yesterday.
+func wbHomeSummaryMetrics(metrics []wbCardMetric) []wbCardMetric {
+	if len(metrics) == 0 {
+		return nil
+	}
+	first := metrics[0]
+	first.Trend = nil
+	if first.Date == "" {
+		return []wbCardMetric{first}
+	}
+	series := wbSeriesName(first.Label)
+	var newestArrived, newestPending *wbCardMetric
+	for _, m := range metrics {
+		if m.Date == "" || wbSeriesName(m.Label) != series {
+			continue
+		}
+		m.Trend = nil
+		if m.Value == "" {
+			if newestPending == nil || m.Date > newestPending.Date {
+				c := m
+				newestPending = &c
+			}
+		} else if newestArrived == nil || m.Date > newestArrived.Date {
+			c := m
+			newestArrived = &c
+		}
+	}
+	switch {
+	case newestPending != nil && (newestArrived == nil || newestPending.Date > newestArrived.Date):
+		if newestArrived != nil {
+			return []wbCardMetric{*newestPending, *newestArrived}
+		}
+		return []wbCardMetric{*newestPending}
+	case newestArrived != nil:
+		return []wbCardMetric{*newestArrived}
+	default:
+		return []wbCardMetric{first}
+	}
+}
+
+// wbMetricsSummaryText formats a fallback one-line summary for summary metrics.
+// The browser formats dated metrics into relative days (昨天 / 前天 / 三天前)
+// in the reader's time zone and language from the structured Metrics field.
+func wbMetricsSummaryText(metrics []wbCardMetric) string {
+	if len(metrics) == 0 {
+		return ""
+	}
+	if len(metrics) == 1 {
+		return wbMetricSummaryText(metrics[0])
+	}
+	var parts []string
+	for _, m := range metrics {
+		val := m.Value
+		if val == "" {
+			val = "暂无数据"
+		}
+		if m.Date != "" {
+			parts = append(parts, m.Date+" "+val)
+		} else {
+			parts = append(parts, val)
+		}
+	}
+	return wbHomeLine(wbSeriesName(metrics[0].Label) + "（" + strings.Join(parts, " · ") + "）")
+}
+
+// wbMetricSummaryText formats a fallback one-line summary for a single metric.
+func wbMetricSummaryText(m wbCardMetric) string {
+	val := m.Value
+	if val == "" {
+		val = "暂无数据"
+	}
+	if m.Date != "" {
+		return wbHomeLine(wbSeriesName(m.Label) + "（" + m.Date + "）" + val)
+	}
+	sep := " "
+	if len(m.Label) > 0 && len(val) > 0 {
+		last := m.Label[len(m.Label)-1]
+		first := val[0]
+		if last >= '0' && last <= '9' && (first >= '0' && first <= '9' || first == '+' || first == '-') {
+			sep = " · "
+		}
+	}
+	return wbHomeLine(m.Label + sep + val)
+}
 
 // wbViewCard takes the figures of an extension's view. Its words (the state
 // of a switch, a summary) stay on its own page: the card shows none of them,
@@ -38,17 +156,7 @@ func wbViewCard(view extproto.WorkbenchView) wbCard {
 	for _, section := range view.Sections {
 		for _, row := range section.Rows {
 			card.State = wbCardReady
-			if row.Kind != "metric" {
-				continue
-			}
-			m := wbCardMetric{Label: clip(oneLine(row.Label), wbCardLabelMax), Value: oneLine(row.Value), Tone: row.Tone, Trend: row.Trend}
-			if day := wbReadingDay.FindStringSubmatch(row.Detail); day != nil {
-				m.Date = day[1]
-			}
-			if at, err := time.Parse(time.RFC3339Nano, wbTimestamp.FindString(row.Detail)); err == nil {
-				m.At = at
-			}
-			if m.settle() {
+			if m, ok := wbViewRowMetric(row); ok {
 				card.Metrics = append(card.Metrics, m)
 			}
 		}

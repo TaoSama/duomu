@@ -423,6 +423,82 @@ test("workbench refreshes only when a home summary source changes", async () => 
   assert.equal(await poll(), 0);
 });
 
+test("workbench detects metric changes in home summaries and normalizes dated native readouts", async () => {
+  let now = 0, changes = 0;
+  const Clock = class extends Date { static now() { return now; } };
+  const ctx = vm.createContext({
+    Date: Clock, Intl, AbortController, setInterval: () => 1, clearInterval() {}, console: { warn() {} },
+    document: { documentElement: { lang: "zh", dataset: { lang: "zh" } }, addEventListener() {} },
+  });
+  ctx.globalThis = ctx.window = ctx;
+  for (const file of ["i18n.js", "i18n-core.js", "i18n-workbench.js", "time.js", "workbench-reading.js", "workbench-shell.js", "workbench-snooze.js", "workbench-readouts.js"]) {
+    const source = new URL(`../../web/${file}`, import.meta.url);
+    vm.runInContext(readFileSync(source, "utf8"), ctx, { filename: source.pathname });
+  }
+  ctx.DuomuI18n.setLang("zh");
+  const { duomuWorkbenchReadouts } = ctx.window;
+  let summary = {
+    text: "每日用电（2027-01-01 暂无数据 · 2026-12-31 8.32 kWh）",
+    metrics: [
+      { label: "每日用电 1", value: "", date: "2027-01-01" },
+      { label: "每日用电 2", value: "8.32 kWh", date: "2026-12-31" },
+    ],
+  };
+  const { open, project } = duomuWorkbenchReadouts.mount({
+    async api(path) {
+      if (path.endsWith("source=extension")) return { summaries: { ha: structuredClone(summary) } };
+      if (path.endsWith("source=feed")) return { summaries: {} };
+      return {
+        state: "ready",
+        view: {
+          sections: [{
+            rows: [
+              { kind: "metric", label: "每日用电 1", value: "暂无数据", detail: "数据日期 · 2027-01-01" },
+              { kind: "metric", label: "每日用电 2", value: "11.50 kWh", detail: "数据日期 · 2026-12-31" },
+              { kind: "metric", label: "湿度", value: "unavailable" },
+            ],
+          }],
+        },
+      };
+    },
+    onChange: () => { changes++; },
+  });
+  const cfg = {
+    groups: [{ id: "life" }],
+    modules: [
+      { id: "meter", group: "life", kind: "extension", ext_view: { state: "ready", capabilities: ["render"] } },
+      { id: "ha", group: "life", kind: "extension", sensitive: true, ext_view: { state: "ready", capabilities: ["render"] } },
+    ],
+  };
+  open(cfg, true);
+  await new Promise(setImmediate);
+  now += 30_000;
+  const first = project(cfg);
+  assert.deepEqual(Array.from(first.metrics.life, ({ label, value, date }) => [label, value, date]), [
+    ["每日用电", "暂无数据", "2027-01-01"],
+    ["每日用电", "11.5 kWh", "2026-12-31"],
+  ]);
+  ctx.DuomuI18n.setLang("en");
+  assert.deepEqual(Array.from(project(cfg).metrics.life, ({ label, value, date }) => [label, value, date]), [
+    ["每日用电", "No data yet", "2027-01-01"],
+    ["每日用电", "11.5 kWh", "2026-12-31"],
+  ]);
+  // Test home summary change detection with sensitive module only (no native render queue noise).
+  const haOnly = { groups: [{ id: "life" }], modules: [cfg.modules[1]] };
+  changes = 0;
+  open(haOnly, true);
+  await new Promise(setImmediate);
+  assert.equal(changes, 0, "identical summary does not trigger redraw");
+  now += 30_000;
+  summary = {
+    text: "每日用电（2027-01-01 暂无数据 · 2026-12-31 8.32 kWh）",
+    metrics: [{ label: "每日用电 1", value: "9.42 kWh", date: "2027-01-01" }],
+  };
+  open(haOnly, true);
+  await new Promise(setImmediate);
+  assert.equal(changes, 1, "metrics change triggers redraw even when fallback text is unchanged");
+});
+
 test("Today holds a line for each reading and summary the hub is going to answer for", async () => {
   const { duomuWorkbenchReadouts } = loadWorkbench(["shell", "snooze", "readouts"], {
     AbortController, setInterval: () => 1, clearInterval() {}, console: { warn() {} },

@@ -78,19 +78,19 @@
 
     // An extension writes when a reading was taken as a timestamp.
     function detailOf(row) {
-      const { detail, at, date } = R.rowTime(row.detail);
-      return [detail, date && window.duomuTime.dayLabel(date), at && R.ago(at)].filter(Boolean).join(" · ");
+      const { detail, at, day } = R.describeReading(row);
+      return [detail, day, at && R.ago(at)].filter(Boolean).join(" · ");
     }
 
     // A section's plain readings are figures, as on the overview; rows with a
     // button, or in words, stay a list.
-    const isFigure = (row) => row.kind === "metric" && !row.action && (/^[-+]?\d/.test(row.value || "") || !!R.rowTime(row.detail).date);
+    const isFigure = (row) => row.kind === "metric" && !row.action && (/^[-+]?\d/.test(row.value || "") || !!R.describeReading(row).date);
     function figuresHTML(m, rows) {
       if (!rows.length) return "";
       const seen = new Map((card(m.id)?.metrics || []).map((metric) => [metric.label + (metric.date || ""), metric.trend]));
       let previous;
       return `<div class="wb-ext-figures">${rows.map((row) => {
-        const { detail, at, date } = R.rowTime(row.detail);
+        const { detail, at, date } = R.describeReading(row);
         const trend = row.trend?.length ? row.trend : seen.get(row.label + (date || ""));
         const figure = { ...row, at, date, trend: undefined };
         const html = R.figuresHTML([figure], esc, { previous });
@@ -102,7 +102,8 @@
 
     function rowHTML(row, ready) {
       const tone = row.tone ? ` data-tone="${esc(row.tone)}"` : "";
-      const value = row.value ? `<span class="wb-ext-reading${row.kind === "metric" ? " wb-metric" : ""}"${tone}>${esc(row.value)}</span>` : "";
+      const displayValue = row.kind === "metric" && R.isMissing?.(row.value) ? R.describeReading(row).text : row.value;
+      const value = displayValue ? `<span class="wb-ext-reading${row.kind === "metric" ? " wb-metric" : ""}"${tone}>${esc(displayValue)}</span>` : "";
       const action = row.action ? `<button class="btn small" type="button" data-wb-action="${esc(row.action.id)}" ${ready && !row.action.disabled ? "" : "disabled"}>${esc(row.action.label)}</button>` : "";
       return `<div class="wb-ext-row">
         <div><div class="wb-ext-label"${value ? "" : tone}>${esc(row.label)}</div>

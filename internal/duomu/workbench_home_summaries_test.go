@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,24 +26,24 @@ func TestParseHomeFeedSummary(t *testing.T) {
 		json       bool
 		want       wbHomeSummary
 	}{
-		{"empty markdown table", emptyFeedFixture, false, wbHomeSummary{"暂无记录", true}},
+		{"empty markdown table", emptyFeedFixture, false, wbHomeSummary{Text: "暂无记录", Empty: true}},
 		{"multiple tables", emptyFeedFixture + "| 第一条 | 2026-11-01 |\n\n" +
 			"| Name | Updated At | Detail |\n| :--- | ---: | --- |\n| 最近记录 | 2026-11-03 | 内部备注 |\n| 无效记录 | - | 隐藏 |", false,
 			wbHomeSummary{Text: "最近记录 · 2026-11-03"}},
 		{"nonzero counts", "- A: 0 items\n- B: 6 rows", false, wbHomeSummary{Text: "共 6 条记录"}},
-		{"zero counts", "- A: 0 条\n- B: 0 个", false, wbHomeSummary{"暂无记录", true}},
+		{"zero counts", "- A: 0 条\n- B: 0 个", false, wbHomeSummary{Text: "暂无记录", Empty: true}},
 		{"no structured records", "无结构化字段的文字\n- 内部备注", false, wbHomeSummary{}},
 		{"fenced table ignored", "```md\n" + emptyFeedFixture + "```", false, wbHomeSummary{}},
 		{"json latest", `{"tables":{"a":{"records":[]},"b":{"rows":[{"Name":"库存调整","updated_at":"2026-11-04T03:00:00+08:00"},{"name":"更早的记录","date":"2026-11-03"}]}}}`, true,
 			wbHomeSummary{Text: "库存调整 · 2026-11-04"}},
 		{"paged empty with a total", `{"records":[],"total":9,"updated_at":"2026-11-04"}`, true,
 			wbHomeSummary{Text: "共 9 条 · 更新于 2026-11-04"}},
-		{"empty page with update timestamp", `{"records":[],"total":0,"updated_at":"2026-11-04"}`, true, wbHomeSummary{"暂无记录", true}},
-		{"empty json", `{"records":[]}`, true, wbHomeSummary{"暂无记录", true}},
+		{"empty page with update timestamp", `{"records":[],"total":0,"updated_at":"2026-11-04"}`, true, wbHomeSummary{Text: "暂无记录", Empty: true}},
+		{"empty json", `{"records":[]}`, true, wbHomeSummary{Text: "暂无记录", Empty: true}},
 		{"malformed json", `{"records":`, true, wbHomeSummary{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := parseHomeFeedSummary([]byte(c.body), c.json); got != c.want {
+			if got := parseHomeFeedSummary([]byte(c.body), c.json); !reflect.DeepEqual(got, c.want) {
 				t.Fatalf("got %+v, want %+v", got, c.want)
 			}
 		})
@@ -63,16 +63,306 @@ func TestWorkbenchHomeViewSummary(t *testing.T) {
 		want wbHomeSummary
 	}{
 		{extproto.WorkbenchView{Summary: "  设备运行正常 \n  "}, wbHomeSummary{Text: "设备运行正常"}},
-		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: sections}, wbHomeSummary{Text: "阅读灯 开启 · 温度 22 °C"}},
-		{extproto.WorkbenchView{Status: "已授权 · 已连接", Sections: sections}, wbHomeSummary{Text: "阅读灯 开启 · 温度 22 °C"}},
-		{extproto.WorkbenchView{Status: "需要授权", Sections: sections}, wbHomeSummary{"需要授权", true}},
-		{extproto.WorkbenchView{Status: "授权过期", Sections: sections}, wbHomeSummary{"授权过期", true}},
-		{extproto.WorkbenchView{Status: "连接中断", Sections: sections}, wbHomeSummary{"连接中断", true}},
-		{extproto.WorkbenchView{Sections: []extproto.WorkbenchSection{{Rows: sections[0].Rows[2:4]}}}, wbHomeSummary{"原生视图已就绪", true}},
+		{extproto.WorkbenchView{Status: "已连接 · 实时更新", Sections: sections}, wbHomeSummary{Text: "阅读灯 开启 · 温度 22 °C", State: "阅读灯 开启", Metrics: []wbCardMetric{{Label: "温度", Value: "22 °C"}}}},
+		{extproto.WorkbenchView{Status: "已授权 · 已连接", Sections: sections}, wbHomeSummary{Text: "阅读灯 开启 · 温度 22 °C", State: "阅读灯 开启", Metrics: []wbCardMetric{{Label: "温度", Value: "22 °C"}}}},
+		{extproto.WorkbenchView{Status: "需要授权", Sections: sections}, wbHomeSummary{Text: "需要授权", Empty: true}},
+		{extproto.WorkbenchView{Status: "授权过期", Sections: sections}, wbHomeSummary{Text: "授权过期", Empty: true}},
+		{extproto.WorkbenchView{Status: "连接中断", Sections: sections}, wbHomeSummary{Text: "连接中断", Empty: true}},
+		{extproto.WorkbenchView{Sections: []extproto.WorkbenchSection{{Rows: sections[0].Rows[2:4]}}}, wbHomeSummary{Text: "原生视图已就绪", Empty: true}},
 	} {
-		if got := wbHomeViewSummary(c.view); got != c.want {
-			t.Fatalf("got %+v, want %+v", got, c.want)
+		got := wbHomeViewSummary(c.view)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Fatalf("got %+v (%+v), want %+v (%+v)", got, got.Metrics, c.want, c.want.Metrics)
 		}
+	}
+}
+
+func TestWorkbenchElectricityFullDayReplay(t *testing.T) {
+	// Replay a fake Home Assistant electricity extension across a full day:
+	// 07:30 morning placeholder (pending yesterday + newest arrived 2 days ago),
+	// all-pending, reversed sensor order, 19:45 real number 9.42 kWh,
+	// 00:00 midnight & 02:12 SGT before morning rotation (daily_1 is still 2027-01-01),
+	// confirmed real 0, unavailable with/without date, undated digit-suffix label, and invalid date.
+	viewOf := func(rows ...extproto.WorkbenchRow) extproto.WorkbenchView {
+		return extproto.WorkbenchView{
+			Version:  1,
+			Status:   "已连接 · 实时更新",
+			Sections: []extproto.WorkbenchSection{{Title: "能耗与传感器", Rows: rows}},
+		}
+	}
+	dayRow := func(label, value, day string) extproto.WorkbenchRow {
+		detail := ""
+		if day != "" {
+			detail = "数据日期 · " + day
+		}
+		return extproto.WorkbenchRow{Kind: "metric", Label: label, Value: value, Detail: detail}
+	}
+
+	steps := []struct {
+		name        string
+		view        extproto.WorkbenchView
+		wantText    string
+		wantEmpty   bool
+		wantMetrics []wbCardMetric
+	}{
+		{
+			name: "07:30 morning placeholder keeps daily_1 pending visible alongside newest arrived day",
+			view: viewOf(
+				dayRow("每日用电 1", "暂无数据", "2027-01-01"),
+				dayRow("每日用电 2", "8.32 kWh", "2026-12-31"),
+				dayRow("每日用电 3", "11.50 kWh", "2026-12-30"),
+			),
+			wantText: "每日用电（2027-01-01 暂无数据 · 2026-12-31 8.32 kWh）",
+			wantMetrics: []wbCardMetric{
+				{Label: "每日用电 1", Value: "", Date: "2027-01-01"},
+				{Label: "每日用电 2", Value: "8.32 kWh", Date: "2026-12-31"},
+			},
+		},
+		{
+			name: "all pending days stay empty on newest pending day",
+			view: viewOf(
+				dayRow("每日用电 1", "暂无数据", "2027-01-01"),
+				dayRow("每日用电 2", "暂无数据", "2026-12-31"),
+			),
+			wantText: "每日用电（2027-01-01）暂无数据", wantEmpty: true,
+			wantMetrics: []wbCardMetric{{Label: "每日用电 1", Value: "", Date: "2027-01-01"}},
+		},
+		{
+			name: "reversed sensor order still picks newest pending and newest arrived day",
+			view: viewOf(
+				dayRow("每日用电 3", "11.50 kWh", "2026-12-30"),
+				dayRow("每日用电 2", "8.32 kWh", "2026-12-31"),
+				dayRow("每日用电 1", "暂无数据", "2027-01-01"),
+			),
+			wantText: "每日用电（2027-01-01 暂无数据 · 2026-12-31 8.32 kWh）",
+			wantMetrics: []wbCardMetric{
+				{Label: "每日用电 1", Value: "", Date: "2027-01-01"},
+				{Label: "每日用电 2", Value: "8.32 kWh", Date: "2026-12-31"},
+			},
+		},
+		{
+			name: "19:45 evening real reading arrives for 2027-01-01",
+			view: viewOf(
+				dayRow("每日用电 1", "9.42 kWh", "2027-01-01"),
+				dayRow("每日用电 2", "8.32 kWh", "2026-12-31"),
+				dayRow("每日用电 3", "11.50 kWh", "2026-12-30"),
+			),
+			wantText:    "每日用电（2027-01-01）9.42 kWh",
+			wantMetrics: []wbCardMetric{{Label: "每日用电 1", Value: "9.42 kWh", Date: "2027-01-01"}},
+		},
+		{
+			name: "02:12 after midnight still carries true date 2027-01-01 matching overview card",
+			view: viewOf(
+				dayRow("每日用电 1", "9.42 kWh", "2027-01-01"),
+				dayRow("每日用电 2", "8.32 kWh", "2026-12-31"),
+				dayRow("每日用电 3", "11.50 kWh", "2026-12-30"),
+			),
+			wantText:    "每日用电（2027-01-01）9.42 kWh",
+			wantMetrics: []wbCardMetric{{Label: "每日用电 1", Value: "9.42 kWh", Date: "2027-01-01"}},
+		},
+		{
+			name: "confirmed real zero stays 0 kWh with its day",
+			view: viewOf(
+				dayRow("每日用电 1", "0 kWh", "2027-01-01"),
+				dayRow("每日用电 2", "8.32 kWh", "2026-12-31"),
+			),
+			wantText:    "每日用电（2027-01-01）0 kWh",
+			wantMetrics: []wbCardMetric{{Label: "每日用电 1", Value: "0 kWh", Date: "2027-01-01"}},
+		},
+		{
+			name: "unavailable with known date keeps pending day visible alongside arrived day",
+			view: viewOf(
+				dayRow("每日用电 1", "unavailable", "2027-01-02"),
+				dayRow("每日用电 2", "9.42 kWh", "2027-01-01"),
+			),
+			wantText: "每日用电（2027-01-02 暂无数据 · 2027-01-01 9.42 kWh）",
+			wantMetrics: []wbCardMetric{
+				{Label: "每日用电 1", Value: "", Date: "2027-01-02"},
+				{Label: "每日用电 2", Value: "9.42 kWh", Date: "2027-01-01"},
+			},
+		},
+		{
+			name: "unavailable without date skips to next dated sensor",
+			view: viewOf(
+				dayRow("每日用电 1", "unavailable", ""),
+				dayRow("每日用电 2", "9.42 kWh", "2027-01-01"),
+			),
+			wantText:    "每日用电（2027-01-01）9.42 kWh",
+			wantMetrics: []wbCardMetric{{Label: "每日用电 2", Value: "9.42 kWh", Date: "2027-01-01"}},
+		},
+		{
+			name: "undated sensor ending in digit separates number and never guesses day",
+			view: viewOf(extproto.WorkbenchRow{
+				Kind: "metric", Label: "每日用电 1", Value: "9.42 kWh",
+				Detail: "数据时间 · 2027-01-02T19:45:00+08:00",
+			}),
+			wantText:    "每日用电 1 · 9.42 kWh",
+			wantMetrics: []wbCardMetric{{Label: "每日用电 1", Value: "9.42 kWh"}},
+		},
+		{
+			name:        "invalid calendar date is rejected instead of accepted as date",
+			view:        viewOf(dayRow("每日用电 1", "9.42 kWh", "2026-02-31")),
+			wantText:    "每日用电 1 · 9.42 kWh",
+			wantMetrics: []wbCardMetric{{Label: "每日用电 1", Value: "9.42 kWh"}},
+		},
+	}
+
+	for _, tc := range steps {
+		t.Run(tc.name, func(t *testing.T) {
+			card := wbViewCard(tc.view)
+			got := wbHomeViewSummary(tc.view)
+			if got.Text != tc.wantText || got.Empty != tc.wantEmpty {
+				t.Fatalf("summary = %+v, want text=%q empty=%v", got, tc.wantText, tc.wantEmpty)
+			}
+			if len(got.Metrics) != len(tc.wantMetrics) {
+				t.Fatalf("summary.Metrics = %+v, want %+v", got.Metrics, tc.wantMetrics)
+			}
+			for i, want := range tc.wantMetrics {
+				m := got.Metrics[i]
+				if m.Label != want.Label || m.Value != want.Value || m.Date != want.Date {
+					t.Fatalf("summary.Metrics[%d] = %+v, want label=%q val=%q date=%q", i, m, want.Label, want.Value, want.Date)
+				}
+				found := false
+				for _, cm := range card.Metrics {
+					if cm.Label == m.Label && cm.Value == m.Value && cm.Date == m.Date {
+						found = true
+						break
+					}
+				}
+				if !found {
+					t.Fatalf("Today metric %+v not present in Overview card metrics %+v", m, card.Metrics)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkbenchElectricityReplayHTTP(t *testing.T) {
+	sp, host, dir := newExtTestHub(t)
+	turnOnWorkbench(t, host)
+	wb := newWorkbench(sp.db, dir, filepath.Join(dir, "router"))
+	sp.wb, wb.ext = wb, host
+	sp.s.token, sp.s.web = "fixture", web.FS
+	sp.s.auths = newAuth(sp.db, "fixture")
+	code, _ := sp.s.auths.newCode("browser")
+	_, browser, err := sp.s.auths.redeem(code, "browser", "browser fixture", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	manifest := fakeManifest("homeassistant-sim", "actions")
+	manifest.Name = "Home Assistant Sim"
+	manifest.Contributes.Workbench = []json.RawMessage{
+		json.RawMessage(`{"id":"overview","title":"Home Assistant Sim","capabilities":["render"],"sensitive":true}`),
+	}
+	if err := manifest.validate(); err != nil {
+		t.Fatal(err)
+	}
+	var currentView atomic.Value
+	client, program := net.Pipe()
+	t.Cleanup(func() {
+		_ = client.Close()
+		_ = program.Close()
+	})
+	peer := extproto.NewPeer(client, client, "h", nil, nil)
+	fixture := extproto.NewPeer(program, program, "p", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != extproto.MWorkbenchRender {
+			return nil, fmt.Errorf("unexpected method: %s", method)
+		}
+		return currentView.Load().(extproto.WorkbenchView), nil
+	}, nil)
+	for _, p := range []*extproto.Peer{fixture, peer} {
+		go func() {
+			if err := p.Serve(t.Context()); err != nil && !extproto.IsCode(err, extproto.ErrClosed) && t.Context().Err() == nil {
+				t.Error(err)
+			}
+		}()
+	}
+	run := &extRun{man: manifest, peer: peer, proc: extProcState{State: extRunning}}
+	host.mu.Lock()
+	host.cat[manifest.ID], host.sets[manifest.ID], host.runs[manifest.ID] = manifest, ExtSetting{ID: manifest.ID, Enabled: true}, run
+	host.mu.Unlock()
+	t.Cleanup(func() {
+		host.mu.Lock()
+		delete(host.runs, manifest.ID)
+		host.mu.Unlock()
+	})
+
+	viewKey := manifest.ID + ":overview"
+	mod := WBModule{ID: wbExtensionID(viewKey), Group: "life", Kind: wbKindExtension, Title: "Home Assistant Sim", Extension: viewKey, Share: wbShareOff, Sensitive: true}
+	if err := wb.save(wbConfig{Groups: []WBGroup{{ID: "life", Title: "生活"}}, Modules: []WBModule{mod}}, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	sp.s.wbRoutes(mux)
+	get := func(path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.AddCookie(&http.Cookie{Name: cookieName, Value: browser})
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w
+	}
+	fetchCards := func(wantFirstVal string) wbCard {
+		t.Helper()
+		_ = get("/api/wb/cards?refresh=all")
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			w := get("/api/wb/cards")
+			var got struct {
+				Cards map[string]wbCard `json:"cards"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+				t.Fatalf("cards %d %s %v", w.Code, w.Body.String(), err)
+			}
+			if c := got.Cards[mod.ID]; c.State == wbCardReady && len(c.Metrics) >= 2 && c.Metrics[0].Value == wantFirstVal {
+				return c
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for card value %q: %s", wantFirstVal, w.Body.String())
+			}
+		}
+	}
+	fetchSummary := func() wbHomeSummary {
+		t.Helper()
+		w := get("/api/wb/home-summaries?source=extension")
+		var got struct {
+			Summaries map[string]wbHomeSummary `json:"summaries"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("summaries %d %s %v", w.Code, w.Body.String(), err)
+		}
+		return got.Summaries[mod.ID]
+	}
+
+	makeView := func(v1 string) extproto.WorkbenchView {
+		return extproto.WorkbenchView{
+			Version: 1,
+			Status:  "已连接 · 实时更新",
+			Sections: []extproto.WorkbenchSection{{Title: "能耗与传感器", Rows: []extproto.WorkbenchRow{
+				{Kind: "metric", Label: "每日用电 1", Value: v1, Detail: "数据日期 · 2027-01-01"},
+				{Kind: "metric", Label: "每日用电 2", Value: "8.32 kWh", Detail: "数据日期 · 2026-12-31"},
+				{Kind: "metric", Label: "每日用电 3", Value: "11.50 kWh", Detail: "数据日期 · 2026-12-30"},
+			}}},
+		}
+	}
+
+	// 1. 07:30 morning: daily_1 pending, daily_2 arrived
+	currentView.Store(makeView("暂无数据"))
+	morningCard := fetchCards("")
+	morningSum := fetchSummary()
+	if len(morningSum.Metrics) != 2 || !reflect.DeepEqual(morningSum.Metrics[0], morningCard.Metrics[0]) || !reflect.DeepEqual(morningSum.Metrics[1], morningCard.Metrics[1]) {
+		t.Fatalf("07:30 mismatch: summary=%+v card=%+v", morningSum.Metrics, morningCard.Metrics)
+	}
+
+	// 2. 19:45 evening & 02:12 post-midnight: daily_1 arrived with 9.42 kWh for 2027-01-01
+	currentView.Store(makeView("9.42 kWh"))
+	eveningCard := fetchCards("9.42 kWh")
+	eveningSum := fetchSummary()
+	if len(eveningSum.Metrics) != 1 || !reflect.DeepEqual(eveningSum.Metrics[0], eveningCard.Metrics[0]) {
+		t.Fatalf("19:45/02:12 mismatch: summary=%+v card=%+v", eveningSum.Metrics, eveningCard.Metrics)
+	}
+	if eveningSum.Metrics[0].Date != "2027-01-01" || eveningSum.Metrics[0].Value != "9.42 kWh" {
+		t.Fatalf("unexpected evening metric: %+v", eveningSum.Metrics[0])
 	}
 }
 
@@ -212,7 +502,10 @@ func TestWorkbenchHomeSummaries(t *testing.T) {
 		var got struct {
 			Summaries map[string]wbHomeSummary `json:"summaries"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Summaries == nil || !maps.Equal(got.Summaries, want) {
+		if want == nil {
+			want = map[string]wbHomeSummary{}
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Summaries == nil || !reflect.DeepEqual(got.Summaries, want) {
 			t.Fatalf("got %s (%v), want %+v", w.Body.String(), err, want)
 		}
 		if strings.Contains(w.Body.String(), "内部备注") || strings.Contains(w.Body.String(), "fixture unavailable") {
@@ -231,7 +524,7 @@ func TestWorkbenchHomeSummaries(t *testing.T) {
 		t.Fatal("unauthorized request fetched a summary source")
 	}
 	zero := wbHomeSummary{Text: "暂无记录", Empty: true}
-	ready := wbHomeSummary{Text: "温度 22 °C"}
+	ready := wbHomeSummary{Text: "温度 22 °C", Metrics: []wbCardMetric{{Label: "温度", Value: "22 °C"}}}
 	check(request(browser, "extension"), map[string]wbHomeSummary{home.ID: ready})
 	if n := reads.Load(); n != 0 {
 		t.Fatalf("extension summary triggered %d feed reads", n)

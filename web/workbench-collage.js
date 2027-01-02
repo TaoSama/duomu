@@ -199,12 +199,12 @@
             <button type="button" class="wb-sticker-btn" data-wb-peek="${esc(pm.id)}">${ico("x")}<span>${esc(tx("wb.peekClose", "收起"))}</span></button>
           </div>
           <div class="wb-peek-rows">${list.map((r) => {
-            const row = R.rowTime(r.detail), { detail } = row, at = row.at || r.at, date = row.date || r.date;
-            const value = r.value || date || r.kind === "metric" ? R.figureText(r.value) : "";
-            const sub = [detail, date && window.duomuTime.dayLabel(date), at && R.ago(at)].filter(Boolean).join(" · ");
+            const info = R.describeReading(r);
+            const value = r.value || info.date || r.kind === "metric" ? info.text : "";
+            const sub = [info.detail, info.day, info.at && R.ago(info.at)].filter(Boolean).join(" · ");
             return `<div class="wb-peek-item">
               <div class="wb-peek-item-copy">
-                <div class="wb-peek-item-title">${esc(R.figureLabel({ ...r, date }))}</div>
+                <div class="wb-peek-item-title">${esc(info.label)}</div>
                 ${sub ? `<div class="wb-peek-item-sub">${esc(sub)}</div>` : ""}
               </div>
               <div class="wb-peek-item-right">

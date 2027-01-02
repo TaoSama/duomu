@@ -204,6 +204,37 @@ test("extension trend refreshes reuse the default two-digit number formatter", a
   assert.equal(constructions, 1);
 });
 
+test("extension view localizes undated missing metric values", async () => {
+  const main = { innerHTML: "", contains: () => false };
+  const viewCtx = {
+    window: {}, document: { documentElement: { lang: "en", dataset: { lang: "en" } }, querySelector: () => ({}), addEventListener() {} },
+    AbortController, setInterval: () => 0, clearInterval() {},
+  };
+  viewCtx.globalThis = viewCtx.window;
+  for (const file of ["i18n.js", "i18n-core.js", "i18n-workbench.js"]) {
+    vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), viewCtx);
+  }
+  viewCtx.window.DuomuI18n.setLang("en");
+  loadViews(viewCtx);
+  const views = viewCtx.window.duomuWorkbenchViews.mount({
+    esc: (x) => String(x ?? ""),
+    async api() {
+      return {
+        state: "ready",
+        view: { sections: [{ rows: [{ kind: "metric", label: "Daily power", value: "unavailable" }] }] },
+      };
+    },
+  });
+  try {
+    views.showExtension({ id: "example:panel" }, main);
+    await new Promise(setImmediate);
+    assert.match(main.innerHTML, /No data yet/);
+    assert.doesNotMatch(main.innerHTML, /unavailable/);
+  } finally {
+    views.hideExtension();
+  }
+});
+
 test("an anonymous embed probe is diagnostic and cannot permanently hide a signed-in iframe", async () => {
   const listeners = {}, frameListeners = {};
   const details = {}, show = { hidden: true, hasAttribute: () => false };

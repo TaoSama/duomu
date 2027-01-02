@@ -302,8 +302,9 @@
         ${groups.map((group) => {
           const summaries = group.modules.flatMap((m) => {
             const summary = options.moduleSummaries?.[m.id];
-            return summary?.text && !summary.empty && !options.moduleMetrics?.[m.id]
-              ? [{ kind: "status", label: modTitle(m), value: summary.text, href: href(m) }] : [];
+            const text = window.duomuWorkbenchReading?.summaryText ? window.duomuWorkbenchReading.summaryText(summary) : summary?.text;
+            return text && !summary.empty && !options.moduleMetrics?.[m.id]
+              ? [{ kind: "status", label: modTitle(m), value: text, href: href(m) }] : [];
           });
           const readings = [...(options.metrics?.[group.id] || []), ...summaries];
           const unavailable = group.modules.filter((m) => m.kind === "extension" && states[m.ext_view?.state]).length;
@@ -337,7 +338,8 @@
       const moduleMetrics = { ...options.moduleMetrics };
       for (const group of groups) for (const { id } of group.modules) {
         const summary = options.moduleSummaries?.[id];
-        if (summary?.text && !summary.empty && !moduleMetrics[id]) moduleMetrics[id] = { kind: "status", value: summary.text };
+        const text = window.duomuWorkbenchReading?.summaryText ? window.duomuWorkbenchReading.summaryText(summary) : summary?.text;
+        if (text && !summary.empty && !moduleMetrics[id]) moduleMetrics[id] = { kind: "status", value: text };
       }
       return `${overviewHTML(groups, tx("wb.pageOverview", "概览"), options)}
         <div class="wb-page wb-mobile-modules wb-mobile-only">

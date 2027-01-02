@@ -80,6 +80,53 @@
   const isMissing = (value) => NO_VALUE.test(String(value ?? "").trim());
   const figureParts = (value) => isMissing(value) ? { number: tx("wb.figNoData", "暂无数据"), unit: "" } : splitValue(value);
 
+  // describeReading is the single shared resolver for a reading's label,
+  // calendar day, pending/missing state, and formatted number/unit across
+  // Today, Overview, Preview and Module pages.
+  function describeReading(m, now = Date.now()) {
+    const parsed = m?.detail ? rowTime(m.detail) : null;
+    const date = m?.date || parsed?.date || "";
+    const at = m?.at || parsed?.at || "";
+    const detail = parsed ? parsed.detail : "";
+    const label = figureLabel({ ...m, date });
+    const day = date ? dayLabel(date, now) : "";
+    const missing = isMissing(m?.value);
+    const { number, unit } = figureParts(m?.value);
+    const text = [number, unit].filter(Boolean).join(" ");
+    return { label, date, day, at, detail, missing, number, unit, text };
+  }
+
+  // readingSummary writes one or more readings for a compact summary line
+  // (Today glance): dated readings show the day in the reader's time zone and
+  // language; undated readings never guess a day and keep trailing label digits
+  // apart from numbers.
+  function readingSummary(metrics, now = Date.now()) {
+    const list = Array.isArray(metrics) ? metrics : metrics ? [metrics] : [];
+    if (!list.length) return "";
+    const parts = list.map((m) => describeReading(m, now));
+    if (parts.length === 1) {
+      const r = parts[0];
+      if (r.day) {
+        return tx("wb.figSummaryDated", "{label}（{day}）{value}", { label: r.label, day: r.day, value: r.text });
+      }
+      const sep = /\d$/.test(r.label) && /^[-+]?\d/.test(r.text) ? " · " : " ";
+      return `${r.label}${sep}${r.text}`;
+    }
+    const items = parts.map((r) => r.day
+      ? tx("wb.figSummaryItem", "{day} {value}", { day: r.day, value: r.text })
+      : r.text
+    ).join(" · ");
+    return tx("wb.figSummarySeries", "{label}（{items}）", { label: parts[0].label, items });
+  }
+
+  function summaryText(summary, now = Date.now()) {
+    if (!summary) return "";
+    const list = summary.metrics?.length ? summary.metrics : summary.metric ? [summary.metric] : null;
+    if (!list) return summary.text || "";
+    const metric = readingSummary(list, now);
+    return [summary.state, metric].filter(Boolean).join(" · ");
+  }
+
   function sparkSVG(points) {
     const nums = (points || []).map(Number).filter(Number.isFinite);
     if (nums.length < 2) return "";
@@ -93,15 +140,14 @@
   // The words over a number. A daily figure goes by its day, and only the
   // first of a series spells out what is counted; another one its source has
   // not touched for an hour says so, in the warning colour once it is hours old.
-  function headHTML(m, previous, esc, now) {
-    const label = esc(figureLabel(m));
-    const day = m.date && dayLabel(m.date, now);
-    if (day) {
-      const again = previous?.date && figureLabel(previous) === figureLabel(m);
-      return `<span${again ? ' class="visually-hidden"' : ""}>${label}</span><span>${esc(day)}</span>`;
+  function headHTML(r, prev, esc, now) {
+    const label = esc(r.label);
+    if (r.day) {
+      const again = prev?.date && prev.label === r.label;
+      return `<span${again ? ' class="visually-hidden"' : ""}>${label}</span><span>${esc(r.day)}</span>`;
     }
-    const age = m.at ? now - Date.parse(m.at) : 0;
-    return `<span>${label}</span>${age >= HOUR ? `<small${age >= STALE_AFTER ? ' class="is-stale"' : ""}>${esc(ago(m.at, now))}</small>` : ""}`;
+    const age = r.at ? now - Date.parse(r.at) : 0;
+    return `<span>${label}</span>${age >= HOUR ? `<small${age >= STALE_AFTER ? ' class="is-stale"' : ""}>${esc(ago(r.at, now))}</small>` : ""}`;
   }
 
   // figuresHTML draws figures: {label, value, tone?, at?, date?, trend?}. A
@@ -110,14 +156,16 @@
   function figuresHTML(metrics, esc, { max = CARD_FIGURES, now = Date.now(), previous } = {}) {
     const shown = (metrics || []).slice(0, max);
     if (!shown.length) return "";
+    const resolved = shown.map((m) => describeReading(m, now));
+    const prev0 = previous ? describeReading(previous, now) : null;
     return `<dl class="wb-figs" data-count="${shown.length}"${shown.length > 1 && shown.every(isZero) ? " data-zero" : ""}>${shown.map((m, i) => {
-      const missing = isMissing(m.value), { number, unit } = figureParts(m.value);
-      return `<div class="wb-fig${m.date ? " is-dated" : ""}">
-        <dt>${headHTML(m, shown[i - 1] || previous, esc, now)}</dt>
-        <dd${m.tone ? ` data-tone="${esc(m.tone)}"` : ""}${missing ? ' class="is-missing"' : ""}><b>${esc(number)}</b>${unit ? `<span>${esc(unit)}</span>` : ""}</dd>
+      const r = resolved[i];
+      return `<div class="wb-fig${r.date ? " is-dated" : ""}">
+        <dt>${headHTML(r, i > 0 ? resolved[i - 1] : prev0, esc, now)}</dt>
+        <dd${m.tone ? ` data-tone="${esc(m.tone)}"` : ""}${r.missing ? ' class="is-missing"' : ""}><b>${esc(r.number)}</b>${r.unit ? `<span>${esc(r.unit)}</span>` : ""}</dd>
         ${sparkSVG(m.trend)}</div>`;
     }).join("")}</dl>`;
   }
 
-  window.duomuWorkbenchReading = { ago, splitValue, sparkSVG, rowTime, figureLabel, figureText, figuresHTML, CARD_FIGURES };
+  window.duomuWorkbenchReading = { ago, splitValue, sparkSVG, rowTime, figureLabel, figureText, isMissing, describeReading, readingSummary, summaryText, figuresHTML, CARD_FIGURES };
 })();

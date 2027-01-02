@@ -154,15 +154,22 @@
       return state.workers.filter((worker) => !worker.ended && busyStatuses.has(worker.status)).length;
     }
 
-    function glanceData(state, pending) {
+    function glanceData(state, pending, nowMs = Date.now()) {
       const summaries = day === 0 && !detail ? state.moduleSummaries : null;
       const waitText = (wait) => wait === "error" ? tx("wb.readErr", "暂时无法读取") : wait === "none" ? "—" : "";
+      const R = window.duomuWorkbenchReading;
+      const dayLabel = window.duomuTime?.dayLabel;
+      const formatReadingTitle = (reading) => {
+        const dayText = reading.date && dayLabel ? dayLabel(reading.date, nowMs) : "";
+        const title = dayText ? tx("wb.figDatedLabel", "{label}（{day}）", { label: reading.label, day: dayText }) : reading.label;
+        return compact(title, 26);
+      };
       const domain = arrange(cfg).map((group) => ({
         id: group.id, title: globalThis.DuomuI18n?.localizeWbGroupTitle?.(group) || group.title,
         rows: [state.readings?.[group.id], state.metrics?.[group.id], []].find(Array.isArray)
           .filter((reading) => typeof reading?.label === "string" && (reading.wait || typeof reading.value === "string" || Number.isFinite(reading.value)))
           .map((reading) => reading.wait ? { title: compact(reading.label, 26), value: waitText(reading.wait), wait: reading.wait, empty: true } : ({
-            title: compact(reading.label, 26), value: compact(String(reading.value), 30),
+            title: formatReadingTitle(reading), value: compact(String(reading.value), 30),
             href: /^#\//.test(reading.href || "") ? reading.href : "",
             linkKey: Object.hasOwn(window.duomuWorkbench.LINKS, reading.linkKey) ? reading.linkKey : "",
             tone: reading.tone,
@@ -170,11 +177,12 @@
           .filter((reading) => reading.title && (reading.value || reading.wait)),
         summaries: summaries ? group.modules.flatMap((module) => {
           const summary = summaries[module.id];
+          const text = R?.summaryText ? R.summaryText(summary, nowMs) : (summary?.text || "");
           const wash = window.duomuWorkbenchCollage?.washName?.(module) || "";
-          const wait = summary?.text ? "" : state.summaryWaits?.[module.id];
+          const wait = text ? "" : state.summaryWaits?.[module.id];
           // A module whose own reading arrived does not also say its summary failed.
-          if (!summary?.text && (!wait || (wait === "error" && state.moduleMetrics?.[module.id]))) return [];
-          return [{ title: globalThis.DuomuI18n?.localizeWbModuleTitle?.(module) || module.title, value: summary?.text || waitText(wait),
+          if (!text && (!wait || (wait === "error" && state.moduleMetrics?.[module.id]))) return [];
+          return [{ title: globalThis.DuomuI18n?.localizeWbModuleTitle?.(module) || module.title, value: text || waitText(wait),
             empty: !!wait || summary.empty, summary: true, wash, wait, id: module.id }];
         }) : [],
       })).filter((group) => group.rows.length || group.summaries.length);
@@ -375,7 +383,7 @@
       const start = dayStart(now, day), end = dayStart(now, day + 1);
       const date = dateAgenda?.from === start.getTime() && day !== 0 ? dateAgenda : null;
       const future = day === 0 ? ordered.filter((row) => row.date >= end && row.date < dayStart(now, 8)) : [];
-      const glance = glanceData(state, active);
+      const glance = glanceData(state, active, now.getTime());
       const taskResults = completedTasksHTML(taskSummary, tz);
       const shownTasks = new Set(taskSummary?.tasks?.map((task) => task.path));
       const outcomeFiles = shownTasks.size ? files.filter((file) => !shownTasks.has(file.name)) : files;

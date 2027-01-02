@@ -34,13 +34,20 @@
 
   function nativeReadouts(view, id) {
     const href = "#/wb/" + encodeURIComponent(id);
+    const R = window.duomuWorkbenchReading;
     const rows = (view?.sections || []).flatMap((section) => section.rows || []);
     return rows.flatMap((row) => {
-      const label = typeof row?.label === "string" ? row.label.trim() : "";
-      const value = typeof row?.value === "string" || Number.isFinite(row?.value) ? String(row.value).trim() : "";
+      const rawLabel = typeof row?.label === "string" ? row.label.trim() : "";
+      const rawValue = typeof row?.value === "string" || Number.isFinite(row?.value) ? String(row.value).trim() : "";
       const tone = row?.tone;
-      if (!label || !value || (row.kind !== "metric" && !tone)) return [];
-      return [{ label, value, tone, kind: row.kind === "metric" ? "metric" : "status", href }];
+      if (!rawLabel || (row.kind !== "metric" && !tone)) return [];
+      if (row.kind === "metric" && R?.describeReading) {
+        const r = R.describeReading({ label: rawLabel, value: rawValue, detail: row.detail });
+        if (!r.date && r.missing) return [];
+        return [{ label: r.label, value: r.text, date: r.date, tone, kind: "metric", href }];
+      }
+      if (!rawValue) return [];
+      return [{ label: rawLabel, value: rawValue, tone, kind: row.kind === "metric" ? "metric" : "status", href }];
     });
   }
 
@@ -79,7 +86,6 @@
 
   function mount({ api, snapshot, onChange, load, isToday = (showHome) => showHome }) {
     const { messagesPath } = window.duomuWorkbenchShell;
-    const native = new Map();
     const nativeViews = new Map();
     let active = null, loadedUnread, loadedTimers, config, poll;
     let memory, memoryAt = 0;
@@ -159,7 +165,8 @@
       for (const module of cfg?.modules || []) {
         const group = groupIDs.has(module.group) ? module.group : groups[0]?.id;
         const known = module.kind === "link" && Object.hasOwn(builtin, module.url) && builtin[module.url];
-        const readouts = known ? [known] : readableView(module) ? native.get(module.id) || [] : [];
+        const readouts = known ? [known] : readableView(module) && nativeViews.has(module.id)
+          ? nativeReadouts(nativeViews.get(module.id), module.id) : [];
         const lines = readouts.length ? readouts : waiting(module);
         if (!lines.length) continue;
         if (readouts.length) {
@@ -189,7 +196,7 @@
       }
       const summaryWaits = Object.create(null);
       for (const [id, sources] of summarySources(cfg)) {
-        if (summaries[id]?.text) continue;
+        if (summaries[id]?.text || summaries[id]?.metrics?.length || summaries[id]?.metric) continue;
         const states = sources.map((source) => loads[source] || "loading");
         summaryWaits[id] = states.find((state) => state === "loading") || states.find((state) => state === "error") || "none";
       }
@@ -249,8 +256,17 @@
       summaries ??= {};
       const previous = moduleSummaries[source] || {};
       const entries = Object.entries(summaries);
+      const sameMetric = (a, b) => (a?.label || "") === (b?.label || "") &&
+        (a?.value || "") === (b?.value || "") && (a?.date || "") === (b?.date || "");
+      const sameMetrics = (a, b) => {
+        const la = a?.metrics?.length ? a.metrics : a?.metric ? [a.metric] : [];
+        const lb = b?.metrics?.length ? b.metrics : b?.metric ? [b.metric] : [];
+        return la.length === lb.length && la.every((m, i) => sameMetric(m, lb[i]));
+      };
+      const sameSummary = (a, b) => a?.text === b?.text && !!a?.empty === !!b?.empty &&
+        (a?.state || "") === (b?.state || "") && sameMetrics(a, b);
       if (settled && entries.length === Object.keys(previous).length && entries.every(([id, summary]) =>
-        previous[id]?.text === summary.text && !!previous[id]?.empty === !!summary.empty)) return;
+        sameSummary(previous[id], summary))) return;
       moduleSummaries[source] = summaries;
       onChange?.();
     }
@@ -270,10 +286,8 @@
       const ready = data?.state === "ready";
       nativeLoads.set(id, ready ? "ready" : "error");
       if (ready) {
-        native.set(id, nativeReadouts(data.view, id));
         nativeViews.set(id, data.view);
       } else {
-        native.delete(id);
         nativeViews.delete(id);
       }
     }
@@ -305,7 +319,7 @@
       const now = Date.now();
       if (!opts.force && active?.key === key && now - active.started < FRESH_MS) return Promise.resolve();
       active?.controller.abort();
-      for (const id of native.keys()) if (!ids.includes(id)) { native.delete(id); nativeViews.delete(id); }
+      for (const id of nativeViews.keys()) if (!ids.includes(id)) nativeViews.delete(id);
       for (const id of nativeLoads.keys()) if (!ids.includes(id)) nativeLoads.delete(id);
       const request = active = { key, started: now, controller: new AbortController() };
       const tasks = [];
@@ -340,7 +354,6 @@
       poll = config = undefined;
       active?.controller.abort();
       active = null;
-      native.clear();
       nativeViews.clear();
       nativeLoads.clear();
       loads = {};
