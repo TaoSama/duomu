@@ -29,6 +29,7 @@
 - **实现克制**：采用最简改法，贴合仓库既有写法；不做防御式编程（只在真实外部边界校验输入，不为不可能出现的内部状态堆砌兜底分支）。
 - **模块约束**：改动涉及的模块对照 `docs/pitfall/` 与 `CLAUDE.md` 核对已知坑；涉及敏感数据与权限边界时核对隐私隔离（工作台见 `docs/workbench/workbench.md`，扩展见 `extensions/README.md`）。
 - **回归测试**：新增或变更行为有回归测试覆盖，且用例之间互不依赖、顺序无关。
+- **浏览器测试上下文与页面就绪**：浏览器测试不得依赖 `networkidle` 后直接操作页面（改用 `scripts/test/activity-log-browser-harness.mjs` 的 `gotoApp`、`reloadApp` 或 `openDemoPage` 等待 `load` + `appStarted`）；循环或同一用例内多次打开页面时，不得经由辅助函数把 `context.close()` 挂到外层 `t.after(...)` 留到用例结束，也不得用 `Promise.all` 并发打开多套视口/用例上下文（真实多标签同步场景除外），须在每次迭代内用 `withDemoPage` 或 `try { ... } finally { await context.close(); }` 及时关闭。
 - **文档与演示同步**：改了 `web/` 时已用 `sh scripts/demo.sh` 同步 `docs/demo/`；行为或文档路径变化时同步对应文档，不提交截图与验证产物（见 `CLAUDE.md`、`docs/README.md`）。
 - **公开仓脱敏**：本仓公开，diff、提交信息、测试数据与文档中不得出现私有项目名、内部机器名、内网地址、本机路径、人名或参考产品名，也不得包含密钥与令牌；本机与账号配置只放 `CLAUDE.local.md`。
 

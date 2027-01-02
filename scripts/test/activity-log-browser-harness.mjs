@@ -64,7 +64,25 @@ export function installDemoRoute(context, originOrOpts = "http://collie-test.loc
 
 // The demo answers /api without the network, so an idle network does not mean the app has
 // started. Until it has, a click on a link is not handled and leaves the page.
-export const appStarted = (page) => page.waitForFunction(() => document.querySelector("#app")?.hidden === false);
+export const appStarted = (page, options) =>
+  page.waitForFunction(() => document.querySelector("#app")?.hidden === false, null, options);
+
+// Navigate or reload a Duomu page and wait for the app shell to finish starting.
+// Uses waitUntil: "load" instead of "networkidle" because demo/SSE mocks answer
+// without network traffic and live SSE streams never become idle.
+export async function gotoApp(page, url, options = {}) {
+  const { waitUntil = "load", ...rest } = options;
+  await page.goto(url, { waitUntil, ...rest });
+  await appStarted(page, rest.timeout ? { timeout: rest.timeout } : undefined);
+  return page;
+}
+
+export async function reloadApp(page, options = {}) {
+  const { waitUntil = "load", ...rest } = options;
+  await page.reload({ waitUntil, ...rest });
+  await appStarted(page, rest.timeout ? { timeout: rest.timeout } : undefined);
+  return page;
+}
 
 // Taps an option in the open value picker. On a phone the picker slides up half a row as it
 // opens: a finger that lands during the slide can lift over the next option.
@@ -109,9 +127,18 @@ export async function openDemoPage(browser, options = {}) {
   await installDemoRoute(context);
   const page = await context.newPage();
   const suffix = query ? `?${query}` : "";
-  await page.goto(`http://collie-test.local/${suffix}${hash}`, { waitUntil: "networkidle" });
-  await appStarted(page);
+  await gotoApp(page, `http://collie-test.local/${suffix}${hash}`);
   return { context, page };
+}
+
+// Open a demo page for one case and close its browser context when fn finishes or throws.
+export async function withDemoPage(browser, options, fn) {
+  const opened = await openDemoPage(browser, options);
+  try {
+    return await fn(opened);
+  } finally {
+    await opened.context.close();
+  }
 }
 
 export async function openLogs(browser, options = {}) {
