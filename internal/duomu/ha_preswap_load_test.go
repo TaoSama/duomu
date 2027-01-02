@@ -396,12 +396,27 @@ func TestHAOutageTicketVoidedOnAnyPrimaryContact(t *testing.T) {
 		return out.Ticket
 	}
 
-	// Case 1: Primary health probe contact voids the earlier outage ticket.
+	// Case 1: Primary health probe contact voids the earlier outage ticket AND
+	// restarts the quiet observation window.
 	ticket1 := getTicket()
 	r.standby.ha.standbyHealthTickOnce(t.Context(), r.primary.ts.URL)
 	if _, err := r.standby.ha.takeOver(ticket1); !errors.Is(err, errHAStaleTicket) {
 		t.Fatalf("expected errHAStaleTicket after primary probe contact, got %v", err)
 	}
+	{
+		req := httptest.NewRequest(http.MethodPost, haTicketPath, nil)
+		req.Header.Set("X-Duomu-Outage-Token", outageTok)
+		w := httptest.NewRecorder()
+		r.standby.mux.ServeHTTP(w, req)
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "primary_was_there") {
+			t.Fatalf("expected 409 primary_was_there immediately after contact, got %d %s", w.Code, w.Body.String())
+		}
+	}
+
+	// Fast-forward past the restarted quiet window before Case 2.
+	r.standby.ha.mu.Lock()
+	r.standby.ha.claim.at = r.standby.ha.clock() - haClaimQuiet - time.Second
+	r.standby.ha.mu.Unlock()
 
 	// Case 2: Policy push contact voids the earlier outage ticket.
 	ticket2 := getTicket()

@@ -323,10 +323,19 @@ func TestHAKeysTargetIsADirectory(t *testing.T) {
 			if code == http.StatusOK || !strings.Contains(body, featureSmallModel) {
 				t.Fatalf("%s, %v: %d %s", c.action, when, code, body)
 			}
-			r.wantWritable(t, c.writing)
+			if c.action == "drill" && when {
+				// After promote_sent is persisted, primary stays closed (never auto-resumes)
+				// so a rolled-back peer cannot cause split-brain; removing the blocking dir
+				// and retrying the switch completes cleanly.
+				if w := r.writers(t); len(w) != 0 {
+					t.Fatalf("after failed promote expected 0 writers (closed), got %q", w)
+				}
+			} else {
+				r.wantWritable(t, c.writing)
+			}
 			r.answer = nil
 			must(t, os.RemoveAll(smallModelKeysFile(c.other.dir)))
-			if c.writing == p {
+			if c.writing == p && p.ha.Role() == "primary" {
 				r.sync(t)
 				p.ha.pollActiveStandbyOnce(t.Context())
 			}

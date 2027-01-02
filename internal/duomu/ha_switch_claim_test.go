@@ -51,7 +51,7 @@ func TestHAStandbyHasOneOwner(t *testing.T) {
 	var other *testHAHub
 	r.answer = func(w http.ResponseWriter, req *http.Request) bool {
 		switch {
-		case req.URL.Path == "/api/ha/promote":
+		case req.URL.Path == haInstallPath:
 			r.answer = func(w http.ResponseWriter, req *http.Request) bool {
 				if req.URL.Path != haSwitchPath {
 					return false

@@ -132,7 +132,7 @@ func TestHAFailoverDrillRollbackArbiterFailureClearsSwitchingAndPreservesAerr(t 
 	sbRP := httputil.NewSingleHostReverseProxy(sbURL)
 	var failPush atomic.Bool
 	sbProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if failPush.Load() && r.URL.Path == "/api/ha/sync/push" {
+		if failPush.Load() && (r.URL.Path == "/api/ha/sync/push" || r.URL.Path == haLiveFinishPath || r.URL.Path == haInstallPath) {
 			http.Error(w, "simulated push transport failure", http.StatusBadGateway)
 			return
 		}

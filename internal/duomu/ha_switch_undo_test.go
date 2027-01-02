@@ -212,8 +212,13 @@ func TestHASwitchFailsAtEachStep(t *testing.T) {
 					}
 					// Before a hub stopped writing, or the demotion never came.
 					before := step.name == "keys" || standby == older || step.name == "demotion" && standby != late
+					// Once promote_sent is saved (step.name == "promotion"), primary MUST
+					// stay closed (never auto-resume on a standby reply that could be a
+					// rolled-back directory) until settled/recovered explicitly.
 					want := -1
-					if standby == answers || before {
+					if step.name == "promotion" && standby != older {
+						want = 0
+					} else if standby == answers || before {
 						want = 1
 					} else if standby == silent {
 						want = 0
@@ -388,15 +393,21 @@ func TestHASwitchTwiceAtOnce(t *testing.T) {
 					if code != http.StatusOK && !lost {
 						t.Fatalf("at %s: %d %s", path, code, body)
 					}
-					if w := r.writers(t); len(w) != 1 {
-						t.Fatalf("after %s: %q take writes", path, w)
+					wantWriters := 1
+					if lost && strings.HasSuffix(path, " /api/ha/promote") {
+						// Once promote_sent is persisted, primary stays closed (0 writers)
+						// rather than auto-resuming on a peer reply that could be rolled back.
+						wantWriters = 0
+					}
+					if w := r.writers(t); len(w) != wantWriters {
+						t.Fatalf("after %s: %q take writes, want %d", path, w, wantWriters)
 					}
 					if lost && held.method != http.MethodGet {
 						restartTestHub(r.standby)
 						must(t, r.standby.ha.ArbitrateLeaseOnce(t.Context()))
 						for range 2 {
 							held.deliver(r.standby)
-							if w := r.writers(t); len(w) != 1 {
+							if w := r.writers(t); len(w) > 1 {
 								t.Fatalf("after %s came late: %q take writes", path, w)
 							}
 						}
@@ -433,8 +444,12 @@ func TestHASwitchWithALateClaim(t *testing.T) {
 			if more = n >= at; !more {
 				break
 			}
-			if w := r.writers(t); len(w) != 1 {
-				t.Fatalf("%s, claimed at %s: %q take writes", action, path, w)
+			wantWriters := 1
+			if path == "/api/ha/promote" && code != http.StatusOK {
+				wantWriters = 0
+			}
+			if w := r.writers(t); len(w) != wantWriters {
+				t.Fatalf("%s, claimed at %s: %q take writes, want %d", action, path, w, wantWriters)
 			}
 			if code == http.StatusOK {
 				continue

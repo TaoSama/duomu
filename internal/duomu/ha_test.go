@@ -1606,10 +1606,28 @@ func TestHAR2PartitionAndExclusiveLeaseNoSplitBrain(t *testing.T) {
 			t.Fatalf("primary did not self-fence after lease loss: role=%s running=%v", primary.ha.Role(), primary.runtimeRunning.Load())
 		}
 
-		// Standby now acquires exclusive arbiter lease and promotes cleanly!
+		// Because Phase A's auto-promote attempt failed arbitration while primary
+		// still held the lease, P1-D one-strike rule keeps auto-promote paused on
+		// this same snapshot copy rather than silently retrying on the next tick.
 		standby.ha.standbyTickOnce(context.Background(), standbyPrimaryProxy.URL)
-		if standby.ha.Role() != "primary" || !standby.ha.AcceptsBusinessWrites() {
-			t.Fatalf("standby failed to acquire lease & promote after primary lease expired: role=%s", standby.ha.Role())
+		if standby.ha.Role() != "standby" || standby.ha.Status().AutoWaitReason == "" {
+			t.Fatalf("expected standby to stay paused after failed auto-promote attempt, got role=%s wait=%q", standby.ha.Role(), standby.ha.Status().AutoWaitReason)
+		}
+
+		// Manual outage-promote (backed by the exclusive lease arbiter, no OOB flag
+		// needed) now acquires the expired arbiter lease and promotes cleanly!
+		outageTok := primary.ha.OutagePromoteToken(peerTok)
+		ticket := takeoverTicket(t, standby.ts.URL, outageTok)
+		reqProm, _ := http.NewRequest(http.MethodPost, standby.ts.URL+"/api/ha/outage-promote", strings.NewReader(`{"action":"promote","ticket":"`+ticket+`"}`))
+		reqProm.Header.Set("Content-Type", "application/json")
+		reqProm.Header.Set("X-Duomu-Outage-Token", outageTok)
+		respProm, err := http.DefaultClient.Do(reqProm)
+		if err != nil {
+			t.Fatalf("outage-promote after primary lease expired: %v", err)
+		}
+		_ = respProm.Body.Close()
+		if respProm.StatusCode != http.StatusOK || standby.ha.Role() != "primary" || !standby.ha.AcceptsBusinessWrites() {
+			t.Fatalf("standby failed to acquire lease & promote after primary lease expired: status=%d role=%s", respProm.StatusCode, standby.ha.Role())
 		}
 		if code, _ := standby.doJSON(t, http.MethodPost, "/api/test/biz-write", map[string]any{"key": "after_failover", "val": "standby_wins"}); code != http.StatusOK {
 			t.Fatalf("promoted standby write = %d, want 200", code)

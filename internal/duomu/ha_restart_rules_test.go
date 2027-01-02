@@ -3,6 +3,7 @@ package duomu
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,17 +40,20 @@ func TestHARestartRule1_CrashAfterPromoteSentStaysClosedAndReconciles(t *testing
 		r.primary.ha.cfg.PersistedRole = "fenced"
 		r.primary.ha.cfg.Lease.Fenced = true
 		r.primary.ha.cfg.Pending = &HATransition{
-			Epoch:     2,
-			Action:    "promote",
-			OpID:      opID,
-			TargetID:  ws.ID,
-			TargetURL: ws.URL,
-			Holder:    ws.Name,
-			Stage:     "promote_sent",
-			StartedAt: r.primary.ha.now(),
+			Epoch:            2,
+			Action:           "promote",
+			OpID:             opID,
+			TargetID:         ws.ID,
+			TargetURL:        ws.URL,
+			TargetHubID:      peer.Hub,
+			TargetInstanceID: peer.InstanceID,
+			Holder:           ws.Name,
+			Stage:            "promote_sent",
+			StartedAt:        r.primary.ha.now(),
 		}
 		if idx := r.primary.ha.findWarmLocked(ws.ID); idx >= 0 {
 			r.primary.ha.cfg.WarmStandbys[idx].HubID = peer.Hub
+			r.primary.ha.cfg.WarmStandbys[idx].InstanceID = peer.InstanceID
 		}
 		must(t, r.primary.ha.saveLocalStateLocked())
 		r.primary.ha.mu.Unlock()
@@ -73,12 +77,17 @@ func TestHARestartRule1_CrashAfterPromoteSentStaysClosedAndReconciles(t *testing
 			t.Fatalf("biz-write during promote_sent = %d, want 503", code)
 		}
 
-		// Reconcile against standby (which stayed standby at epoch 1): primary
-		// verifies standby identity + readable record + never promoted and resumes.
+		// Once promote_sent was saved, standby answering "standby" at epoch 1
+		// does NOT prove it was not rolled back after promoting: primary MUST
+		// stay closed ("unknown"), never auto-resuming writes.
 		r.primary.ha.settleUncertainPromoteOnce(t.Context())
-		if !r.primary.ha.AcceptsBusinessWrites() || r.primary.ha.Role() != "primary" {
-			t.Fatalf("primary did not resume after confirming standby never promoted: role=%s accepts=%v st=%+v",
+		if r.primary.ha.AcceptsBusinessWrites() || r.primary.ha.Role() != "fenced" {
+			t.Fatalf("primary auto-resumed after promote_sent despite rollback risk: role=%s accepts=%v st=%+v",
 				r.primary.ha.Role(), r.primary.ha.AcceptsBusinessWrites(), r.primary.ha.Status().Failover)
+		}
+		st = r.primary.ha.Status()
+		if st.Failover.State != "uncertain" || st.Failover.StandbyRole != "unknown" {
+			t.Fatalf("expected uncertain/unknown after promote_sent standby answer, got %+v", st.Failover)
 		}
 		if r.standby.ha.AcceptsBusinessWrites() {
 			t.Fatal("standby must remain non-writable")
@@ -95,27 +104,36 @@ func TestHARestartRule1_CrashAfterPromoteSentStaysClosedAndReconciles(t *testing
 		peer, err := r.primary.ha.claimStandby(t.Context(), ws)
 		must(t, err)
 
-		// Standby actually promoted at epoch 2.
+		// Standby actually promoted at epoch 2 for this handover opID.
+		opID := "op-rule1-did-promote"
 		_, err = r.standby.ha.PromoteLocal(2, "promote", ws.Name, ws.URL)
 		must(t, err)
+		r.standby.ha.mu.Lock()
+		if r.standby.ha.cfg.LastTransition != nil {
+			r.standby.ha.cfg.LastTransition.OpID = opID
+		}
+		must(t, r.standby.ha.saveLocalStateLocked())
+		r.standby.ha.mu.Unlock()
 
-		opID := "op-rule1-did-promote"
 		r.primary.ha.mu.Lock()
 		r.primary.ha.role = "fenced"
 		r.primary.ha.cfg.PersistedRole = "fenced"
 		r.primary.ha.cfg.Lease.Fenced = true
 		r.primary.ha.cfg.Pending = &HATransition{
-			Epoch:     2,
-			Action:    "promote",
-			OpID:      opID,
-			TargetID:  ws.ID,
-			TargetURL: ws.URL,
-			Holder:    ws.Name,
-			Stage:     "promote_sent",
-			StartedAt: r.primary.ha.now(),
+			Epoch:            2,
+			Action:           "promote",
+			OpID:             opID,
+			TargetID:         ws.ID,
+			TargetURL:        ws.URL,
+			TargetHubID:      peer.Hub,
+			TargetInstanceID: peer.InstanceID,
+			Holder:           ws.Name,
+			Stage:            "promote_sent",
+			StartedAt:        r.primary.ha.now(),
 		}
 		if idx := r.primary.ha.findWarmLocked(ws.ID); idx >= 0 {
 			r.primary.ha.cfg.WarmStandbys[idx].HubID = peer.Hub
+			r.primary.ha.cfg.WarmStandbys[idx].InstanceID = peer.InstanceID
 		}
 		must(t, r.primary.ha.saveLocalStateLocked())
 		r.primary.ha.mu.Unlock()
@@ -190,16 +208,37 @@ func TestHARestartRule2_ReceiverIdentityDamagedAndSteppedDownChecks(t *testing.T
 		must(t, r.primary.ha.saveLocalStateLocked())
 		r.primary.ha.mu.Unlock()
 
-		r.primary.ha.settleUncertainPromoteOnce(t.Context())
-		if r.primary.ha.AcceptsBusinessWrites() {
-			t.Fatal("primary resumed after talking to an empty new Hub at the same address!")
+		for i := 1; i <= 3; i++ {
+			r.primary.ha.settleUncertainPromoteOnce(t.Context())
+			if r.primary.ha.AcceptsBusinessWrites() {
+				t.Fatalf("attempt %d: primary resumed after talking to an empty new Hub at the same address!", i)
+			}
+			st := r.primary.ha.Status()
+			if st.Failover.State != "uncertain" || st.Failover.StandbyRole != "unknown" {
+				t.Fatalf("attempt %d: expected uncertain/unknown on HubID mismatch, got %+v", i, st.Failover)
+			}
+			if !strings.Contains(st.Failover.Error, "identity changed") {
+				t.Fatalf("attempt %d: expected clear identity-changed error, got %q", i, st.Failover.Error)
+			}
+			r.primary.ha.mu.RLock()
+			gotHub := r.primary.ha.activeWarmLocked().HubID
+			r.primary.ha.mu.RUnlock()
+			if gotHub != origPeer.Hub {
+				t.Fatalf("attempt %d: stored WarmStandby.HubID was overwritten (%q != %q)", i, gotHub, origPeer.Hub)
+			}
 		}
-		st := r.primary.ha.Status()
-		if st.Failover.State != "uncertain" || st.Failover.StandbyRole != "unknown" {
-			t.Fatalf("expected uncertain/unknown on HubID mismatch, got %+v", st.Failover)
-		}
-		if !strings.Contains(st.Failover.Error, "identity changed") {
-			t.Fatalf("expected clear identity-changed error, got %q", st.Failover.Error)
+
+		// Restart primary between checks: must still remain unknown and closed.
+		restartTestHub(r.primary)
+		for i := 1; i <= 2; i++ {
+			r.primary.ha.settleUncertainPromoteOnce(t.Context())
+			if r.primary.ha.AcceptsBusinessWrites() {
+				t.Fatalf("post-restart attempt %d: primary resumed after talking to an empty replacement Hub!", i)
+			}
+			st := r.primary.ha.Status()
+			if st.Failover.State != "uncertain" || st.Failover.StandbyRole != "unknown" {
+				t.Fatalf("post-restart attempt %d: expected uncertain/unknown, got %+v", i, st.Failover)
+			}
 		}
 	})
 
@@ -627,13 +666,16 @@ func TestHARestartReceiptSecurityAndTwoPhaseOutage(t *testing.T) {
 		t.Fatal("haReexec did not fire after outage-promote Call 1")
 	}
 
-	// Simulate standby restart (keep clock ahead of quiet window).
+	// Simulate standby restart through real pre-open verification & inode pin.
 	r.standby.srv.haReexec = nil
+	pinnedFI, err := verifyAndPinHandoverInstalledDB(r.standby.dir)
+	must(t, err)
 	spNew, err := openTestSuper(t, r.standby.srv, r.standby.dir)
 	must(t, err)
 	r.standby.srv.setSuper(spNew)
 	r.standby.ha.db = spNew.db
 	restartTestHub(r.standby)
+	r.standby.ha.setVerifiedInstalledDBInfo(pinnedFI)
 	r.standby.ha.opts.PrimaryURL = "http://127.0.0.1:1"
 	r.standby.ha.clock = func() time.Duration { return sinceBoot() + haClaimQuiet + time.Second }
 	r.standby.ha.mu.Lock()
@@ -663,4 +705,534 @@ func TestHARestartReceiptSecurityAndTwoPhaseOutage(t *testing.T) {
 	if !r.standby.ha.AcceptsBusinessWrites() {
 		t.Fatal("standby not writable after outage-promote Call 2")
 	}
+}
+
+// TestHARestartUnknownStaysUnknownAcrossRepeatsAndRestarts verifies that
+// "unknown" remains closed across repeated checks AND across restarts for:
+//  1. An empty replacement Hub at the standby's address (both uncertain
+//     reconciliation and boot startAfterClaim).
+//  2. A damaged local switch record on the peer.
+//  3. The Hub's own unreadable local switch record (both fenced primary with
+//     pending handover and arbiter-backed primary).
+func TestHARestartUnknownStaysUnknownAcrossRepeatsAndRestarts(t *testing.T) {
+	t.Run("empty_replacement_repeated_checks_and_restart", func(t *testing.T) {
+		r := newKeysRig(t)
+		r.sync(t)
+
+		r.primary.ha.mu.RLock()
+		ws := *r.primary.ha.activeWarmLocked()
+		r.primary.ha.mu.RUnlock()
+		origPeer, err := r.primary.ha.claimStandby(t.Context(), ws)
+		must(t, err)
+
+		emptyStandby := newTestHAHub(t, "standby-empty-boot", "master-empty-boot", HAOptions{
+			Standby:    true,
+			PrimaryURL: r.primary.ts.URL,
+			PeerToken:  "peer",
+		})
+		r.answer = func(w http.ResponseWriter, req *http.Request) bool {
+			emptyStandby.ts.Config.Handler.ServeHTTP(w, req)
+			return true
+		}
+
+		// Case A: restarted primary doing boot arbitration (startAfterClaim)
+		// must reject an empty replacement Hub with wrong HubID on every retry
+		// and across restarts, never overwriting WarmStandby.HubID.
+		r.primary.ha.mu.Lock()
+		if idx := r.primary.ha.findWarmLocked(ws.ID); idx >= 0 {
+			r.primary.ha.cfg.WarmStandbys[idx].HubID = origPeer.Hub
+		}
+		must(t, r.primary.ha.saveConfigLocked())
+		r.primary.ha.mu.Unlock()
+
+		restartTestHub(r.primary)
+		for round := 1; round <= 2; round++ {
+			for attempt := 1; attempt <= 2; attempt++ {
+				err := r.primary.ha.ArbitrateLeaseOnce(t.Context())
+				if !errors.Is(err, errHAStateUnknown) {
+					t.Fatalf("round %d attempt %d: ArbitrateLeaseOnce err = %v, want errHAStateUnknown", round, attempt, err)
+				}
+				if r.primary.ha.AcceptsBusinessWrites() {
+					t.Fatalf("round %d attempt %d: primary opened writes via empty replacement Hub!", round, attempt)
+				}
+				if st := r.primary.ha.Status(); st.BootWait == nil || st.BootWait.Reason != "unknown" {
+					t.Fatalf("round %d attempt %d: BootWait = %+v, want reason=unknown", round, attempt, st.BootWait)
+				}
+				r.primary.ha.mu.RLock()
+				gotHub := r.primary.ha.activeWarmLocked().HubID
+				r.primary.ha.mu.RUnlock()
+				if gotHub != origPeer.Hub {
+					t.Fatalf("round %d attempt %d: HubID overwritten (%q != %q)", round, attempt, gotHub, origPeer.Hub)
+				}
+			}
+			restartTestHub(r.primary)
+		}
+	})
+
+	t.Run("damaged_peer_record_repeated_checks_and_restart", func(t *testing.T) {
+		r := newKeysRig(t)
+		r.sync(t)
+
+		r.primary.ha.mu.RLock()
+		ws := *r.primary.ha.activeWarmLocked()
+		r.primary.ha.mu.RUnlock()
+		origPeer, err := r.primary.ha.claimStandby(t.Context(), ws)
+		must(t, err)
+
+		standbyStatePath := filepath.Join(r.standby.dir, haLocalStateFileName)
+		must(t, os.WriteFile(standbyStatePath, []byte("{corrupt-peer"), 0o600))
+		restartTestHub(r.standby)
+
+		r.primary.ha.mu.Lock()
+		r.primary.ha.role = "fenced"
+		r.primary.ha.cfg.PersistedRole = "fenced"
+		r.primary.ha.cfg.Lease.Fenced = true
+		r.primary.ha.cfg.Pending = &HATransition{
+			Epoch:       2,
+			Action:      "promote",
+			OpID:        "op-damaged-peer-repeat",
+			TargetID:    ws.ID,
+			TargetURL:   ws.URL,
+			TargetHubID: origPeer.Hub,
+			Holder:      ws.Name,
+			Stage:       "promote_sent",
+			StartedAt:   r.primary.ha.now(),
+		}
+		if idx := r.primary.ha.findWarmLocked(ws.ID); idx >= 0 {
+			r.primary.ha.cfg.WarmStandbys[idx].HubID = origPeer.Hub
+		}
+		must(t, r.primary.ha.saveConfigLocked())
+		r.primary.ha.mu.Unlock()
+
+		for round := 1; round <= 2; round++ {
+			for attempt := 1; attempt <= 2; attempt++ {
+				r.primary.ha.settleUncertainPromoteOnce(t.Context())
+				if r.primary.ha.AcceptsBusinessWrites() {
+					t.Fatalf("round %d attempt %d: primary opened writes despite damaged peer record", round, attempt)
+				}
+				if st := r.primary.ha.Status(); st.Failover.State != "uncertain" || st.Failover.StandbyRole != "unknown" {
+					t.Fatalf("round %d attempt %d: failover = %+v, want uncertain/unknown", round, attempt, st.Failover)
+				}
+				raw, err := os.ReadFile(standbyStatePath)
+				must(t, err)
+				if string(raw) != "{corrupt-peer" {
+					t.Fatalf("round %d attempt %d: damaged standby state file was overwritten: %q", round, attempt, string(raw))
+				}
+			}
+			restartTestHub(r.standby)
+			restartTestHub(r.primary)
+			if got := r.standby.ha.Role(); got != "unknown" {
+				t.Fatalf("round %d: standby role after restart = %q, want unknown", round, got)
+			}
+		}
+	})
+
+	t.Run("own_unreadable_record_repeated_checks_and_restart", func(t *testing.T) {
+		// Subcase 1: Fenced primary with Pending in DB loses its own ha_local_state.json.
+		// Repeated settlements and restarts MUST keep it closed and MUST NOT
+		// overwrite the corrupt file on disk.
+		r := newKeysRig(t)
+		r.sync(t)
+
+		r.primary.ha.mu.RLock()
+		ws := *r.primary.ha.activeWarmLocked()
+		r.primary.ha.mu.RUnlock()
+		origPeer, err := r.primary.ha.claimStandby(t.Context(), ws)
+		must(t, err)
+
+		r.primary.ha.mu.Lock()
+		r.primary.ha.role = "fenced"
+		r.primary.ha.cfg.PersistedRole = "fenced"
+		r.primary.ha.cfg.Lease.Fenced = true
+		r.primary.ha.cfg.Pending = &HATransition{
+			Epoch:       2,
+			Action:      "promote",
+			OpID:        "op-own-unreadable",
+			TargetID:    ws.ID,
+			TargetURL:   ws.URL,
+			TargetHubID: origPeer.Hub,
+			Holder:      ws.Name,
+			Stage:       "promote_sent",
+			StartedAt:   r.primary.ha.now(),
+		}
+		if idx := r.primary.ha.findWarmLocked(ws.ID); idx >= 0 {
+			r.primary.ha.cfg.WarmStandbys[idx].HubID = origPeer.Hub
+		}
+		// Persist to DB and local file first, then corrupt local file.
+		must(t, r.primary.ha.saveConfigLocked())
+		r.primary.ha.mu.Unlock()
+
+		primaryStatePath := filepath.Join(r.primary.dir, haLocalStateFileName)
+		must(t, os.WriteFile(primaryStatePath, []byte("{corrupt-own"), 0o600))
+		restartTestHub(r.primary)
+
+		for round := 1; round <= 2; round++ {
+			for attempt := 1; attempt <= 2; attempt++ {
+				r.primary.ha.settleUncertainPromoteOnce(t.Context())
+				_ = r.primary.ha.ArbitrateLeaseOnce(t.Context())
+				if r.primary.ha.AcceptsBusinessWrites() {
+					t.Fatalf("round %d attempt %d: primary opened writes with unreadable own record!", round, attempt)
+				}
+				if st := r.primary.ha.Status(); !st.ConfigLost {
+					t.Fatalf("round %d attempt %d: expected ConfigLost=true, got %+v", round, attempt, st)
+				}
+				raw, err := os.ReadFile(primaryStatePath)
+				must(t, err)
+				if string(raw) != "{corrupt-own" {
+					t.Fatalf("round %d attempt %d: own unreadable ha_local_state.json was overwritten: %q", round, attempt, string(raw))
+				}
+			}
+			restartTestHub(r.primary)
+		}
+
+		// Subcase 2: Arbiter-backed primary with unreadable own ha_local_state.json
+		// must NOT open writes via ArbitrateLeaseOnce and must NOT overwrite file.
+		arb := httptest.NewServer(NewHALeaseArbiterHandler("peer", time.Now, t.TempDir()))
+		defer arb.Close()
+		pArb := newTestHAHub(t, "primary-arb-corrupt", "master-arb-corrupt", HAOptions{
+			LeaseURL:  arb.URL,
+			PeerToken: "peer",
+		})
+		must(t, pArb.ha.ArbitrateLeaseOnce(t.Context()))
+		arbStatePath := filepath.Join(pArb.dir, haLocalStateFileName)
+		must(t, os.WriteFile(arbStatePath, []byte("{corrupt-arb"), 0o600))
+		restartTestHub(pArb)
+
+		for round := 1; round <= 2; round++ {
+			for attempt := 1; attempt <= 2; attempt++ {
+				err := pArb.ha.ArbitrateLeaseOnce(t.Context())
+				if !errors.Is(err, errHAConfigLost) {
+					t.Fatalf("arb round %d attempt %d: ArbitrateLeaseOnce err = %v, want errHAConfigLost", round, attempt, err)
+				}
+				if pArb.ha.AcceptsBusinessWrites() {
+					t.Fatalf("arb round %d attempt %d: arbiter primary opened writes with unreadable record!", round, attempt)
+				}
+				raw, err := os.ReadFile(arbStatePath)
+				must(t, err)
+				if string(raw) != "{corrupt-arb" {
+					t.Fatalf("arb round %d attempt %d: unreadable ha_local_state.json was overwritten: %q", round, attempt, string(raw))
+				}
+			}
+			restartTestHub(pArb)
+		}
+	})
+}
+
+// TestHARestartInstalledDBBindingUnit verifies:
+//   - Normal first start with no handover record creates herd.db normally.
+//   - A sealed installed DB survives normal opening (WAL mode, migrations) and
+//     a second pre-promote check.
+//   - Replacing the open DB with an unsealed/different DB is caught directly by
+//     promoteInstalledLocked even if the pre-open check were bypassed.
+func TestHARestartInstalledDBBindingUnit(t *testing.T) {
+	t.Run("normal_first_start_creates_db", func(t *testing.T) {
+		dir := t.TempDir()
+		fi, err := verifyAndPinHandoverInstalledDB(dir)
+		if err != nil || fi != nil {
+			t.Fatalf("normal first start rejected: fi=%v err=%v", fi, err)
+		}
+		db, err := openDB(filepath.Join(dir, "herd.db"))
+		must(t, err)
+		must(t, db.Close())
+		if fi, err := os.Stat(filepath.Join(dir, "herd.db")); err != nil || fi.Size() == 0 {
+			t.Fatalf("expected herd.db created on normal first start, got fi=%v err=%v", fi, err)
+		}
+	})
+
+	t.Run("restart_after_verification_voids_promotion", func(t *testing.T) {
+		r := newKeysRig(t)
+		r.sync(t)
+
+		// Intercept reexec so install writes BootVerified=false (exec path).
+		reexecCh := make(chan struct{}, 1)
+		r.standby.srv.haReexec = func(string) {
+			select {
+			case reexecCh <- struct{}{}:
+			default:
+			}
+		}
+
+		r.primary.ha.mu.RLock()
+		ws := *r.primary.ha.activeWarmLocked()
+		r.primary.ha.mu.RUnlock()
+		claim1, err := r.primary.ha.claimStandby(t.Context(), ws)
+		must(t, err)
+
+		r.standby.ha.mu.RLock()
+		snapEpoch, snapSeq, snapSHA := r.standby.ha.standbySnapEpoch, r.standby.ha.standbySyncSeq, r.standby.ha.standbySnapSHA
+		r.standby.ha.mu.RUnlock()
+
+		opID := "op-restart-after-verify"
+		err = r.standby.ha.forSwitch(claim1.ID, func() error {
+			_, _, ierr := r.standby.ha.installForPromoteLocked(haInstallRequest{
+				OpID:              opID,
+				Action:            "promote",
+				ExpectedSnapEpoch: snapEpoch,
+				ExpectedSnapSHA:   snapSHA,
+				ExpectedSnapSeq:   snapSeq,
+				SwitchID:          claim1.ID,
+			})
+			return ierr
+		})
+		must(t, err)
+
+		// Cold boot #1: verifies regular, non-empty, no WAL, size+hash, read-only seal,
+		// marks BootVerified=true, and returns pinned inode.
+		pinnedFI, err := verifyAndPinHandoverInstalledDB(r.standby.dir)
+		if err != nil || pinnedFI == nil {
+			t.Fatalf("boot #1 pre-open verification failed: fi=%v err=%v", pinnedFI, err)
+		}
+		dbReopen, err := openDB(filepath.Join(r.standby.dir, "herd.db"))
+		must(t, err)
+		must(t, dbReopen.Close())
+
+		// Cold boot #2 (restarted AGAIN after verification before promote!):
+		// MUST void the install receipt and refuse promotion!
+		fi2, err2 := verifyAndPinHandoverInstalledDB(r.standby.dir)
+		if err2 == nil || fi2 != nil {
+			t.Fatalf("boot #2 after verification should fail and void receipt, got fi=%v err=%v", fi2, err2)
+		}
+		r.standby.srv.haReexec = nil
+		restartTestHub(r.standby)
+		r.standby.ha.setBootLoadError(err2)
+		if r.standby.ha.installed != nil {
+			t.Fatalf("expected installed receipt voided on restart after verification, got %+v", r.standby.ha.installed)
+		}
+		if r.standby.ha.AcceptsBusinessWrites() {
+			t.Fatal("standby opened writes after restart-after-verification")
+		}
+	})
+
+	t.Run("file_swapped_after_opening_refuses_promote", func(t *testing.T) {
+		r := newKeysRig(t)
+		r.sync(t)
+
+		r.standby.srv.haReexec = func(string) {}
+		r.primary.ha.mu.RLock()
+		ws := *r.primary.ha.activeWarmLocked()
+		r.primary.ha.mu.RUnlock()
+		claim1, err := r.primary.ha.claimStandby(t.Context(), ws)
+		must(t, err)
+		r.standby.ha.mu.RLock()
+		snapEpoch, snapSeq, snapSHA := r.standby.ha.standbySnapEpoch, r.standby.ha.standbySyncSeq, r.standby.ha.standbySnapSHA
+		r.standby.ha.mu.RUnlock()
+
+		opID := "op-swap-after-open"
+		err = r.standby.ha.forSwitch(claim1.ID, func() error {
+			_, _, ierr := r.standby.ha.installForPromoteLocked(haInstallRequest{
+				OpID:              opID,
+				Action:            "promote",
+				ExpectedSnapEpoch: snapEpoch,
+				ExpectedSnapSHA:   snapSHA,
+				ExpectedSnapSeq:   snapSeq,
+				SwitchID:          claim1.ID,
+			})
+			return ierr
+		})
+		must(t, err)
+
+		// Boot #1 verifies & pins inode A, opens herd.db.
+		pinnedFI, err := verifyAndPinHandoverInstalledDB(r.standby.dir)
+		must(t, err)
+		r.standby.srv.haReexec = nil
+		spOpen, err := openTestSuper(t, r.standby.srv, r.standby.dir)
+		must(t, err)
+		r.standby.srv.setSuper(spOpen)
+		r.standby.ha.db = spOpen.db
+		restartTestHub(r.standby)
+		r.standby.ha.setVerifiedInstalledDBInfo(pinnedFI)
+
+		// Now atomically swap herd.db on disk to a DIFFERENT inode (even with
+		// identical bytes!) AFTER opening and BEFORE promote!
+		dbPath := filepath.Join(r.standby.dir, "herd.db")
+		origBytes, err := os.ReadFile(dbPath)
+		must(t, err)
+		swapPath := filepath.Join(r.standby.dir, "herd.db.swapped")
+		must(t, os.WriteFile(swapPath, origBytes, 0o600))
+		must(t, os.Rename(swapPath, dbPath))
+
+		claim2, err := r.primary.ha.claimStandbyWithOpts(t.Context(), ws, haClaimOpts{
+			ContinueOpID: opID,
+			PrimaryEpoch: snapEpoch,
+		})
+		must(t, err)
+		perr := r.standby.ha.forSwitch(claim2.ID, func() error {
+			_, _, err := r.standby.ha.promoteInstalledLocked(2, "promote", opID, ws.Name, ws.URL, snapEpoch, snapSHA, snapSeq, "", false, 0)
+			return err
+		})
+		if perr == nil || !errors.Is(perr, errHABootLoadFailed) || !strings.Contains(perr.Error(), "inode mismatch") {
+			t.Fatalf("expected errHABootLoadFailed with inode mismatch, got %v", perr)
+		}
+		if r.standby.ha.AcceptsBusinessWrites() {
+			t.Fatal("standby promoted after herd.db inode was swapped post-open!")
+		}
+	})
+
+	t.Run("crash_between_rename_and_receipt_stays_closed", func(t *testing.T) {
+		r := newKeysRig(t)
+		r.sync(t)
+
+		r.primary.ha.mu.RLock()
+		ws := *r.primary.ha.activeWarmLocked()
+		r.primary.ha.mu.RUnlock()
+		claim1, err := r.primary.ha.claimStandby(t.Context(), ws)
+		must(t, err)
+		r.standby.ha.mu.RLock()
+		snapEpoch, snapSeq, snapSHA, snapPath := r.standby.ha.standbySnapEpoch, r.standby.ha.standbySyncSeq, r.standby.ha.standbySnapSHA, r.standby.ha.standbySnapPath
+		ownerID := ""
+		if r.standby.ha.cfg.Owner != nil {
+			ownerID = r.standby.ha.cfg.Owner.ID
+		}
+		r.standby.ha.mu.RUnlock()
+
+		opID := "op-crash-between-rename-receipt"
+		// Step 1: persist "installing" BEFORE rename (exact install order).
+		r.standby.ha.mu.Lock()
+		r.standby.ha.installed = &HAInstalledReceipt{
+			State:  "installing",
+			OpID:   opID,
+			Action: "promote",
+			Source: ownerID,
+			Epoch:  snapEpoch,
+			Seq:    snapSeq,
+			SHA256: snapSHA,
+		}
+		must(t, r.standby.ha.saveLocalStateLocked())
+		r.standby.ha.mu.Unlock()
+
+		// Step 2: rename + dir sync completes on disk, then simulate CRASH before
+		// publishing HAInstalledReceipt{State: "installed"}!
+		router, err := r.standby.ha.checkedRouterSnapshot(t.Context(), snapPath, snapEpoch, snapSeq)
+		must(t, err)
+		r.standby.srv.haReexec = func(string) {}
+		seal := &haInstalledDBSeal{Seal: randomToken(), OpID: opID, Action: "promote", Epoch: snapEpoch, Seq: snapSeq, SHA256: snapSHA}
+		_, _, err = r.standby.srv.installHASnapshotForRestart(snapPath, snapSHA, router, false, r.standby.ha.now(), seal)
+		must(t, err)
+		// Crash right here: ha_local_state.json still has State="installing"!
+		r.standby.srv.haReexec = nil
+		spAfter, err := openTestSuper(t, r.standby.srv, r.standby.dir)
+		must(t, err)
+		r.standby.srv.setSuper(spAfter)
+		r.standby.ha.db = spAfter.db
+		restartTestHub(r.standby)
+
+		if r.standby.ha.AcceptsBusinessWrites() {
+			t.Fatal("standby opened writes after crash between rename and receipt!")
+		}
+		if r.standby.ha.installed != nil {
+			t.Fatalf("expected installing state voided on boot, got %+v", r.standby.ha.installed)
+		}
+		// Any promote attempt must fail because no complete receipt was published.
+		claim2, err := r.primary.ha.claimStandbyWithOpts(t.Context(), ws, haClaimOpts{
+			ContinueOpID: opID,
+			PrimaryEpoch: snapEpoch,
+		})
+		must(t, err)
+		perr := r.standby.ha.forSwitch(claim2.ID, func() error {
+			_, _, err := r.standby.ha.promoteInstalledLocked(2, "promote", opID, ws.Name, ws.URL, snapEpoch, snapSHA, snapSeq, "", false, 0)
+			return err
+		})
+		if perr == nil {
+			t.Fatal("promote succeeded despite crash between rename and receipt!")
+		}
+		_ = claim1
+	})
+
+	t.Run("peer_rolled_back_to_before_promotion_stays_unknown", func(t *testing.T) {
+		r := newKeysRig(t)
+		r.sync(t)
+
+		r.primary.ha.mu.RLock()
+		ws := *r.primary.ha.activeWarmLocked()
+		r.primary.ha.mu.RUnlock()
+		origPeer, err := r.primary.ha.claimStandby(t.Context(), ws)
+		must(t, err)
+
+		// Install snapshot on standby (standby holds matching InstanceID + HubID
+		// AND even matching Installed receipt for opID, exactly as if it were
+		// rolled back to just before promotion!).
+		r.standby.ha.mu.RLock()
+		snapEpoch, snapSeq, snapSHA := r.standby.ha.standbySnapEpoch, r.standby.ha.standbySyncSeq, r.standby.ha.standbySnapSHA
+		r.standby.ha.mu.RUnlock()
+		opID := "op-peer-rolled-back"
+		err = r.standby.ha.forSwitch(origPeer.ID, func() error {
+			_, _, ierr := r.standby.ha.installForPromoteLocked(haInstallRequest{
+				OpID:              opID,
+				Action:            "promote",
+				ExpectedSnapEpoch: snapEpoch,
+				ExpectedSnapSHA:   snapSHA,
+				ExpectedSnapSeq:   snapSeq,
+				SwitchID:          origPeer.ID,
+			})
+			return ierr
+		})
+		must(t, err)
+
+		// Snapshot standby's exact pre-promotion ha_local_state.json (same InstanceID!).
+		statePath := filepath.Join(r.standby.dir, haLocalStateFileName)
+		prePromoteState, err := os.ReadFile(statePath)
+		must(t, err)
+
+		// Standby promotes and accepts writes, then gets rolled back to the exact
+		// pre-promote state (same machine, same path, same InstanceID, same Installed opID!).
+		claim2, err := r.primary.ha.claimStandbyWithOpts(t.Context(), ws, haClaimOpts{
+			ContinueOpID: opID,
+			PrimaryEpoch: snapEpoch,
+		})
+		must(t, err)
+		// Simulate cold start verifying and pinning the installed DB before promote.
+		if fi, statErr := os.Lstat(filepath.Join(r.standby.dir, "herd.db")); statErr == nil {
+			r.standby.ha.setVerifiedInstalledDBInfo(fi)
+		}
+		err = r.standby.ha.forSwitch(claim2.ID, func() error {
+			_, _, perr := r.standby.ha.promoteInstalledLocked(2, "promote", opID, ws.Name, ws.URL, snapEpoch, snapSHA, snapSeq, "", false, 0)
+			return perr
+		})
+		must(t, err)
+		if !r.standby.ha.AcceptsBusinessWrites() {
+			t.Fatal("standby should be writing before rollback")
+		}
+		// Roll back standby to exact pre-promotion state and restart it.
+		must(t, os.WriteFile(statePath, prePromoteState, 0o600))
+		restartTestHub(r.standby)
+		if r.standby.ha.Role() != "standby" {
+			t.Fatalf("rolled-back standby role = %q, want standby", r.standby.ha.Role())
+		}
+
+		// Primary had persisted promote_sent with matching HubID + InstanceID + opID.
+		r.primary.ha.mu.Lock()
+		r.primary.ha.role = "fenced"
+		r.primary.ha.cfg.PersistedRole = "fenced"
+		r.primary.ha.cfg.Lease.Fenced = true
+		r.primary.ha.cfg.Pending = &HATransition{
+			Epoch:            2,
+			Action:           "promote",
+			OpID:             opID,
+			TargetID:         ws.ID,
+			TargetURL:        ws.URL,
+			TargetHubID:      origPeer.Hub,
+			TargetInstanceID: origPeer.InstanceID,
+			Holder:           ws.Name,
+			Stage:            "promote_sent",
+			StartedAt:        r.primary.ha.now(),
+		}
+		must(t, r.primary.ha.saveLocalStateLocked())
+		r.primary.ha.mu.Unlock()
+
+		// Repeated settlements and a restart between them MUST keep primary closed
+		// ("unknown") — NEVER auto-resume writes on a potentially rolled-back peer!
+		for round := 1; round <= 2; round++ {
+			for attempt := 1; attempt <= 2; attempt++ {
+				r.primary.ha.settleUncertainPromoteOnce(t.Context())
+				if r.primary.ha.AcceptsBusinessWrites() {
+					t.Fatalf("round %d attempt %d: primary auto-resumed over peer rolled back to before promotion!", round, attempt)
+				}
+				st := r.primary.ha.Status()
+				if st.Failover.State != "uncertain" || st.Failover.StandbyRole != "unknown" {
+					t.Fatalf("round %d attempt %d: failover = %+v, want uncertain/unknown", round, attempt, st.Failover)
+				}
+			}
+			restartTestHub(r.primary)
+		}
+	})
 }

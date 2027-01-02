@@ -3,6 +3,7 @@ package duomu
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -66,7 +68,22 @@ func TestHARestartChildHelper(t *testing.T) {
 		token:      "e2e-master-token",
 		publicURLs: []string{selfURL},
 	}
-	sp, err := openTestSuper(t, s, dir)
+	pinnedDBInfo, handoverDBErr := verifyAndPinHandoverInstalledDB(dir)
+	var sp *Super
+	if handoverDBErr != nil {
+		sp, err = newSuperFencedMemory(s, dir)
+	} else {
+		sp, err = openTestSuper(t, s, dir)
+		if err == nil && pinnedDBInfo != nil {
+			if afterFI, statErr := os.Lstat(filepath.Join(dir, "herd.db")); statErr != nil || !afterFI.Mode().IsRegular() || !os.SameFile(pinnedDBInfo, afterFI) {
+				_ = sp.db.Close()
+				sp.releaseHubLiveLock()
+				handoverDBErr = fmt.Errorf("installed database file changed during open (inode mismatch)")
+				pinnedDBInfo = nil
+				sp, err = newSuperFencedMemory(s, dir)
+			}
+		}
+	}
 	if err != nil {
 		t.Fatalf("openTestSuper: %v", err)
 	}
@@ -78,7 +95,12 @@ func TestHARestartChildHelper(t *testing.T) {
 	}
 	s.auths = newAuth(sp.db, s.token)
 	m := newHAManager(s, sp.db, dir, opts)
-	if extErr != nil {
+	if pinnedDBInfo != nil {
+		m.setVerifiedInstalledDBInfo(pinnedDBInfo)
+	}
+	if handoverDBErr != nil {
+		m.setBootLoadError(handoverDBErr)
+	} else if extErr != nil {
 		m.setBootLoadError(extErr)
 	}
 	if len(extWarns) > 0 {
@@ -99,13 +121,50 @@ func TestHARestartChildHelper(t *testing.T) {
 		t.Fatalf("os.Executable: %v", err)
 	}
 	var srvHTTP *http.Server
+	var reexecing atomic.Bool
 	s.haReexec = func(reason string) {
+		reexecing.Store(true)
 		_ = ln.Close()
 		if srvHTTP != nil {
 			_ = srvHTTP.Close()
 		}
 		_ = lock.Close()
 		_ = sp.db.Close()
+		// Optional test hook: tamper herd.db right between install+receipt
+		// persistence and syscall.Exec (consumed once so later restarts stay clean).
+		tamperPath := filepath.Join(dir, "e2e_tamper.json")
+		if raw, err := os.ReadFile(tamperPath); err == nil {
+			_ = os.Remove(tamperPath)
+			var spec struct {
+				Mode     string `json:"mode"`
+				SourceDB string `json:"source_db,omitempty"`
+			}
+			if json.Unmarshal(raw, &spec) == nil {
+				dbPath := filepath.Join(dir, "herd.db")
+				_ = os.Remove(dbPath + "-wal")
+				_ = os.Remove(dbPath + "-shm")
+				switch spec.Mode {
+				case "missing":
+					_ = os.Remove(dbPath)
+				case "zero_bytes":
+					_ = os.WriteFile(dbPath, nil, 0o600)
+				case "different_valid_db", "older_copy":
+					if b, rerr := os.ReadFile(spec.SourceDB); rerr == nil {
+						_ = os.WriteFile(dbPath, b, 0o600)
+					}
+				case "in_place_row_deleted":
+					// Delete ONLY the marker row in-place while leaving
+					// kv['ha_installed_seal_v1'] completely intact!
+					if tdb, oerr := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)&_pragma=synchronous(FULL)"); oerr == nil {
+						_, _ = tdb.Exec(`DELETE FROM ext_convs WHERE id = 'mock:marker-conv'`)
+						_, _ = walCheckpointCtx(context.Background(), tdb, "TRUNCATE")
+						_ = tdb.Close()
+						_ = os.Remove(dbPath + "-wal")
+						_ = os.Remove(dbPath + "-shm")
+					}
+				}
+			}
+		}
 		// Increment exec counter in env so parent tests can verify a real
 		// syscall.Exec happened (same PID, incremented exec generation!).
 		gen, _ := strconv.Atoi(os.Getenv("DUOMU_E2E_EXEC_GEN"))
@@ -132,16 +191,17 @@ func TestHARestartChildHelper(t *testing.T) {
 		gen, _ := strconv.Atoi(os.Getenv("DUOMU_E2E_EXEC_GEN"))
 		prevDBs, _ := filepath.Glob(filepath.Join(dir, haPrevDBDir, "herd-*.db"))
 		writeJSON(w, http.StatusOK, map[string]any{
-			"writer":   m.AcceptsBusinessWrites(),
-			"role":     m.Role(),
-			"epoch":    st.Lease.Epoch,
-			"pid":      os.Getpid(),
-			"exec_gen": gen,
-			"switch":   st.Failover.State,
-			"actions":  st.Failover.Actions,
-			"error":    st.Failover.Error,
-			"last_op":  st.LastOp,
-			"prev_dbs": len(prevDBs),
+			"writer":          m.AcceptsBusinessWrites(),
+			"role":            m.Role(),
+			"epoch":           st.Lease.Epoch,
+			"pid":             os.Getpid(),
+			"exec_gen":        gen,
+			"switch":          st.Failover.State,
+			"actions":         st.Failover.Actions,
+			"error":           st.Failover.Error,
+			"boot_load_error": st.BootLoadError,
+			"last_op":         st.LastOp,
+			"prev_dbs":        len(prevDBs),
 		})
 	})
 
@@ -334,6 +394,11 @@ func TestHARestartChildHelper(t *testing.T) {
 
 	srvHTTP = &http.Server{Handler: s.haLeaseGate(mux)}
 	_ = srvHTTP.Serve(ln)
+	if reexecing.Load() {
+		// Wait for s.haReexec goroutine to finish syscall.Exec instead of
+		// letting go test exit the process early with PASS.
+		select {}
+	}
 }
 
 // ---------------------------------------------------------------- two-process test rig
@@ -510,16 +575,17 @@ func (rig *e2eTwoProcRig) kill(role string) {
 }
 
 type e2eNodeState struct {
-	Writer  bool      `json:"writer"`
-	Role    string    `json:"role"`
-	Epoch   uint64    `json:"epoch"`
-	PID     int       `json:"pid"`
-	ExecGen int       `json:"exec_gen"`
-	Switch  string    `json:"switch"`
-	Actions []string  `json:"actions"`
-	Error   string    `json:"error"`
-	LastOp  *HALastOp `json:"last_op"`
-	PrevDBs int       `json:"prev_dbs"`
+	Writer        bool      `json:"writer"`
+	Role          string    `json:"role"`
+	Epoch         uint64    `json:"epoch"`
+	PID           int       `json:"pid"`
+	ExecGen       int       `json:"exec_gen"`
+	Switch        string    `json:"switch"`
+	Actions       []string  `json:"actions"`
+	Error         string    `json:"error"`
+	BootLoadError string    `json:"boot_load_error"`
+	LastOp        *HALastOp `json:"last_op"`
+	PrevDBs       int       `json:"prev_dbs"`
 }
 
 func (rig *e2eTwoProcRig) state(role string) (e2eNodeState, bool) {
@@ -908,11 +974,8 @@ func TestHARestartTwoProcessFaultMatrix(t *testing.T) {
 	assertSafetyAndRecover := func(t *testing.T, rig *e2eTwoProcRig, expected []string) {
 		t.Helper()
 		// Wait briefly for any restarted process to come up.
-		rig.waitReady("p", 15*time.Second)
-		rig.waitReady("s", 15*time.Second)
-
-		ps, _ := rig.state("p")
-		ss, _ := rig.state("s")
+		ps := rig.waitReady("p", 15*time.Second)
+		ss := rig.waitReady("s", 15*time.Second)
 		if ps.Writer && ss.Writer {
 			t.Fatalf("DUAL WRITER detected: p=%+v s=%+v", ps, ss)
 		}
@@ -995,8 +1058,15 @@ func TestHARestartTwoProcessFaultMatrix(t *testing.T) {
 			stage: "drill",
 			fault: &e2eFault{role: "s", phase: "request", path: "/api/ha/promote", action: "late"},
 			check: func(t *testing.T, rig *e2eTwoProcRig, expected []string) {
-				// Primary must have reconciled and resumed writing (standby never promoted).
-				rig.waitWriter("p", 15*time.Second)
+				// After promote_sent is saved, primary MUST stay closed (never auto-resume
+				// on a standby reply alone, which could be a rolled-back directory).
+				ps, _ := rig.state("p")
+				if ps.Writer {
+					t.Fatalf("primary auto-resumed after promote_sent: %+v", ps)
+				}
+				// Explicitly recover via failback, which claims standby (voiding its receipt)
+				// and re-opens primary for writes.
+				rig.triggerFailbackAndWait()
 				rig.putConv("p", "after-resumed", "new-on-p", 9000, 1, 1, 1)
 				expected = append(expected, "after-resumed")
 
@@ -1283,4 +1353,272 @@ func TestHARestartLiveSizeTiming(t *testing.T) {
 	}
 	t.Logf("LIVE-SIZE SUMMARY: out_stop=%s back_stop=%s convs=%d confirms=%d",
 		outStop.Round(time.Millisecond), backStop.Round(time.Millisecond), len(pDisk), len(pDisk["mock:bench-conv-0000"].ConfirmStates))
+}
+
+// TestHARestartTwoProcessTamperedDBBeforeExec exercises real two-process
+// syscall.Exec handovers where herd.db is removed, zeroed, replaced with a
+// valid unrelated DB, or replaced with an older copy between install and exec,
+// in BOTH outbound promote and inbound failback directions.
+// The tampered Hub MUST stay closed to writes (business POST -> 503), MUST NOT
+// promote, MUST NOT auto-create tables on missing/0-byte DB, and MUST surface
+// the reason on its status while the healthy peer keeps the real marker rows.
+func TestHARestartTwoProcessTamperedDBBeforeExec(t *testing.T) {
+	makeDifferentValidDB := func(t *testing.T) string {
+		t.Helper()
+		otherDir := t.TempDir()
+		dbPath := filepath.Join(otherDir, "herd.db")
+		db, err := openDB(dbPath)
+		if err != nil {
+			t.Fatalf("openDB different: %v", err)
+		}
+		_, _ = walCheckpointCtx(t.Context(), db, "TRUNCATE")
+		_ = db.Close()
+		return dbPath
+	}
+
+	writeTamper := func(t *testing.T, dir, mode, sourceDB string) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]string{"mode": mode, "source_db": sourceDB})
+		if err := os.WriteFile(filepath.Join(dir, "e2e_tamper.json"), raw, 0o600); err != nil {
+			t.Fatalf("write e2e_tamper.json: %v", err)
+		}
+	}
+
+	modes := []string{"missing", "zero_bytes", "different_valid_db", "older_copy", "in_place_row_deleted"}
+
+	for _, dirName := range []string{"outbound_promote", "inbound_failback"} {
+		for _, mode := range modes {
+			t.Run(dirName+"/"+mode, func(t *testing.T) {
+				rig := newE2ETwoProcRig(t)
+
+				// Seed an older marker first and capture an older valid copy of herd.db.
+				rig.putConv("p", "marker-conv", "older-marker-v0", 1700000100, 1, 0, 3)
+				rig.syncPair()
+
+				// Capture a clean older copy of primary's DB (before the newer marker).
+				olderCopyPath := filepath.Join(t.TempDir(), "older-herd.db")
+				{
+					// Perform a seed round-trip so standby also has an older herd.db on disk,
+					// and copy primary's snapshot before adding the newer marker.
+					srcBytes, err := os.ReadFile(filepath.Join(rig.root, "s", haStandbySubdir, "herd.db.snap"))
+					if err != nil {
+						t.Fatalf("read older snap: %v", err)
+					}
+					if err := os.WriteFile(olderCopyPath, srcBytes, 0o600); err != nil {
+						t.Fatalf("write older copy: %v", err)
+					}
+				}
+
+				// Advance marker to newer state on primary.
+				rig.putConv("p", "marker-conv", "latest-marker-v1", 1700000200, 2, 1, 10)
+				rig.syncPair()
+
+				sourceDB := ""
+				switch mode {
+				case "different_valid_db":
+					sourceDB = makeDifferentValidDB(t)
+				case "older_copy":
+					sourceDB = olderCopyPath
+				}
+
+				if dirName == "outbound_promote" {
+					sDir := filepath.Join(rig.root, "s")
+					writeTamper(t, sDir, mode, sourceDB)
+
+					// Trigger drill/promote from primary: must NOT promote standby on tampered DB!
+					code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"})
+					if code == http.StatusOK {
+						t.Fatalf("outbound %s unexpectedly succeeded: %d %v", mode, code, body)
+					}
+
+					// Wait for standby to finish exec and come up closed with boot_load_error.
+					sSt := rig.waitReady("s", 20*time.Second)
+					if sSt.ExecGen < 1 {
+						t.Fatalf("expected standby to have exec'd at least once, got exec_gen=%d", sSt.ExecGen)
+					}
+					if sSt.Writer || sSt.Role == "primary" {
+						t.Fatalf("standby promoted on tampered (%s) DB! state=%+v", mode, sSt)
+					}
+					if sSt.BootLoadError == "" {
+						t.Fatalf("standby missing boot_load_error for tampered (%s) DB: state=%+v", mode, sSt)
+					}
+					// Business write to standby MUST be rejected with 503.
+					wCode, wBody := rig.call("s", http.MethodPost, "/e2e/conv", map[string]any{
+						"chat": "should-fail", "preview": "bad", "last_at": 1700000999,
+					})
+					if wCode != http.StatusServiceUnavailable {
+						t.Fatalf("business POST to tampered standby = %d %v, want 503", wCode, wBody)
+					}
+					// For missing / zero_bytes, verify openDB did NOT create/populate herd.db on disk!
+					sDBPath := filepath.Join(sDir, "herd.db")
+					switch mode {
+					case "missing":
+						if _, err := os.Lstat(sDBPath); !os.IsNotExist(err) {
+							t.Fatalf("missing standby herd.db was auto-created on restart (err=%v)", err)
+						}
+					case "zero_bytes":
+						fi, err := os.Lstat(sDBPath)
+						if err != nil || fi.Size() != 0 {
+							t.Fatalf("zero-byte standby herd.db was modified on restart (fi=%v err=%v)", fi, err)
+						}
+					}
+					// Primary must have reconciled back as writer with latest marker intact!
+					pSt := rig.waitWriter("p", 15*time.Second)
+					if !pSt.Writer {
+						t.Fatalf("primary did not recover writes after standby install failed: %+v", pSt)
+					}
+					pDisk, _ := rig.getConvs("p")
+					if got := pDisk["mock:marker-conv"].Preview; got != "latest-marker-v1" {
+						t.Fatalf("primary marker lost: got %q want latest-marker-v1", got)
+					}
+				} else {
+					// Inbound failback: first cleanly promote standby, write a standby-only marker.
+					code, body := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"})
+					if code != http.StatusOK {
+						t.Fatalf("initial promote failed: %d %v", code, body)
+					}
+					rig.waitWriter("s", 20*time.Second)
+					rig.putConv("s", "marker-conv", "standby-marker-v2", 1700000300, 3, 0, 15)
+
+					pDir := filepath.Join(rig.root, "p")
+					writeTamper(t, pDir, mode, sourceDB)
+
+					// Trigger failback: primary installs, tampers herd.db right before exec,
+					// and restarts. Primary MUST stay closed and MUST NOT open writes!
+					_, _ = rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "failback"})
+
+					// Wait for primary to finish exec (exec_gen >= 1).
+					deadline := time.Now().Add(20 * time.Second)
+					var pSt e2eNodeState
+					for time.Now().Before(deadline) {
+						if st, ok := rig.state("p"); ok && st.ExecGen >= 1 && st.BootLoadError != "" {
+							pSt = st
+							break
+						}
+						time.Sleep(30 * time.Millisecond)
+					}
+					if pSt.ExecGen < 1 {
+						st, _ := rig.state("p")
+						t.Fatalf("primary did not restart with boot_load_error for failback %s: %+v", mode, st)
+					}
+					if pSt.Writer || pSt.Role == "primary" {
+						t.Fatalf("primary opened writes on tampered (%s) failback DB! state=%+v", mode, pSt)
+					}
+					if pSt.BootLoadError == "" {
+						t.Fatalf("primary missing boot_load_error on tampered (%s) failback DB: %+v", mode, pSt)
+					}
+					// Business POST to tampered primary MUST be rejected with 503.
+					wCode, wBody := rig.call("p", http.MethodPost, "/e2e/conv", map[string]any{
+						"chat": "should-fail", "preview": "bad", "last_at": 1700000999,
+					})
+					if wCode != http.StatusServiceUnavailable {
+						t.Fatalf("business POST to tampered primary = %d %v, want 503", wCode, wBody)
+					}
+					// For missing / zero_bytes, verify openDB did NOT create/populate herd.db on disk!
+					pDBPath := filepath.Join(pDir, "herd.db")
+					switch mode {
+					case "missing":
+						if _, err := os.Lstat(pDBPath); !os.IsNotExist(err) {
+							t.Fatalf("missing primary herd.db was auto-created on failback restart (err=%v)", err)
+						}
+					case "zero_bytes":
+						fi, err := os.Lstat(pDBPath)
+						if err != nil || fi.Size() != 0 {
+							t.Fatalf("zero-byte primary herd.db was modified on failback restart (fi=%v err=%v)", fi, err)
+						}
+					}
+					// Standby must cleanly regain writes with its marker intact!
+					sSt := rig.waitWriter("s", 15*time.Second)
+					if !sSt.Writer {
+						t.Fatalf("standby did not retain/regain writes after tampered failback: %+v", sSt)
+					}
+					sDisk, _ := rig.getConvs("s")
+					if got := sDisk["mock:marker-conv"].Preview; got != "standby-marker-v2" {
+						t.Fatalf("standby marker lost: got %q want standby-marker-v2", got)
+					}
+				}
+				rig.mu.Lock()
+				dual := rig.dualWrites
+				rig.mu.Unlock()
+				if dual != 0 {
+					t.Fatalf("dual writers observed during %s/%s: %d", dirName, mode, dual)
+				}
+			})
+		}
+	}
+}
+
+// TestHARestartTwoProcessSamePathEmptyRebuild reproduces samepath.log:
+// promote reply is lost in a partition, standby promotes, accepts a write, and
+// crashes; an empty Hub is then rebuilt at the EXACT SAME machine and data
+// directory path. Even though identity() (machine + path) is identical, the
+// rebuilt Hub lacks the original persistent InstanceID, so primary MUST stay
+// closed ("unknown") across repeated checks and restarts instead of reopening
+// with older rows.
+func TestHARestartTwoProcessSamePathEmptyRebuild(t *testing.T) {
+	rig := newE2ETwoProcRig(t)
+	rig.putConv("p", "marker-conv", "before-handover", 1700000100, 1, 0, 5)
+	rig.syncPair()
+
+	// Partition standby's promote reply so s promotes while p stays uncertain.
+	rig.mu.Lock()
+	rig.fault = &e2eFault{
+		stage:  "drill",
+		role:   "s",
+		phase:  "reply",
+		path:   "/api/ha/promote",
+		action: "partition",
+		delay:  5 * time.Second,
+	}
+	rig.armed = true
+	rig.fired = false
+	rig.mu.Unlock()
+	code, _ := rig.call("p", http.MethodPost, "/api/ha/failover", map[string]any{"action": "drill"})
+	if code == http.StatusOK {
+		t.Fatalf("expected drill with partitioned promote reply to return non-200, got 200")
+	}
+
+	// Standby promoted and accepts a new acknowledged write.
+	rig.waitWriter("s", 15*time.Second)
+	rig.putConv("s", "marker-conv", "after-promote-on-standby", 1700000200, 2, 0, 6)
+
+	// Kill standby, wipe its directory completely, and start a brand-new empty
+	// standby Hub on the EXACT SAME machine and EXACT SAME directory path!
+	rig.kill("s")
+	sDir := filepath.Join(rig.root, "s")
+	if err := os.RemoveAll(sDir); err != nil {
+		t.Fatalf("wipe standby dir: %v", err)
+	}
+	if err := os.MkdirAll(sDir, 0o700); err != nil {
+		t.Fatalf("recreate empty standby dir: %v", err)
+	}
+	rig.mu.Lock()
+	rig.fault = nil
+	rig.armed = false
+	rig.partitionUntil = time.Time{}
+	rig.mu.Unlock()
+	rig.spawn("s")
+	rig.waitReady("s", 15*time.Second)
+
+	// Restart primary (same as samepath.log): primary MUST NOT open writes!
+	for round := 1; round <= 2; round++ {
+		rig.kill("p")
+		rig.spawn("p")
+		pSt := rig.waitReady("p", 15*time.Second)
+		// Wait briefly for background settleUncertainPromoteOnce + ArbitrateLeaseOnce.
+		time.Sleep(600 * time.Millisecond)
+		pSt, _ = rig.state("p")
+		if pSt.Writer || pSt.Role == "primary" {
+			t.Fatalf("round %d: old primary opened writes on empty same-path replacement peer! state=%+v", round, pSt)
+		}
+		if pSt.Switch != "uncertain" {
+			t.Fatalf("round %d: expected primary switch=uncertain, got %+v", round, pSt)
+		}
+		wCode, wBody := rig.call("p", http.MethodPost, "/e2e/conv", map[string]any{
+			"chat": "post-replacement", "preview": "must-fail", "last_at": 1700000999,
+		})
+		if wCode != http.StatusServiceUnavailable {
+			t.Fatalf("round %d: business POST on old primary = %d %v, want 503", round, wCode, wBody)
+		}
+	}
 }
