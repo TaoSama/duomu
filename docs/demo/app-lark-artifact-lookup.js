@@ -20,7 +20,7 @@
   let modifiedDateTz = "";
   function formatModifiedDate(en, sameYear, d) {
     if (isNaN(d)) return "Invalid Date";
-    const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+    const tz = globalThis.window?.duomuTime?.localTimeZone?.() ?? new Intl.DateTimeFormat().resolvedOptions?.()?.timeZone ?? "";
     if (tz !== modifiedDateTz) { modifiedDateFmt.clear(); modifiedDateTz = tz; }
     const key = `${en ? "en" : "zh"}|${sameYear ? 1 : 0}`;
     let fmt = modifiedDateFmt.get(key);

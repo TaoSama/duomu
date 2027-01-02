@@ -5,7 +5,7 @@
   const dateFmtCache = new Map();
   let dateFmtTz = "";
   function getDateFmt(locale, key, opts) {
-    const tz = `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+    const tz = globalThis.window?.duomuTime?.localTimeZone?.() ?? new Intl.DateTimeFormat().resolvedOptions?.()?.timeZone ?? "";
     if (tz !== dateFmtTz) { dateFmtCache.clear(); dateFmtTz = tz; }
     const cacheKey = `${locale}|${key}`;
     let fmt = dateFmtCache.get(cacheKey);

@@ -18,7 +18,7 @@
   const statusIcon = { ok: "circle-check", bad: "circle-x", warn: "triangle-alert", skip: "circle-dot", run: "loader-circle", off: "wifi-off" };
   const checkStates = new Set(["ok", "bad", "warn", "skip"]);
   const icon = (name) => window.duomuIcons.svg(name);
-  const tzKey = () => `${new Date(Date.UTC(2026, 0, 1, 12)).getTimezoneOffset()}|${new Date(Date.UTC(2026, 6, 1, 12)).getTimezoneOffset()}|${new Date().getTimezoneOffset()}`;
+  const tzKey = () => globalThis.window?.duomuTime?.localTimeZone?.() ?? new Intl.DateTimeFormat().resolvedOptions?.()?.timeZone ?? "";
   const reportStampFmt = new Map();
   let reportStampTz = "";
   const formatReportStamp = (at) => {

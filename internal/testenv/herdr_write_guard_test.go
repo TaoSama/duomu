@@ -149,6 +149,9 @@ func checkHerdrWritesInFile(fset *token.FileSet, file *ast.File, rel string, con
 		}
 		switch x := n.(type) {
 		case *ast.FuncDecl:
+			if x.Body == nil {
+				return
+			}
 			s := pushScope()
 			addFieldListNames(s, x.Recv)
 			if x.Type != nil {
@@ -159,6 +162,9 @@ func checkHerdrWritesInFile(fset *token.FileSet, file *ast.File, rel string, con
 			popScope()
 			return
 		case *ast.FuncLit:
+			if x.Body == nil {
+				return
+			}
 			s := pushScope()
 			if x.Type != nil {
 				addFieldListNames(s, x.Type.Params)
@@ -168,6 +174,9 @@ func checkHerdrWritesInFile(fset *token.FileSet, file *ast.File, rel string, con
 			popScope()
 			return
 		case *ast.BlockStmt:
+			if x == nil {
+				return
+			}
 			pushScope()
 			for _, stmt := range x.List {
 				walk(stmt, insideWritePane)
@@ -429,7 +438,7 @@ func bad(ctx context.Context, x *h) {
 		}
 	})
 
-	t.Run("allows guarded writePane calls, read-only RPCs, testdata, and shadowed local names", func(t *testing.T) {
+	t.Run("allows guarded writePane calls, read-only RPCs, bodyless declarations, testdata, and shadowed local names", func(t *testing.T) {
 		root := writeFiles(t, map[string]string{
 			"pkg/consts.go": `package sample
 const sendKeysMethod = "pane.send_keys"
@@ -438,6 +447,7 @@ const sendTextMethod = "pane.send_text"
 			"pkg/good.go": `package sample
 import "context"
 type h struct{}
+func external()
 func (x *h) Call(ctx context.Context, method string, params any, out any) error { return nil }
 func (x *h) writePane(ctx context.Context, id string, fn func() error) error { return fn() }
 func good(ctx context.Context, x *h) error {

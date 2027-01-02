@@ -59,6 +59,18 @@
   const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
   const DAY_NAMES = [["common.yesterday", "昨天"], ["common.twoDaysAgo", "前天"], ["common.threeDaysAgo", "三天前"]];
 
+  let cachedTz = "";
+  let cachedTzAt = -Infinity;
+  // localTimeZone caches the host IANA time zone name for up to one second so
+  // batch rendering reads Intl.DateTimeFormat().resolvedOptions() at most once.
+  function localTimeZone() {
+    const now = Date.now();
+    if (now >= cachedTzAt && now - cachedTzAt < 1000) return cachedTz;
+    try { cachedTz = new Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch { cachedTz = ""; }
+    cachedTzAt = now;
+    return cachedTz;
+  }
+
   const dayLabelFmt = new Map();
   // dayLabel names a calendar day ("2026-12-29") by how long ago it is where
   // the person is: 昨天, 前天, 三天前. Any other day is written as a date.
@@ -283,7 +295,7 @@
 
   window.duomuTime = {
     parseExact, compareExact, maxExact,
-    parseMs, dayLabel, readingDay, formatStopwatch, formatCoarse, elapsedSec,
+    parseMs, localTimeZone, dayLabel, readingDay, formatStopwatch, formatCoarse, elapsedSec,
     isActiveBusyStatus, hasActiveBusyWorker, earliestBusyInfo, earliestBusySince,
     formatTimerText, timerTitle, timerGroupHTML,
     tickTimers, syncTimers, stopTimers,

@@ -8,202 +8,42 @@ const SKIP_DIRS = new Set([".git", ".claude", "bin", "dist", "docs", "node_modul
 const INTERNAL_ID_RE = /#t\d{5,}\b/g;
 const READ_CONCURRENCY = 64;
 
-function extractPythonComments(source) {
-  const comments = [];
-  let state = "normal"; // normal | string | triple | comment
-  let quote = "";
-  let lineNo = 1;
-  let spanStart = 0;
-
-  for (let i = 0; i < source.length; i++) {
-    const ch = source[i];
-    const next = source[i + 1];
-
-    if (state === "comment") {
-      if (ch === "\n") {
-        comments.push({ line: lineNo, text: source.slice(spanStart, i) });
-        state = "normal";
-        lineNo++;
-      }
-      continue;
-    }
-    if (state === "triple") {
-      if (ch === "\\" && next !== undefined) {
-        if (next === "\n") lineNo++;
-        i++;
-        continue;
-      }
-      if (ch === "\n") {
-        lineNo++;
-        continue;
-      }
-      if (ch === quote && source[i + 1] === quote && source[i + 2] === quote) {
-        i += 2;
-        state = "normal";
-      }
-      continue;
-    }
-    if (state === "string") {
-      if (ch === "\\" && next !== undefined) {
-        if (next === "\n") lineNo++;
-        i++;
-        continue;
-      }
-      if (ch === "\n") {
-        state = "normal";
-        lineNo++;
-        continue;
-      }
-      if (ch === quote) state = "normal";
-      continue;
-    }
-
-    if (ch === "\n") {
-      lineNo++;
-    } else if (ch === "#") {
-      state = "comment";
-      spanStart = i;
-    } else if (ch === "'" || ch === '"') {
-      if (source[i + 1] === ch && source[i + 2] === ch) {
-        state = "triple";
-        quote = ch;
-        i += 2;
-      } else {
-        state = "string";
-        quote = ch;
-      }
-    }
-  }
-  if (state === "comment") {
-    comments.push({ line: lineNo, text: source.slice(spanStart) });
-  }
-  return comments;
-}
-
-// Extract comment spans (preserving line numbers) for C-style and Python source files.
+// Extract comment-starting lines (//, /*, or # in Python) and lines inside
+// block comments opened on a comment line. Trailing inline comments after code
+// on the same line are intentionally skipped to avoid maintaining a language-
+// specific string/regex/template lexer.
 export function extractComments(source, ext) {
-  if (ext === ".py") return extractPythonComments(source);
-
   const comments = [];
-  let state = "normal"; // normal | line-comment | block-comment | string | triple | template
-  let quote = "";
-  let lineNo = 1;
-  let spanStart = 0;
-  let spanLine = 1;
-  const allowBacktick = ext === ".js" || ext === ".mjs" || ext === ".go";
-  const isJsTemplate = ext === ".js" || ext === ".mjs";
-  const allowTripleQuote = ext === ".kt" || ext === ".swift";
-  const tripleHasEscape = ext === ".swift";
-  const templateBraceDepths = [];
+  const lines = source.split("\n");
+  let inBlock = false;
 
-  for (let i = 0; i < source.length; i++) {
-    const ch = source[i];
-    const next = source[i + 1];
-
-    if (state === "line-comment") {
-      if (ch === "\n") {
-        comments.push({ line: spanLine, text: source.slice(spanStart, i) });
-        state = "normal";
-        lineNo++;
-      }
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trimStart();
+    if (ext === ".py") {
+      if (trimmed.startsWith("#")) comments.push({ line: i + 1, text: trimmed });
       continue;
     }
-    if (state === "block-comment") {
-      if (ch === "\n") {
-        comments.push({ line: spanLine, text: source.slice(spanStart, i) });
-        spanStart = i + 1;
-        spanLine = lineNo + 1;
-        lineNo++;
-      } else if (ch === "*" && next === "/") {
-        comments.push({ line: spanLine, text: source.slice(spanStart, i + 2) });
-        i++;
-        state = "normal";
-      }
-      continue;
-    }
-    if (state === "triple") {
-      if (tripleHasEscape && ch === "\\" && next !== undefined) {
-        if (next === "\n") lineNo++;
-        i++;
-        continue;
-      }
-      if (ch === "\n") {
-        lineNo++;
-        continue;
-      }
-      if (ch === '"' && source[i + 1] === '"' && source[i + 2] === '"') {
-        i += 2;
-        state = "normal";
-      }
-      continue;
-    }
-    if (state === "template") {
-      if (ch === "\\" && next !== undefined) {
-        if (next === "\n") lineNo++;
-        i++;
-        continue;
-      }
-      if (ch === "\n") {
-        lineNo++;
-        continue;
-      }
-      if (ch === "`") {
-        state = "normal";
-      } else if (ch === "$" && next === "{") {
-        templateBraceDepths.push(0);
-        i++;
-        state = "normal";
-      }
-      continue;
-    }
-    if (state === "string") {
-      if (ch === "\\" && quote !== "`" && next !== undefined) {
-        if (next === "\n") lineNo++;
-        i++;
-        continue;
-      }
-      if (ch === "\n") {
-        if (quote !== "`") state = "normal";
-        lineNo++;
-        continue;
-      }
-      if (ch === quote) state = "normal";
-      continue;
-    }
-
-    if (ch === "\n") {
-      lineNo++;
-    } else if (ch === "/" && next === "/" && ext !== ".css") {
-      state = "line-comment";
-      spanStart = i;
-      spanLine = lineNo;
-      i++;
-    } else if (ch === "/" && next === "*") {
-      state = "block-comment";
-      spanStart = i;
-      spanLine = lineNo;
-      i++;
-    } else if (allowTripleQuote && ch === '"' && source[i + 1] === '"' && source[i + 2] === '"') {
-      state = "triple";
-      i += 2;
-    } else if (isJsTemplate && ch === "`") {
-      state = "template";
-    } else if (ch === '"' || ch === "'" || (ch === "`" && allowBacktick)) {
-      state = "string";
-      quote = ch;
-    } else if (ch === "{" && templateBraceDepths.length > 0) {
-      templateBraceDepths[templateBraceDepths.length - 1]++;
-    } else if (ch === "}" && templateBraceDepths.length > 0) {
-      if (templateBraceDepths[templateBraceDepths.length - 1] === 0) {
-        templateBraceDepths.pop();
-        state = "template";
+    if (inBlock) {
+      const end = trimmed.indexOf("*/");
+      if (end !== -1) {
+        comments.push({ line: i + 1, text: trimmed.slice(0, end + 2) });
+        inBlock = false;
       } else {
-        templateBraceDepths[templateBraceDepths.length - 1]--;
+        comments.push({ line: i + 1, text: trimmed });
+      }
+      continue;
+    }
+    if (ext !== ".css" && trimmed.startsWith("//")) {
+      comments.push({ line: i + 1, text: trimmed });
+    } else if (trimmed.startsWith("/*")) {
+      const end = trimmed.indexOf("*/", 2);
+      if (end !== -1) {
+        comments.push({ line: i + 1, text: trimmed.slice(0, end + 2) });
+      } else {
+        comments.push({ line: i + 1, text: trimmed });
+        inBlock = true;
       }
     }
-  }
-  if (state === "line-comment" || state === "block-comment") {
-    comments.push({ line: spanLine, text: source.slice(spanStart) });
   }
   return comments;
 }
