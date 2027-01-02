@@ -28,6 +28,7 @@ type kbIngest struct {
 	refreshMu        sync.Mutex
 	refreshCursor    kbProjectRefreshCursor
 	refreshLoggedErr map[string]string
+	refreshPassSeen  map[string]struct{}
 }
 
 const (

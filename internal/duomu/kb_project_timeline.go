@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -358,19 +357,6 @@ func (in *kbIngest) evolveCompressedProjectsTx(ctx context.Context, tx *sql.Tx, 
 	return touched, nil
 }
 
-func kbArchiveRootReadable(root string) bool {
-	if root == "" {
-		return false
-	}
-	f, err := os.Open(root)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	_, err = f.Readdirnames(1)
-	return err == nil || errors.Is(err, io.EOF)
-}
-
 func isKBProjectOwnedPath(store *kbStore, projectID, path string) bool {
 	if store == nil || store.root == "" || path == "" {
 		return false
@@ -388,13 +374,17 @@ func isKBProjectRefreshLocalError(store *kbStore, projectID string, err error) b
 		return true
 	}
 	var pathErr *os.PathError
-	if !errors.As(err, &pathErr) {
+	if !errors.As(err, &pathErr) || !isKBProjectOwnedPath(store, projectID, pathErr.Path) {
 		return false
 	}
-	if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.EISDIR) && !errors.Is(err, os.ErrPermission) {
-		return false
+	if errors.Is(err, syscall.EISDIR) {
+		return true
 	}
-	return isKBProjectOwnedPath(store, projectID, pathErr.Path) && kbArchiveRootReadable(store.root)
+	if errors.Is(err, os.ErrNotExist) {
+		info, serr := os.Stat(store.path("projects"))
+		return serr == nil && info.IsDir()
+	}
+	return false
 }
 
 // scheduleProjectRefresh enqueues kbLaneProjectRefresh for up to
@@ -468,6 +458,10 @@ func (in *kbIngest) scheduleProjectRefresh() error {
 			snap, err := in.projectRefreshSnapshotHash(in.engine.db, cand.id)
 			if err != nil {
 				if isKBProjectRefreshLocalError(in.engine.store, cand.id, err) {
+					if in.refreshPassSeen == nil {
+						in.refreshPassSeen = map[string]struct{}{}
+					}
+					in.refreshPassSeen[cand.id] = struct{}{}
 					msg := err.Error()
 					if in.refreshLoggedErr[cand.id] != msg {
 						if in.refreshLoggedErr == nil {
@@ -506,8 +500,15 @@ func (in *kbIngest) scheduleProjectRefresh() error {
 		if hitDup || scheduled >= kbProjectRefreshBatch || checked >= kbProjectRefreshScanLimit {
 			break
 		}
-		// Exhausted the tail of the sorted set; wrap around to the top once if
-		// we started mid-list so a full scan cycle does not waste an empty tick.
+		// Exhausted the tail of the sorted set; prune stale log-dedup entries
+		// not seen during this completed pass, then wrap around to the top once
+		// if we started mid-list so a full scan cycle does not waste an empty tick.
+		for id := range in.refreshLoggedErr {
+			if _, ok := in.refreshPassSeen[id]; !ok {
+				delete(in.refreshLoggedErr, id)
+			}
+		}
+		in.refreshPassSeen = nil
 		cur = kbProjectRefreshCursor{}
 		if !hadCursor || wrapped {
 			break
