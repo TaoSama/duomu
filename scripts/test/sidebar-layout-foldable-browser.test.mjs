@@ -359,6 +359,8 @@ test("foldable selected and parent rows keep the room their names had, so none w
       const { context, page, errors } = await openDemo(browser, [710, 900, true], { leaders: true });
       await page.evaluate((l) => localStorage.setItem("duomu.lang", JSON.stringify(l)), lang);
       await page.reload({ waitUntil: "networkidle" });
+      assert.equal(await page.locator(".side").isVisible(), false);
+      await page.locator(".sidebar-toggle").tap();
       await page.waitForSelector(".leader-parent-line");
       for (const { selected, widths, taken, name } of CASES) {
         const rows = await page.evaluate(({ selected, widths, taken, name }) => {

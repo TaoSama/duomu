@@ -248,13 +248,20 @@ test("Duomu chat adapts to phone, fold-out, tablet, and desktop windows", { skip
         await drag(600, width - 380);
         await grip.dragTo(page.locator("#app"), { targetPosition: { x: 300, y: 320 } });
         await page.waitForFunction(() => localStorage.getItem("duomu.compactSideW") === "300");
+        const reopen = async () => {
+          await toggle.waitFor();
+          assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+          await toggle.tap();
+          await sidebar.waitFor();
+        };
         await page.reload();
-        await sidebar.waitFor();
+        await reopen();
         assert.equal((await sidebar.boundingBox()).width, 300);
         await page.setViewportSize({ width: 390, height });
         await sidebar.waitFor({ state: "hidden" });
         await page.setViewportSize({ width, height });
-        await page.waitForFunction(() => document.querySelector(".side").offsetWidth === 300);
+        await reopen();
+        assert.equal((await sidebar.boundingBox()).width, 300);
       }
       if (width === 900) {
         const grip = await page.locator(".side-grip").boundingBox();

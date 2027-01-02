@@ -148,7 +148,10 @@ test("foldable unfolded 710x780 hides sidebar by default on first open, refresh,
 });
 
 test("cold start folded 390x844 then unfolding to 710x780 keeps sidebar hidden without flash", async (t) => {
-  const page = await openApp(t, { width: 390, height: 844, touch: true, probeFlash: true });
+  const page = await openApp(t, {
+    width: 390, height: 844, probeFlash: true,
+    storage: { "duomu.sidebarCollapsed": "false" },
+  });
   await page.locator("#v-duomu > .d-head").waitFor({ state: "visible" });
   assert.equal(await page.evaluate(() => document.querySelector("#app").classList.contains("sidebar-collapsed")), true,
     "coarse pointer sets .sidebar-collapsed before unfolding so unfold has zero flash");
@@ -158,6 +161,42 @@ test("cold start folded 390x844 then unfolding to 710x780 keeps sidebar hidden w
   assert.equal(state.sideWidth, 0, "cold folded->unfolded: sidebar stays hidden");
   assert.equal(state.mainWidth, 710, "cold folded->unfolded: chat fills full width");
   assert.deepEqual(state.flashSamples, [], "cold folded->unfolded: zero flash");
+});
+
+test("a landscape phone fold ends a manual open before the next unfold", async (t) => {
+  const page = await openApp(t, { width: 710, height: 780 });
+  const toggle = page.locator(".sidebar-toggle");
+  await toggle.tap();
+  await page.locator(".side").waitFor();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await toggle.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 710, height: 780 });
+  await toggle.waitFor();
+  assert.equal((await readSidebarState(page)).sideWidth, 0);
+});
+
+test("unfolded rotation ignores desktop visibility and keeps only the current tap", async (t) => {
+  const page = await openApp(t, {
+    width: 820, height: 780, storage: { "duomu.sidebarCollapsed": "false" },
+  });
+  const toggle = page.locator(".sidebar-toggle");
+  const rotate = async (width, height, expanded) => {
+    await page.setViewportSize({ width, height });
+    await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, [width, height]);
+    const state = await readSidebarState(page);
+    assert.equal(state.ariaExpanded, String(expanded), `${width}×${height} keeps the current choice`);
+    assert.equal(state.stored, "false", "desktop preference is untouched");
+  };
+  assert.equal((await readSidebarState(page)).sideWidth, 0, "820px ignores saved open");
+  await rotate(710, 780, false);
+  await toggle.tap();
+  await rotate(780, 710, true);
+  await toggle.tap();
+  await rotate(710, 780, false);
+  await rotate(780, 710, false);
+  await toggle.tap();
+  await page.reload({ waitUntil: "networkidle" });
+  assert.equal((await readSidebarState(page)).sideWidth, 0, "rotated reload resets manual open");
 });
 
 test("foldable manual open lasts until fold or reload and preserves resized width", async (t) => {

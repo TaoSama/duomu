@@ -332,7 +332,6 @@ for (const mobile of [false, true]) {
   test(`fold boundaries keep search, status and assistant interactive with ${mobile ? "touch" : "mouse"}`, async t => {
     const widths = [599, 600, 680, 712, 760, 761];
     const { page } = await openDemo(t, { width: 680, height: 800, mobile });
-    if (mobile) await page.locator("#v-duomu .sidebar-toggle").tap();
     const resize = async width => {
       await page.setViewportSize({ width, height: 800 });
       await page.waitForFunction(phone => document.body.classList.contains("mob-5tab") === phone, width < 600);
@@ -343,6 +342,9 @@ for (const mobile of [false, true]) {
       await resize(width);
       const phone = width < 600;
       if (phone) await page.locator("#v-duomu .back").click();
+      if (mobile && !phone && await page.locator("#app.sidebar-collapsed").count()) {
+        await page.locator(".sidebar-toggle").tap();
+      }
       await page.fill("#side-search-input", "a");
       const [clear, field, icon] = await page.evaluate(() => {
         const probeHitH = (el) => {

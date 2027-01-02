@@ -504,6 +504,10 @@ test("foldable grip distinguishes scrolling, dragging and interrupted touches", 
   await grip.waitFor({ state: "hidden" });
   await release("touchEnd");
   await page.setViewportSize(size);
+  const toggle = page.locator(".sidebar-toggle");
+  await toggle.waitFor();
+  assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+  await toggle.tap();
   await grip.waitFor();
   await check(300, "300");
   await touch("touchStart", 300);
