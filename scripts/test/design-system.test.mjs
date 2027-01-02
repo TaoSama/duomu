@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import {
+  findBareViewportHeights,
   findDesktopTouchSizes,
   isTouchMediaQuery,
   withoutBaseline,
@@ -356,4 +357,35 @@ const s = "<style>.x { min-height: 44px; }</style>";
 `;
   const jsHits = findInlineControlHeights(bypassJs, "web/zz-review.js");
   assert.equal(jsHits.length, 4, `expected all 4 JS bypasses caught, got: ${jsHits.map((h) => h.message).join("\n")}`);
+});
+
+test("rejects bare 100vh/100dvh in CSS height properties and accepts var(--vh) usage", () => {
+  const bad = `
+.pop { max-height: calc(100vh - 24px); }
+.menu { max-height: calc(100dvh - 16px); }
+.drawer { height: 100vh; min-block-size: 100dvh; }
+.mixed { max-height: min(100vh, calc(100dvh - var(--vh))); }
+`;
+  const hits = findBareViewportHeights(bad, "web/sample.css");
+  assert.deepEqual(
+    hits.map(({ line, property }) => ({ line, property })),
+    [
+      { line: 2, property: "max-height" },
+      { line: 3, property: "max-height" },
+      { line: 4, property: "height" },
+      { line: 4, property: "min-block-size" },
+      { line: 5, property: "max-height" },
+    ],
+  );
+
+  const valid = `
+/* max-height: calc(100vh - 24px); */
+:root { --vh: 100dvh; }
+.pop { max-height: calc(var(--vh, 100dvh) - 24px); }
+.sheet { height: var(--vh, 100vh); min-height: var(--vh); }
+.kbd-lift { bottom: calc(100dvh - var(--vh) - var(--vtop)); max-height: calc(100dvh - var(--vh)); }
+.half { height: 50vh; }
+.str { content: "height: 100vh"; }
+`;
+  assert.deepEqual(findBareViewportHeights(valid, "web/sample.css"), []);
 });

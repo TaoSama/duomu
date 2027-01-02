@@ -17,6 +17,14 @@ const SIZE_PROPERTIES = new Set([
   "inline-size",
   "min-inline-size",
 ]);
+const VIEWPORT_HEIGHT_PROPERTIES = new Set([
+  "height",
+  "min-height",
+  "max-height",
+  "block-size",
+  "min-block-size",
+  "max-block-size",
+]);
 const TOUCH_SIZE = /\b44px\b/i;
 const MOBILE_MAX_WIDTH_PX = 760;
 const SELECT_CHEVRON_MIN_PADDING_PX = 24;
@@ -270,6 +278,69 @@ export function findClobberedSelectPadding(source, file = "fixture.css") {
   return violations;
 }
 
+export function findBareViewportHeights(source, file = "fixture.css") {
+  const masked = maskCss(source);
+  const lineAt = lineIndex(source);
+  const violations = [];
+
+  function inspectDeclaration(start, end, context) {
+    const statement = masked.slice(start, end);
+    const leading = statement.match(/^\s*/)[0].length;
+    const match = statement.slice(leading).match(/^([a-zA-Z-]+)\s*:\s*([\s\S]*?)\s*$/);
+    if (!match) return;
+    const property = match[1].toLowerCase();
+    if (!VIEWPORT_HEIGHT_PROPERTIES.has(property)) return;
+    const value = match[2].trim().replace(/\s+/g, " ");
+    // Strip valid var(--vh, 100vh/100dvh) fallbacks and keyboard-lift delta math (100dvh - var(--vh)).
+    const stripped = value
+      .replace(/\bvar\(\s*--vh\s*,\s*100d?vh\s*\)/gi, "var(--vh)")
+      .replace(/\b100d?vh\s*-\s*var\(\s*--vh(?:\s*,\s*100d?vh)?\s*\)/gi, "0px");
+    if (!/\b100d?vh\b/i.test(stripped)) return;
+    violations.push({
+      file,
+      line: lineAt(start + leading),
+      context: context.join(" > ") || "<root>",
+      property,
+      value,
+    });
+  }
+
+  function scanBlock(start, context, expectsClose) {
+    let statementStart = start;
+    let parentheses = 0;
+    let brackets = 0;
+    for (let i = start; i < masked.length; i++) {
+      const char = masked[i];
+      if (char === "\\") { i++; continue; }
+      if (char === "(") parentheses++;
+      else if (char === ")" && parentheses > 0) parentheses--;
+      else if (char === "[") brackets++;
+      else if (char === "]" && brackets > 0) brackets--;
+      if (parentheses !== 0 || brackets !== 0) continue;
+      if (char === "{") {
+        const prelude = masked.slice(statementStart, i).trim().replace(/\s+/g, " ");
+        const close = scanBlock(i + 1, [...context, prelude], true);
+        i = close;
+        statementStart = close + 1;
+        parentheses = 0;
+        brackets = 0;
+      } else if (char === ";") {
+        inspectDeclaration(statementStart, i, context);
+        statementStart = i + 1;
+      } else if (char === "}") {
+        if (!expectsClose) throw new Error(`${file}:${lineAt(i)}: unexpected closing brace`);
+        inspectDeclaration(statementStart, i, context);
+        return i;
+      }
+    }
+    inspectDeclaration(statementStart, masked.length, context);
+    return masked.length;
+  }
+
+  scanBlock(0, [], false);
+  return violations;
+}
+
 export function findDisallowedNativeSelects(source, file = "fixture.js") {
   if (NATIVE_SELECT_ALLOWLIST.has(file) || file === "web/app-pickers.js") return [];
   const violations = [];
@@ -287,18 +358,20 @@ export async function scanWebSelectGuards(root) {
   const entries = await readdir(directory, { withFileTypes: true });
   const paddingViolations = [];
   const nativeSelectViolations = [];
+  const bareViewportViolations = [];
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isFile()) continue;
     const file = `web/${entry.name}`;
     if (entry.name.endsWith(".css")) {
       const source = await readFile(path.join(directory, entry.name), "utf8");
       paddingViolations.push(...findClobberedSelectPadding(source, file));
+      bareViewportViolations.push(...findBareViewportHeights(source, file));
     } else if (entry.name.endsWith(".js") || entry.name.endsWith(".html")) {
       const source = await readFile(path.join(directory, entry.name), "utf8");
       nativeSelectViolations.push(...findDisallowedNativeSelects(source, file));
     }
   }
-  return { paddingViolations, nativeSelectViolations };
+  return { paddingViolations, nativeSelectViolations, bareViewportViolations };
 }
 
 export async function scanWebCss(root) {
@@ -328,7 +401,7 @@ async function main() {
   const violations = await scanWebCss(root);
   const baseline = JSON.parse(await readFile(path.join(root, "scripts/design-system-44px-baseline.json"), "utf8"));
   const additions = withoutBaseline(violations, baseline);
-  const { paddingViolations, nativeSelectViolations } = await scanWebSelectGuards(root);
+  const { paddingViolations, nativeSelectViolations, bareViewportViolations } = await scanWebSelectGuards(root);
   const { cssViolations, segViolations, inlineViolations } = await scanWebControlSizes(root);
   const exemptions = JSON.parse(await readFile(path.join(root, "scripts/design-system-control-size-exemptions.json"), "utf8"));
   const controlSizeAdditions = applyControlExemptions(cssViolations, exemptions);
@@ -362,6 +435,14 @@ async function main() {
       process.stderr.write(`${item.file}:${item.line}: ${item.property}: ${item.value} clips select[data-native] chevron (end padding must be >= ${SELECT_CHEVRON_MIN_PADDING_PX}px; ${item.context})\n`);
     }
     errors.push(`${paddingViolations.length} select[data-native] chevron padding violation(s)`);
+  }
+  if (bareViewportViolations.length > 0) {
+    for (const item of bareViewportViolations) {
+      process.stderr.write(
+        `${item.file}:${item.line}: [no-bare-100vh] ${item.property}: ${item.value} (${item.context}) ignores iOS keyboard visualViewport shrink — replace bare 100vh/100dvh with var(--vh, 100dvh) (see docs/pitfall/mobile.md)\n`,
+      );
+    }
+    errors.push(`${bareViewportViolations.length} bare 100vh/100dvh height declaration(s)`);
   }
   if (nativeSelectViolations.length > 0) {
     for (const item of nativeSelectViolations) {

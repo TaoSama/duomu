@@ -271,6 +271,7 @@ class BrowserGateTests(unittest.TestCase):
             check.execute({"build": True, "internal_duomu": False, "go_packages": [], "frontend": False}, "build")
         commands = [call.args[0] for call in run.call_args_list]
         self.assertIn(["go", "test", "-count=1", "./internal/testenv"], commands)
+        self.assertIn(["node", "scripts/check-public-comments.mjs"], commands)
 
     def test_another_chinese_font_is_named_locally_and_fails_in_ci(self):
         with (
