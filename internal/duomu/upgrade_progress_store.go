@@ -298,7 +298,7 @@ func (s *Server) unseenNodeConnStatus(machineID string, now time.Time) MachineCo
 // stateMachines returns local Hub + attached remote machines, plus unattached
 // paired working machines during the 15s Hub boot grace window (or while they
 // are in restarting/reconnecting), keeping fleet totals stable across Hub
-// restart (#t96686) without breaking deploy scripts on long-offline machines.
+// restart without breaking deploy scripts on long-offline machines.
 func (s *Server) stateMachines(now time.Time) []Machine {
 	if s == nil || s.herdr == nil {
 		return nil

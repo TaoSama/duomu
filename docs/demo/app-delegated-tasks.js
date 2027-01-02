@@ -72,7 +72,8 @@ duomuApp.register(function* (shared) {
   const rows = () => current?.data?.tasks || [];
   const active = () => rows().find((task) => task.id === selected);
   const exceptional = (task) => task.status === "blocked" || task.status === "failed";
-  const stamp = (value) => value ? new Date(value).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "";
+  const STAMP_TIME = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const stamp = (value) => value ? (typeof shared.hhmm === "function" ? (0, shared.hhmm)(value) : STAMP_TIME.format(new Date(value))) : "";
   const offline = () => current?.error === "offline";
   const size = (bytes) => bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`;
   function positionDetail() {

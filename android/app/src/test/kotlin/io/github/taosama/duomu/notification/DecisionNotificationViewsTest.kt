@@ -26,7 +26,7 @@ import java.time.Instant
  * - Decision notices expose up to 3 `distinctChoiceLabels` native actions with authentication;
  * - Session reply (`activeBlocked`) and anomaly fallback reminders carry 0 execution buttons;
  * - Lock-screen `publicVersion` uses label-first `待确认 1` / `待回复 1` / `异常 1`;
- * - Xiaomi omits `largeIcon` (fixed App icon per `#t23425`), vivo sets `ic_collie`.
+ * - Xiaomi omits `largeIcon` (keeps the fixed App icon), vivo sets `ic_collie`.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)

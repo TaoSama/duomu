@@ -6,7 +6,7 @@
    Scoped strictly to mobile breakpoints; desktop & unfolded foldable screens stay untouched.
    Compatible with both Workbench #wb-tabs and feat/web-mobile-5tab #mob-tabbar. */
 
-/* Strictly scoped to < 600px mobile viewports (#t88494: >= 600px unfolded
+/* Strictly scoped to < 600px mobile viewports (>= 600px unfolded
    foldables stay on baseline styling in both portrait and short landscape). */
 @media (max-width: 599.98px) {
   /* ── Android Material Design 3 Navigation Bar (default mobile & explicit Android) ── */

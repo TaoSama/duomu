@@ -3,7 +3,7 @@
 (() => {
   "use strict";
 
-  // Final selected footer connection status style (#t92067 / #t92077):
+  // Footer connection status display style:
   //   "split-count"  — explicitly split steady online vs restarting/updating count (amber transit suffix)
   //   "yellow-total" — keep active total, turn dot & text amber
   const FOOTER_CONN_STYLE = "split-count";

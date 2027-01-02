@@ -25,7 +25,7 @@ internal const val KEEPALIVE_CHANNEL = "collie_keepalive"
  *   and the two R4 actions (`打开 Duomu` / `看最新任务`).
  * - Each counter follows its own feed: fields without a fresh sample are omitted, idle is only
  *   inferred from a complete sample, and `待同步` remains for when no field is available.
- * - Obeys `#t23425`: omits `setLargeIcon` on Xiaomi so HyperOS renders the fixed App icon
+ * - Omits `setLargeIcon` on Xiaomi so HyperOS renders the fixed App icon
  *   (`ic_collie_badge`); attaches `setLargeIcon(ic_collie)` on vivo / other ROMs.
  */
 internal object KeepAliveNotificationViews {

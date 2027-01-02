@@ -5,6 +5,7 @@
   const CONCURRENCY = 3;
   const FRESH_MS = 30_000;
   const MEMORY_MS = 10 * 60_000;
+  const NEXT_TIMER_TIME = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const running = new Set(["starting", "working", "waiting", "compacting"]);
 
   function dayBounds(now) {
@@ -92,8 +93,7 @@
         add("auto:timers", tx("wb.figTimersLeft", "今天还有"), next.filter((at) => at >= from && at < end).length);
         add("auto:timers", tx("wb.figTimersOn", "启用中"), timers.filter((timer) => timer.enabled && !timer.paused).length);
         if (next[0] < end) {
-          add("auto:timers", tx("wb.figTimersNext", "下一项"),
-            new Date(next[0]).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }));
+          add("auto:timers", tx("wb.figTimersNext", "下一项"), NEXT_TIMER_TIME.format(new Date(next[0])));
         }
       }
       if (Array.isArray(memory?.files)) {

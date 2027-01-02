@@ -239,7 +239,7 @@ WantedBy=default.target
 		t.Fatalf("new unit missing upgraded DUOMU_DRILL_FLAG: %s", string(envData))
 	}
 
-	// CRITICAL ZERO-DISRUPTION GATE (#t61742): both mock herdr and mock worker MUST still be alive!
+	// CRITICAL ZERO-DISRUPTION GATE: both mock herdr and mock worker MUST still be alive after unit switch!
 	if err := syscall.Kill(herdrPID, 0); err != nil {
 		t.Fatalf("ZERO-DISRUPTION FAILED: mock herdr PID %d was killed during switch: %v", herdrPID, err)
 	}

@@ -996,7 +996,7 @@ test("R2 Item 4: point links recognize both #/collie?entry= and #/duomu?entry= a
   assert.match(htmlWithRoute, /<a href="#\/duomu\?entry=e78">新地址直通<\/a>/);
   assert.doesNotMatch(htmlWithRoute, /<a [^>]*>裸新地址<\/a>/);
 
-  // #t103396: empty href renders plain text without <a>, underline, clickability, or tabindex
+  // Empty href renders plain text without <a>, underline, clickability, or tabindex
   const htmlEmptyHref = bWithRoute.renderCard({
     ...baseOpts,
     view: {

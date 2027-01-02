@@ -260,9 +260,12 @@ duomuApp.register(function* (shared) {
   const silentAck = (e) => !!(shared.sup.quiet_chat && e.silent_ack && e.receipt?.state === "delivered");
   const receiptHTML = (e) => duomuDeliveryReceipts.line(e, shared.esc, shared.hhmm, receiptSession(e), silentAck(e));
   const receiptDialog = (0, shared.$)("#receipt-dialog");
-  const receiptDetailTime = (at) => new Date(at).toLocaleTimeString(undefined, {
-    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-  });
+  const receiptDetailTime = (() => {
+    const fmt = new Intl.DateTimeFormat(undefined, {
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+    });
+    return (at) => fmt.format(new Date(at));
+  })();
   const receiptActions = new Set();
   function receiptDetailSignature(entry) {
     const r = duomuDeliveryReceipts.active?.(entry)?.r || entry.receipt;

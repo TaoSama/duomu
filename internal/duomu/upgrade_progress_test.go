@@ -379,7 +379,7 @@ func TestUpgradeProgress_RestartTimeoutOldVersionReconnectAndRace(t *testing.T) 
 	wg.Wait()
 }
 
-// TestHubRestartBootGraceKeepsTotalStable verifies #t96686: right after Hub
+// TestHubRestartBootGraceKeepsTotalStable verifies that right after Hub
 // restarts, remote nodes trickle back in over ~6s, yet SSE state.machines,
 // /api/ha/status, and /api/version keep the full fleet total stable (showing
 // not-yet-reconnected nodes as reconnecting, keeping pre-existing skipped

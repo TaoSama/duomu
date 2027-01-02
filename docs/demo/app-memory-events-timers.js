@@ -625,12 +625,13 @@ duomuApp.register(function* (shared) {
   const kb = (n) => (n / 1024).toFixed(1) + " KB";
   const kbNum = (n) => (n / 1024).toFixed(1);
   const kbCap = (n) => (n % 1024 === 0 ? String(n / 1024) : (n / 1024).toFixed(1)) + " KB";
+  const EN_SHORT_DATE = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
   const dayTime = (t) => {
     const d = new Date(t), today = new Date().toDateString(), tmr = new Date(Date.now() + 864e5).toDateString();
     const hm = d.toTimeString().slice(0, 5);
     if (d.toDateString() === today) return globalThis.DuomuI18n?.t("mem.today", { hm }) ?? ("今天 " + hm);
     if (d.toDateString() === tmr) return globalThis.DuomuI18n?.t("mem.tomorrow", { hm }) ?? ("明天 " + hm);
-    if (globalThis.DuomuI18n?.isEn?.()) return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + " " + hm;
+    if (globalThis.DuomuI18n?.isEn?.()) return EN_SHORT_DATE.format(d) + " " + hm;
     return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
   };
   function memoryHTML(r) {

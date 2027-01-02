@@ -6,10 +6,9 @@ import (
 	"unicode/utf8"
 )
 
-// silent1210SubagentRunScreen is the real bottom of an Antigravity pane while
-// two parallel subagents are still running (silent-errors daily 2026-12-10,
-// #t39416 / decision e39415). The two "● Agent(...)" status rows and the
-// "esc to cancel … N subagent(s)" run footer must never become a 2-choice
+// silent1210SubagentRunScreen is the bottom of an Antigravity pane while two
+// parallel subagents are still running. The two "● Agent(...)" status rows and
+// the "esc to cancel … N subagent(s)" run footer must never become a 2-choice
 // BLOCKED dialog.
 const silent1210SubagentRunScreen = `>
 

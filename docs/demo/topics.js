@@ -18,6 +18,11 @@
   const RING = { doing: 0.55, ready: 0.3 };
   const CUE_MAX = 8;
   const SUMMARY_MAX = 64;
+  const runDateFmt = {};
+  const runDateFormatter = (en) => {
+    const key = en ? "en" : "zh";
+    return runDateFmt[key] || (runDateFmt[key] = new Intl.DateTimeFormat(en ? "en" : "zh-CN", { dateStyle: "medium" }));
+  };
 
   // The color a topic's name hashes to (the hub's FNV-1a), used as fallback
   // when no hub-persisted color is available.
@@ -501,8 +506,8 @@
       const at = showDates && validTime(e.at);
       if (at && at.toDateString() !== day) {
         day = at.toDateString();
-        const lang = globalThis.DuomuI18n?.isEn?.() ? "en" : "zh-CN";
-        html += `<time class="pt-run-date" datetime="${esc(e.at)}">${esc(at.toLocaleDateString(lang, { dateStyle: "medium" }))}</time>`;
+        const fmt = runDateFormatter(!!globalThis.DuomuI18n?.isEn?.());
+        html += `<time class="pt-run-date" datetime="${esc(e.at)}">${esc(fmt.format(at))}</time>`;
       }
       if (e.role === "event") {
         const toneCls = { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";

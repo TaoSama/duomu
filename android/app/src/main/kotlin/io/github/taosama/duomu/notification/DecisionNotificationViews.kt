@@ -15,7 +15,7 @@ import io.github.taosama.duomu.ui.Routes
  *   `setAuthenticationRequired(true)`, identical to the island card.
  * - Session reply (`activeBlocked`) and vivo 10s-window anomaly fallback notices carry zero
  *   execution buttons; tapping the card routes straight to `#/d/pane/<id>` or the task route.
- * - Obeys `#t23425`: omits `setLargeIcon` on Xiaomi so HyperOS displays the fixed App icon;
+ * - Omits `setLargeIcon` on Xiaomi so HyperOS displays the fixed App icon;
  *   attaches `setLargeIcon(ic_collie)` on vivo / other ROMs.
  */
 internal object DecisionNotificationViews {

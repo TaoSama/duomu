@@ -41,7 +41,7 @@
 }
 .mem-cite-pop-scroll {
   box-sizing: border-box;
-  max-height: calc(100vh - 24px);
+  max-height: calc(var(--vh, 100dvh) - 24px);
   padding: 10px 12px;
   overflow-y: auto;
   overscroll-behavior: contain;
