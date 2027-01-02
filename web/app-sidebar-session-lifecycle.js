@@ -84,6 +84,7 @@ duomuApp.register(function* (shared) {
     lastMarksSig = JSON.stringify(marks);
     marksVersion++;
     renderSessions();
+    return marks[key];
   }
   // Codex reads native pin back from state_5.sqlite; agy desktop combines
   // native annotation with hub marks; Claude and agy CLI store pin in hub marks.

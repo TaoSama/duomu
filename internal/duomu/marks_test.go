@@ -166,3 +166,70 @@ func TestMarksLegacyUnreadZeroUnreadAtNotOverwritten(t *testing.T) {
 		t.Fatalf("rename on legacy unread changed unread_at: got %+v", m)
 	}
 }
+
+func TestMarksArchiveVersionReturnedAndCheckedOnRollback(t *testing.T) {
+	db, err := openDB(filepath.Join(t.TempDir(), "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	s := &Server{sup: &Super{db: db}}
+	post := func(payload map[string]any, wantStatus int) map[string]*sessionMark {
+		t.Helper()
+		b, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		s.setMark(w, httptest.NewRequest(http.MethodPost, "/api/marks", bytes.NewReader(b)))
+		if w.Code != wantStatus {
+			t.Fatalf("POST /api/marks status %d, want %d: %s", w.Code, wantStatus, w.Body.String())
+		}
+		if wantStatus != http.StatusOK {
+			return nil
+		}
+		var resp struct {
+			Marks map[string]*sessionMark `json:"marks"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.Marks
+	}
+
+	key := "|codex|sess-ver"
+	m1 := post(map[string]any{"key": key, "collie_archived": true, "archive": map[string]string{"name": "First"}}, http.StatusOK)
+	v1 := m1[key].ArchiveVersion
+	if !m1[key].CollieArchived || v1 <= 0 {
+		t.Fatalf("first archive did not return positive archive_version: %+v", m1[key])
+	}
+
+	// Another device writes a newer archive mark, advancing the version.
+	m2 := post(map[string]any{"key": key, "collie_archived": true, "archive": map[string]string{"name": "Newer"}}, http.StatusOK)
+	v2 := m2[key].ArchiveVersion
+	if v2 <= v1 {
+		t.Fatalf("second archive version %d did not advance beyond %d", v2, v1)
+	}
+
+	// Rolling back the first write with stale expected_version must fail with 409 and preserve the newer mark.
+	post(map[string]any{"key": key, "collie_archived": false, "expected_version": v1}, http.StatusConflict)
+
+	w := httptest.NewRecorder()
+	s.listMarks(w, httptest.NewRequest(http.MethodGet, "/api/marks", nil))
+	var afterConflict struct {
+		Marks map[string]*sessionMark `json:"marks"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &afterConflict); err != nil {
+		t.Fatal(err)
+	}
+	if got := afterConflict.Marks[key]; got == nil || !got.CollieArchived || got.ArchiveVersion != v2 {
+		t.Fatalf("stale rollback altered newer mark: got %+v", got)
+	}
+
+	// Rolling back with the current expected_version succeeds and clears collie_archived.
+	m3 := post(map[string]any{"key": key, "collie_archived": false, "expected_version": v2}, http.StatusOK)
+	if got := m3[key]; got != nil && got.CollieArchived {
+		t.Fatalf("matching expected_version did not clear archive mark: %+v", got)
+	}
+}
