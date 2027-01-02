@@ -163,7 +163,11 @@ duomuApp.register(function* (shared) {
   function syncDraftSends(box) {
     if (typeof shared.syncApprovalContexts !== "function") return;
     for (const card of box.querySelectorAll("[data-draft-card]")) (0, shared.syncApprovalContexts)(card);
+    // Keep visibility across a replaced row until IntersectionObserver reports the new element.
+    const kept = new Set();
+    for (const card of visible) if (!card.isConnected) { kept.add(card.dataset.draftOpen); visible.delete(card); }
     for (const card of box.querySelectorAll("[data-draft-open]")) { // watched afresh: the view may have come since
+      if (kept.has(card.dataset.draftOpen)) visible.add(card);
       onScreen ||= new IntersectionObserver(noteOnScreen);
       onScreen.unobserve(card);
       onScreen.observe(card);
