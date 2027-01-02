@@ -1,0 +1,14 @@
+/ D I F F / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / / /
+diff --git a/demo.txt b/demo.txt
+index 7bba8c8..049ee8d 100644
+--- a/demo.txt
++++ b/demo.txt
+@@ -1,2 +1,2 @@
+ line 1
+-line 2
++line 2 changed
+~
+~
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────── 100% ─
+ ↑/↓ to scroll · pgup/pgdn to page · home/end to jump
+ q close

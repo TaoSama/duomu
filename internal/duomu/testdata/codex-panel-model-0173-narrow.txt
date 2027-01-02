@@ -1,0 +1,9 @@
+  Select Model and Effort
+
+
+› 1. Model Alpha (current)  Most capable and intuitive
+                            model.
+  2. Model Beta             Fast, go-to model for coding and
+                            everyday work.
+↓
+  enter select · esc back

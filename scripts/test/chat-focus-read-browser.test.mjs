@@ -51,16 +51,19 @@ for (const vp of VIEWPORTS) {
       const normal = await page.evaluate(() => {
         const viewer = document.querySelector("#v-duomu > .viewer");
         const cbtn = document.querySelector("#focus-composer-btn");
+        const composer = document.querySelector("#super-composer");
         const cr = cbtn.getBoundingClientRect();
         return {
           viewerH: viewer.getBoundingClientRect().height,
           btnW: Math.round(cr.width),
           btnH: Math.round(cr.height),
+          composerZ: getComputedStyle(composer).zIndex,
           overflowX: document.documentElement.scrollWidth - window.innerWidth,
         };
       });
       assert.equal(normal.btnW, 32, `${vp.name} collapse btn width`);
       assert.equal(normal.btnH, 32, `${vp.name} collapse btn height`);
+      assert.equal(normal.composerZ, "auto", `${vp.name} #super-composer stays z-index auto so #collie-rail and composer popups stack cleanly`);
       assert.ok(normal.overflowX <= 1, `${vp.name} normal overflowX=${normal.overflowX}`);
 
       // Scroll up mid-thread to verify scroll anchor stays put across enter + exit

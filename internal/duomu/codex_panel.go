@@ -37,11 +37,13 @@ var (
 	codexPanelPollStep = 100 * time.Millisecond
 
 	codexResumeEnterRe             = regexp.MustCompile(`\benter\s+(?:to\s+)?resume\b`)
-	codexResumeHintRe              = regexp.MustCompile(`\b(?:esc\s+(?:to\s+)?(?:exit|new)|ctrl\+c\s+(?:exit|quit)|tab\s+focus)\b|↑/↓\s+browse`)
-	codexPanelCloseFooterRe        = regexp.MustCompile(`(?:\bpress\s+esc\s+to\s+(?:close|go\s+back|dismiss)\.?$|(?:^|[;·•|,/]\s*|\bor\s+|\s{2,})esc\s+(?:to\s+)?close\.?$|^press\s+enter\s+to\s+confirm\s+or\s+esc\s+to\s+go\s+back\.?$|^enter\s+select\s*[·•]\s*esc\s+back\.?$)`)
+	codexResumeHintRe              = regexp.MustCompile(`\b(?:esc\s+(?:to\s+)?(?:exit|new)|(?:ctrl\+c|\^c)\s+(?:exit|quit)|tab\s+focus)\b|↑/↓\s+browse`)
+	codexModalEscTailRe            = regexp.MustCompile(`(?:^|[\s;·•|,/]|\bor\s+)esc\s+(?:to\s+)?(?:(?:go\s+)?back|close|dismiss|cancel)\.?$`)
+	codexKeyHintLeadRe             = regexp.MustCompile(`^(?:press\s+|enter\b|esc\b|space\b|tab\b|left/right\b|←/→|↑/↓|ctrl\+|\^[a-z]\b|s\s+session\b|q\s+(?:to\s+)?(?:quit|close)\b)`)
+	codexBareEscFooterRe           = regexp.MustCompile(`^esc\s+(?:to\s+)?(?:(?:go\s+)?back|close|dismiss)\.?$`)
 	codexPanelExperimentalFooterRe = regexp.MustCompile(`^press\s+space\s+to\s+select\s+or\s+enter\s+to\s+save\s+for\s+next\s+conversation\.?$`)
-	codexPagerScrollRe             = regexp.MustCompile(`↑/↓\s+to\s+scroll\b.*(?:\bpgup/pgdn\s+to\s+page\b|\bhome/end\s+to\s+jump\b)`)
-	codexPagerQuitRe               = regexp.MustCompile(`^q\s+to\s+quit(?:\s*[·•]\s*esc\s+(?:to\s+)?(?:close|quit))?\.?$`)
+	codexPagerScrollRe             = regexp.MustCompile(`↑/↓\s+(?:to\s+)?scroll\b.*(?:\bpgup/pgdn\s+(?:to\s+)?page\b|\bhome/end\s+(?:to\s+)?jump\b)`)
+	codexPagerQuitRe               = regexp.MustCompile(`^q\s+(?:to\s+)?(?:quit|close)(?:\s*[·•]\s*esc\s+(?:to\s+)?(?:close|quit|back))?\.?$`)
 	codexRuleLineRe                = regexp.MustCompile(`^[─━═\-]+(?:\s+[\d /·%]+)?\s*[─━═\-]*$`)
 	codexStatusFooterRe            = regexp.MustCompile(`(?i)(?:context\s+\d+%\s+used|\?\s+for\s+shortcuts|shift\+tab\s+to\s+cycle|esc\s+to\s+interrupt)`)
 )
@@ -127,8 +129,9 @@ func detectCodexPanel(screen string) (codexPanelKind, string) {
 	footer := strings.ToLower(strings.Join(footerLines, "\n"))
 	footerFlat := strings.ToLower(strings.Join(footerLines, " "))
 	for _, marker := range []string{
-		"esc to interrupt", "esc to cancel", "esc cancel", "esc skip", "esc to skip",
-		"esc to edit", "esc/← to edit", "enter submit", "main prompt", "⌃] skip",
+		"esc to interrupt", "esc to cancel", "esc skip", "esc to skip",
+		"esc to edit", "esc/← to edit", "esc use session",
+		"main prompt", "⌃] skip", "^] skip",
 		"? for shortcuts", "customize shortcuts with /keymap",
 	} {
 		if strings.Contains(footer, marker) {
@@ -203,8 +206,59 @@ func hasTrimmedPrefix(lines []string, prefix string) bool {
 	return false
 }
 
+func isCodexModalFooterLine(s string) bool {
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" || len(s) > 120 || strings.ContainsAny(s, `"'?:`) {
+		return false
+	}
+	if codexPanelExperimentalFooterRe.MatchString(s) || codexBareEscFooterRe.MatchString(s) {
+		return true
+	}
+	if !codexModalEscTailRe.MatchString(s) || !codexKeyHintLeadRe.MatchString(s) {
+		return false
+	}
+	return strings.HasPrefix(s, "press ") ||
+		strings.ContainsAny(s, "·•;|") ||
+		strings.Contains(s, "  ")
+}
+
+func looksLikeUnknownCodexPanel(panelLines []string, last, footerFlat string, hasPagerFooter bool) bool {
+	for _, l := range panelLines {
+		if strings.HasSuffix(l, "?") {
+			return false
+		}
+	}
+	if hasPagerFooter {
+		return true
+	}
+	if len(panelLines) < 2 {
+		return false
+	}
+	prev := panelLines[len(panelLines)-2]
+	if strings.HasPrefix(prev, "• ") {
+		return false
+	}
+	multiKeyFooter := strings.ContainsAny(footerFlat, "·•;") ||
+		strings.HasPrefix(footerFlat, "press enter") ||
+		strings.HasPrefix(footerFlat, "press space") ||
+		strings.HasPrefix(last, "press enter") ||
+		strings.HasPrefix(last, "press space")
+	if multiKeyFooter {
+		return true
+	}
+	for _, l := range panelLines[:len(panelLines)-1] {
+		low := strings.ToLower(l)
+		if strings.HasPrefix(l, "› ") || strings.HasPrefix(l, "▌") ||
+			strings.HasPrefix(l, "[x] ") || strings.HasPrefix(l, "[ ] ") || strings.HasPrefix(l, "[-] ") ||
+			low == "no matches" || strings.HasPrefix(low, "type to search") || strings.HasPrefix(low, "type to filter") {
+			return true
+		}
+	}
+	return false
+}
+
 func classifyCodexPanel(last string, footerLines []string, footerFlat, visible string, panelLines []string, panelLow string) (codexPanelKind, string) {
-	hasCloseFooter := codexPanelCloseFooterRe.MatchString(last) || codexPanelCloseFooterRe.MatchString(footerFlat)
+	hasCloseFooter := isCodexModalFooterLine(last) || isCodexModalFooterLine(footerFlat)
 	hasExpFooter := codexPanelExperimentalFooterRe.MatchString(last) || codexPanelExperimentalFooterRe.MatchString(footerFlat)
 	hasPagerFooter := len(footerLines) >= 2 &&
 		codexPagerScrollRe.MatchString(strings.ToLower(footerLines[len(footerLines)-2])) &&
@@ -228,6 +282,9 @@ func classifyCodexPanel(last string, footerLines []string, footerFlat, visible s
 				return codexPanelManual, ""
 			}
 		}
+		if hasTrimmedLine(panelLines, "rename thread") || hasTrimmedLine(panelLines, "name thread") {
+			return codexPanelManual, "/rename"
+		}
 		if (hasTrimmedLine(panelLines, "how was this?") && strings.Contains(panelLow, "safety check")) ||
 			(hasTrimmedLine(panelLines, "upload logs?") && strings.Contains(panelLow, "codex-logs.log")) {
 			return codexPanelManual, "/feedback"
@@ -236,7 +293,8 @@ func classifyCodexPanel(last string, footerLines []string, footerFlat, visible s
 			return codexPanelManual, "/statusline"
 		}
 		if (hasTrimmedLine(panelLines, "edit shortcut") && strings.Contains(footerFlat, "enter select") && strings.Contains(footerFlat, "esc back")) ||
-			(hasTrimmedLine(panelLines, "all configurable shortcuts.") && strings.Contains(footerFlat, "enter edit shortcut")) {
+			hasTrimmedLine(panelLines, "all configurable shortcuts.") ||
+			strings.Contains(footerFlat, "enter edit shortcut") {
 			return codexPanelManual, "/keymap"
 		}
 		if hasTrimmedLine(panelLines, "select syntax theme") ||
@@ -246,14 +304,15 @@ func classifyCodexPanel(last string, footerLines []string, footerFlat, visible s
 		if hasTrimmedPrefix(panelLines, "select reasoning level for ") {
 			return codexPanelManual, "/model"
 		}
-		if hasTrimmedLine(panelLines, "turn hooks on or off. your changes are saved automatically.") &&
-			strings.Contains(footerFlat, "press esc to go back") {
+		if hasTrimmedLine(panelLines, "turn hooks on or off. your changes are saved automatically.") {
 			return codexPanelManual, "/hooks"
 		}
-		if hasTrimmedLine(panelLines, "browse plugins from available marketplaces.") {
+		if hasTrimmedLine(panelLines, "browse plugins from available marketplaces.") ||
+			(hasTrimmedLine(panelLines, "plugins") && strings.Contains(panelLow, "available plugins")) {
 			return codexPanelManual, "/plugins"
 		}
-		if hasTrimmedLine(panelLines, "enable/disable skills") && hasTrimmedLine(panelLines, "turn skills on or off.") {
+		if (hasTrimmedLine(panelLines, "enable/disable skills") && hasTrimmedLine(panelLines, "turn skills on or off.")) ||
+			(hasTrimmedLine(panelLines, "skills") && hasTrimmedLine(panelLines, "choose an action") && strings.Contains(panelLow, "enable/disable skills")) {
 			return codexPanelManual, "/skills"
 		}
 		if hasTrimmedLine(panelLines, "select a review preset") {
@@ -275,8 +334,7 @@ func classifyCodexPanel(last string, footerLines []string, footerFlat, visible s
 			}
 		}
 		if hasTrimmedLine(panelLines, "hooks") &&
-			hasTrimmedPrefix(panelLines, "lifecycle hooks from config") &&
-			strings.Contains(footerFlat, "press enter to view hooks; esc to close") {
+			hasTrimmedPrefix(panelLines, "lifecycle hooks from config") {
 			return codexPanelClosable, "/hooks"
 		}
 		if hasTrimmedLine(panelLines, "select model and effort") {
@@ -285,6 +343,11 @@ func classifyCodexPanel(last string, footerLines []string, footerFlat, visible s
 		if hasTrimmedLine(panelLines, "update model permissions") {
 			return codexPanelClosable, "/permissions"
 		}
+	}
+	// Screen clearly looks like a modal panel but is not recognised: refuse
+	// without pressing Esc so a message is never typed into an open panel.
+	if looksLikeUnknownCodexPanel(panelLines, last, footerFlat, hasPagerFooter) {
+		return codexPanelManual, ""
 	}
 	return codexPanelNone, ""
 }
@@ -395,7 +458,11 @@ func (h *Herdr) guardCodexScreen(ctx context.Context, pane string, before prompt
 	}
 
 	prev := normalizeCodexPanelScreen(screen)
-	if err := h.SendKeys(ctx, pane, "esc"); err != nil {
+	closeKey := "esc"
+	if panel == "/diff" {
+		closeKey = "q"
+	}
+	if err := h.SendKeys(ctx, pane, closeKey); err != nil {
 		return before, screen, false, err
 	}
 	next, nextScreen, ok := h.rereadAfterCodexEsc(ctx, pane, prev)

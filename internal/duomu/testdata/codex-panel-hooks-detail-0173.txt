@@ -1,0 +1,12 @@
+  >_ OpenAI Codex (v0.173.0)
+     /tmp/example-workspace
+  permissions: YOLO mode
+
+
+  PreToolUse hooks
+  Turn hooks on or off. Your changes are saved automatically.
+  No hooks installed for this event.
+
+
+
+  esc back
