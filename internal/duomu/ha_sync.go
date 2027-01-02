@@ -1327,6 +1327,11 @@ func (m *haManager) promoteLocalLocked(epoch uint64, action, holderName, holderU
 		m.mu.Unlock()
 		return cur, errHANotStandby
 	}
+	if m.bootLoadErr != "" {
+		msg := m.bootLoadErr
+		m.mu.Unlock()
+		return HALease{}, fmt.Errorf("%w: %s", errHABootLoadFailed, msg)
+	}
 
 	snapPath := m.standbySnapPath
 	snapSHA := m.standbySnapSHA

@@ -258,7 +258,7 @@ func (st *extStore) markConvReadIfCurrent(id string, ifCurrent *inboxReadPositio
 		}
 	}
 	c.markRead()
-	if err := putInboxConv(st.db, &c); err != nil {
+	if err := st.putConvTxLocked(st.db, &c); err != nil {
 		log.Printf("ext: save conversation: %v", err)
 		return markReadPlan{conv: before}, false, err
 	}

@@ -79,7 +79,9 @@ type haSwitchState struct {
 	Latest bool   `json:"latest,omitempty"`
 	Hub    string `json:"hub,omitempty"` // which one it is, see identity
 	// Only with a vote: why it could not take over by itself, see blockedLocked.
-	Blocked string `json:"blocked,omitempty"`
+	Blocked       string   `json:"blocked,omitempty"`
+	BootLoadError string   `json:"boot_load_error,omitempty"`
+	Warnings      []string `json:"warnings,omitempty"`
 }
 
 // HABootWait is why a primary does not take writes since its restart.
@@ -153,7 +155,15 @@ func (m *haManager) claimSwitch(primary haClaimRequest) (haSwitchState, error) {
 		return haSwitchState{}, fmt.Errorf("save the state: %w", err)
 	}
 	m.claim = haClaim{randomToken(), m.clock()}
-	return haSwitchState{ID: m.claim.id, Role: m.role, Epoch: m.cfg.Lease.Epoch, Latest: m.hasLatestLocked(), Hub: self.ID}, nil
+	return haSwitchState{
+		ID:            m.claim.id,
+		Role:          m.role,
+		Epoch:         m.cfg.Lease.Epoch,
+		Latest:        m.hasLatestLocked(),
+		Hub:           self.ID,
+		BootLoadError: m.bootLoadErr,
+		Warnings:      append([]string(nil), m.loadWarnings...),
+	}, nil
 }
 
 func (m *haManager) hasLatestLocked() bool {

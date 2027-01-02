@@ -164,7 +164,19 @@ type extRun struct {
 }
 
 func newExtHost(s *Server, sp *Super, home string) *extHost {
-	store := newExtStore(sp.db)
+	h, _, err := newExtHostChecked(s, sp, home)
+	if err != nil {
+		log.Printf("ext: init host: %v", err)
+		return nil
+	}
+	return h
+}
+
+func newExtHostChecked(s *Server, sp *Super, home string) (*extHost, []string, error) {
+	store, warnings, err := newExtStoreChecked(sp.db)
+	if err != nil {
+		return nil, nil, err
+	}
 	h := &extHost{s: s, sp: sp, home: home, store: store, departments: larkDepartments{started: time.Now()},
 		cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}, runs: map[string]*extRun{},
 		drafts: map[string]*inboxDraft{}, autoWake: make(chan struct{}, 1), alertWake: make(chan struct{}, 1),
@@ -226,8 +238,10 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 	h.loadWechatAvatarLocked()
 	h.smallModel = newSmallModelHost(h)
 	h.adoptFooterColor()
-	h.recoverActionEchoHolds()
-	return h
+	if err := h.recoverActionEchoHolds(); err != nil {
+		return nil, warnings, err
+	}
+	return h, warnings, nil
 }
 
 // reloadFromDB stops all active extension runs and reloads extension settings
@@ -297,7 +311,9 @@ func (h *extHost) reloadFromDB(sp *Super) {
 	}
 	h.adoptFooterColor()
 	h.stopActionEchoTimers()
-	h.recoverActionEchoHolds()
+	if err := h.recoverActionEchoHolds(); err != nil {
+		log.Printf("ext: reload action echo holds: %v", err)
+	}
 }
 
 // Run starts the enabled extensions and keeps their housekeeping going.

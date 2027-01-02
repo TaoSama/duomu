@@ -202,6 +202,9 @@ func (m *haManager) takeWritesAgain(ctx context.Context, claim string, standby W
 // unchanged and change are called under m.mu, right before and in the change.
 // With until it has to be done by that time on m.clock.
 func (m *haManager) startWriting(ctx context.Context, epoch uint64, reason string, until time.Duration, unchanged func() error, change func(epoch uint64)) (uint64, error) {
+	if msg := m.bootLoadError(); msg != "" {
+		return 0, fmt.Errorf("%w: %s", errHABootLoadFailed, msg)
+	}
 	if reason == haLeaseRollback {
 		if err := m.restoreRouterBase(); err != nil {
 			log.Printf("ha: restore the Router checkpoint: %v", err) // memory stays read-only until it is verified

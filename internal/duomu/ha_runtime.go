@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -71,6 +73,16 @@ func (s *Server) haLeaseGate(next http.Handler) http.Handler {
 			s.ha.fenceIfLeaseExpired()
 			st := s.ha.Status()
 			s.ha.markNotWriting(w, r)
+			if st.BootLoadError != "" {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+					"error":           "database failed to load cleanly at startup; writes are disabled: " + st.BootLoadError,
+					"code":            "ha_boot_load_failed",
+					"boot_load_error": st.BootLoadError,
+					"role":            st.Role,
+					"lease":           st.Lease,
+				})
+				return
+			}
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"error": "hub is fenced or in standby mode; writes are only accepted on the active primary",
 				"code":  "ha_fenced",
@@ -211,7 +223,8 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 	// is left behind with its database: closing that ends all but a transaction
 	// already open, which goes on in the replaced file. The new Super indexes
 	// whatever its own database still lacks.
-	if !s.currentSuper().searchBackfillIdle() {
+	backfillIdle := s.currentSuper().searchBackfillIdle()
+	if !backfillIdle {
 		log.Printf("search: the backfill of the old database did not stop in time; going on without it")
 	}
 	s.haWriteMu.Lock()
@@ -246,6 +259,71 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		}
 	}
 
+	// Ensure the pre-swap backup directory is safe before touching the live DB.
+	if _, err := ensureNoSymlinkSubdir(realDir, haPrevDBDir); err != nil {
+		return fmt.Errorf("prepare pre-swap database directory: %w", err)
+	}
+
+	// Close any lingering live-copy read transaction so TRUNCATE checkpointing
+	// is not blocked by our own reader (keep liveFile until SQLite closes).
+	s.ha.closeLive("")
+
+	dbPath := filepath.Join(realDir, "herd.db")
+	var (
+		preSwapPrevDir    string
+		preSwapBackupPath string
+		swapCommitted     bool
+		loadWarnings      []string
+	)
+	defer func() {
+		if !swapCommitted && preSwapBackupPath != "" {
+			_ = os.Remove(preSwapBackupPath)
+		}
+	}()
+
+	// Pre-verify candidate DB tables BEFORE checkpointing/closing or touching
+	// the live herd.db so a bad copy can never replace a good one.
+	if _, err := verifyInstallableDB(ctx, snapPath); err != nil {
+		return fmt.Errorf("verify candidate herd.db before install: %w", err)
+	}
+
+	var preSwapDB *sql.DB
+	if s.sup != nil && s.sup.db != nil {
+		preSwapDB = s.sup.db
+	} else {
+		s.ha.mu.RLock()
+		preSwapDB = s.ha.db
+		s.ha.mu.RUnlock()
+	}
+	requirePreSwapDB := preSwapDB != nil
+	if requirePreSwapDB {
+		fi, statErr := os.Lstat(dbPath)
+		if statErr != nil {
+			return fmt.Errorf("pre-swap herd.db unavailable: %w", statErr)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 || !fi.Mode().IsRegular() {
+			return fmt.Errorf("refusing non-regular pre-swap database %q", dbPath)
+		}
+	}
+	if !backfillIdle {
+		vCtx, vCancel := context.WithTimeout(ctx, 10*time.Second)
+		preSwapPrevDir, preSwapBackupPath, err = preservePreSwapDBVacuum(vCtx, realDir, dbPath, requirePreSwapDB)
+		vCancel()
+		if err != nil {
+			return fmt.Errorf("preserve pre-swap herd.db: %w", err)
+		}
+	} else if preSwapDB != nil {
+		cpCtx, cpCancel := context.WithTimeout(ctx, 10*time.Second)
+		res, cpErr := walCheckpointCtx(cpCtx, preSwapDB, "TRUNCATE")
+		cpCancel()
+		if cpErr != nil {
+			return fmt.Errorf("checkpoint pre-swap herd.db: %w", cpErr)
+		}
+		if res.Busy != 0 || res.Checkpointed < res.Log {
+			return fmt.Errorf("checkpoint pre-swap herd.db incomplete (busy=%d log=%d checkpointed=%d)", res.Busy, res.Log, res.Checkpointed)
+		}
+	}
+
 	// Both directions are fenced until the tree and DB have been installed.
 	// Keep the old DB usable if the directory cannot be published.
 	if router.data != nil {
@@ -275,11 +353,46 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		_ = oldHADB.Close()
 		closedDBs[oldHADB] = true
 	}
-	dbPath := filepath.Join(realDir, "herd.db")
-	_ = os.Remove(dbPath + "-wal")
-	_ = os.Remove(dbPath + "-shm")
 
 	s.ha.releaseLiveFile()
+	commitSwapDB := func(src, dst string) error {
+		prevDir, backupPath := preSwapPrevDir, preSwapBackupPath
+		if backupPath == "" {
+			var preserveErr error
+			prevDir, backupPath, preserveErr = preservePreSwapDB(realDir, dst, src, requirePreSwapDB)
+			if preserveErr != nil {
+				return fmt.Errorf("preserve pre-swap herd.db: %w", preserveErr)
+			}
+		} else {
+			oldFI, statErr := os.Lstat(dst)
+			if statErr == nil {
+				newFI, newErr := os.Lstat(src)
+				if newErr != nil {
+					return newErr
+				}
+				if os.SameFile(oldFI, newFI) {
+					return errors.New("incoming snapshot shares inode with live herd.db")
+				}
+			} else if os.IsNotExist(statErr) && requirePreSwapDB {
+				return fmt.Errorf("pre-swap database %q is missing: %w", dst, statErr)
+			} else if !os.IsNotExist(statErr) {
+				return statErr
+			}
+		}
+		_ = os.Remove(dst + "-wal")
+		_ = os.Remove(dst + "-shm")
+		if err := os.Rename(src, dst); err != nil {
+			if backupPath != "" && preSwapBackupPath == "" {
+				_ = os.Remove(backupPath)
+			}
+			return err
+		}
+		swapCommitted = true
+		if prevDir != "" {
+			prunePreSwapDBs(prevDir, haPrevDBKeep)
+		}
+		return nil
+	}
 	h := sha256.New()
 	// Never keep a raw descriptor across SQLite's reopen. On the move
 	// path it would refer to the live inode and close would drop its locks.
@@ -288,11 +401,13 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		if err != nil {
 			return fmt.Errorf("open snapshot: %w", err)
 		}
-		return errors.Join(writeAtomicWithCommitReader(realDir, "herd.db", io.TeeReader(f, h), 0o600, finish, os.Rename), f.Close())
+		return errors.Join(writeAtomicWithCommitReader(realDir, "herd.db", io.TeeReader(f, h), 0o600, finish, commitSwapDB), f.Close())
 	}
 	if checked && known.disposable {
 		wantSHA = "" // nothing is copied that could differ
-		install = func(finish func(string) error) error { return moveNoSymlink(snapPath, dbPath, finish) }
+		install = func(finish func(string) error) error {
+			return moveNoSymlinkWithCommit(snapPath, dbPath, finish, commitSwapDB)
+		}
 	}
 	if err := install(func(tmpPath string) error {
 		if wantSHA != "" {
@@ -308,12 +423,17 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 			}
 		}
 		if router.data != nil {
-			return router.unpackDB(ctx, tmpPath)
+			if err := router.unpackDB(ctx, tmpPath); err != nil {
+				return err
+			}
 		}
-		return nil
+		var verifyErr error
+		loadWarnings, verifyErr = verifyInstallableDB(ctx, tmpPath)
+		return verifyErr
 	}); err != nil {
 		return fmt.Errorf("install restored herd.db: %w", err)
 	}
+	s.ha.setLoadWarnings(loadWarnings)
 	watch.lap("check_copy")
 	defer watch.lap("load")
 
@@ -442,13 +562,296 @@ func writeAtomicWithCommit(dir, finalName string, data []byte, perm os.FileMode,
 const haAtomicTempPrefix = ".tmp-ha-"
 
 func moveNoSymlink(from, to string, finish func(string) error) error {
+	return moveNoSymlinkWithCommit(from, to, finish, os.Rename)
+}
+
+func moveNoSymlinkWithCommit(from, to string, finish func(string) error, commit func(string, string) error) error {
 	if err := finish(from); err != nil {
 		return err
 	}
 	if fi, err := os.Lstat(to); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return fmt.Errorf("refusing symlink destination %q", to)
 	}
-	return os.Rename(from, to)
+	return commit(from, to)
+}
+
+const (
+	haPrevDBDir  = "ha-prev-db"
+	haPrevDBKeep = 3
+)
+
+// verifyInstallableDB opens a candidate herd.db read-only before it replaces
+// the live database and checks that startup tables (core Super tables, timers,
+// ext_convs, and ext_action_echo_holds) are queryable and scannable. Single-row
+// JSON decode failures in ext_convs are returned as warnings (quarantined on
+// load) rather than fatal errors.
+func verifyInstallableDB(ctx context.Context, dbPath string) ([]string, error) {
+	dsn, err := sqliteFileDSN(dbPath, "mode=ro&_pragma=busy_timeout(2000)")
+	if err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+
+	// Verify core Super & extension tables are readable.
+	for _, q := range []string{
+		`SELECT k, v FROM kv LIMIT 1`,
+		`SELECT data FROM triggers LIMIT 1`,
+		`SELECT data FROM entries LIMIT 1`,
+		`SELECT data FROM threads LIMIT 1`,
+		`SELECT data FROM workers LIMIT 1`,
+		`SELECT data FROM task_followups LIMIT 1`,
+		`SELECT ref FROM ext_outbox LIMIT 1`,
+		`SELECT id FROM inbox_drafts LIMIT 1`,
+	} {
+		rows, err := db.QueryContext(ctx, q)
+		if err != nil {
+			return nil, fmt.Errorf("verify table (%s): %w", q, err)
+		}
+		if rows.Next() {
+			cols, _ := rows.Columns()
+			dest := make([]any, len(cols))
+			for i := range dest {
+				var raw any
+				dest[i] = &raw
+			}
+			if err := rows.Scan(dest...); err != nil {
+				_ = rows.Close()
+				return nil, fmt.Errorf("scan table (%s): %w", q, err)
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("iterate table (%s): %w", q, err)
+		}
+		_ = rows.Close()
+	}
+
+	// Strict timers check matches Super startup behavior.
+	if err := loadTimersStrict(db, func(*Timer) {}); err != nil {
+		return nil, fmt.Errorf("verify timers: %w", err)
+	}
+
+	// Verify ext_convs query/scan and collect single-row decode warnings.
+	rows, err := db.QueryContext(ctx, `SELECT id, data FROM ext_convs`)
+	if err != nil {
+		return nil, fmt.Errorf("verify ext_convs: %w", err)
+	}
+	var warnings []string
+	for rows.Next() {
+		var id, data string
+		if err := rows.Scan(&id, &data); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("scan ext_convs: %w", err)
+		}
+		var c InboxConv
+		if err := json.Unmarshal([]byte(data), &c); err != nil {
+			warnings = append(warnings, "ext_convs:"+id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, fmt.Errorf("iterate ext_convs: %w", err)
+	}
+	_ = rows.Close()
+
+	// Verify ext_action_echo_holds query/scan.
+	holdRows, err := db.QueryContext(ctx, `SELECT id, data FROM ext_action_echo_holds ORDER BY rowid`)
+	if err != nil {
+		return nil, fmt.Errorf("verify ext_action_echo_holds: %w", err)
+	}
+	for holdRows.Next() {
+		var id, data string
+		if err := holdRows.Scan(&id, &data); err != nil {
+			_ = holdRows.Close()
+			return nil, fmt.Errorf("scan ext_action_echo_holds: %w", err)
+		}
+	}
+	if err := holdRows.Err(); err != nil {
+		_ = holdRows.Close()
+		return nil, fmt.Errorf("iterate ext_action_echo_holds: %w", err)
+	}
+	_ = holdRows.Close()
+
+	return warnings, nil
+}
+
+// preservePreSwapDB keeps the checkpointed, closed pre-swap herd.db under
+// <realDir>/ha-prev-db/ before the incoming snapshot replaces herd.db on a new
+// inode. It hardlinks when possible (O(1), same permissions) and falls back to
+// an atomic copy preserving permissions if hardlinking is unsupported.
+func preservePreSwapDB(realDir, dbPath, incomingPath string, requireExisting bool) (prevDir, backupPath string, err error) {
+	oldFI, err := os.Lstat(dbPath)
+	if os.IsNotExist(err) {
+		if requireExisting {
+			return "", "", fmt.Errorf("pre-swap database %q is missing: %w", dbPath, err)
+		}
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if oldFI.Mode()&os.ModeSymlink != 0 || !oldFI.Mode().IsRegular() {
+		return "", "", fmt.Errorf("refusing non-regular pre-swap database %q", dbPath)
+	}
+	newFI, err := os.Lstat(incomingPath)
+	if err != nil {
+		return "", "", err
+	}
+	if os.SameFile(oldFI, newFI) {
+		return "", "", errors.New("incoming snapshot shares inode with live herd.db")
+	}
+	if walFI, err := os.Lstat(dbPath + "-wal"); err == nil {
+		if walFI.Size() > 0 {
+			return "", "", fmt.Errorf("pre-swap herd.db-wal still has %d bytes after checkpoint", walFI.Size())
+		}
+	} else if !os.IsNotExist(err) {
+		return "", "", err
+	}
+	prevDir, err = ensureNoSymlinkSubdir(realDir, haPrevDBDir)
+	if err != nil {
+		return "", "", err
+	}
+	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
+	name := "herd-" + stamp + ".db"
+	backupPath = filepath.Join(prevDir, name)
+	for seq := 1; ; seq++ {
+		_, statErr := os.Lstat(backupPath)
+		if os.IsNotExist(statErr) {
+			break
+		}
+		if statErr != nil {
+			return "", "", statErr
+		}
+		name = fmt.Sprintf("herd-%s-%d.db", stamp, seq)
+		backupPath = filepath.Join(prevDir, name)
+	}
+	if linkErr := os.Link(dbPath, backupPath); linkErr != nil {
+		f, openErr := os.Open(dbPath)
+		if openErr != nil {
+			return "", "", errors.Join(linkErr, openErr)
+		}
+		copyErr := errors.Join(writeAtomicWithCommitReader(prevDir, name, f, oldFI.Mode().Perm(), nil, os.Rename), f.Close())
+		if copyErr != nil {
+			return "", "", errors.Join(linkErr, copyErr)
+		}
+	}
+	return prevDir, backupPath, nil
+}
+
+// preservePreSwapDBVacuum creates a self-contained copy of dbPath under
+// <realDir>/ha-prev-db/ via SQLite VACUUM INTO on a separate connection when
+// a background search backfill still holds the live connection.
+func preservePreSwapDBVacuum(ctx context.Context, realDir, dbPath string, requireExisting bool) (prevDir, backupPath string, err error) {
+	oldFI, err := os.Lstat(dbPath)
+	if os.IsNotExist(err) {
+		if requireExisting {
+			return "", "", fmt.Errorf("pre-swap database %q is missing: %w", dbPath, err)
+		}
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", err
+	}
+	if oldFI.Mode()&os.ModeSymlink != 0 || !oldFI.Mode().IsRegular() {
+		return "", "", fmt.Errorf("refusing non-regular pre-swap database %q", dbPath)
+	}
+	prevDir, err = ensureNoSymlinkSubdir(realDir, haPrevDBDir)
+	if err != nil {
+		return "", "", err
+	}
+	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
+	name := "herd-" + stamp + ".db"
+	backupPath = filepath.Join(prevDir, name)
+	for seq := 1; ; seq++ {
+		_, statErr := os.Lstat(backupPath)
+		if os.IsNotExist(statErr) {
+			break
+		}
+		if statErr != nil {
+			return "", "", statErr
+		}
+		name = fmt.Sprintf("herd-%s-%d.db", stamp, seq)
+		backupPath = filepath.Join(prevDir, name)
+	}
+	tmpPath := filepath.Join(prevDir, haAtomicTempPrefix+"vacuum-"+randomToken()+".db")
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	dsn, err := sqliteFileDSN(dbPath, "_pragma=busy_timeout(2000)")
+	if err != nil {
+		return "", "", err
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return "", "", err
+	}
+	db.SetMaxOpenConns(1)
+	_, execErr := db.ExecContext(ctx, "VACUUM INTO ?", tmpPath)
+	closeErr := db.Close()
+	if execErr != nil {
+		return "", "", errors.Join(execErr, closeErr)
+	}
+	if closeErr != nil {
+		return "", "", closeErr
+	}
+	if err := os.Chmod(tmpPath, oldFI.Mode().Perm()); err != nil {
+		return "", "", err
+	}
+	if f, openErr := os.Open(tmpPath); openErr == nil {
+		syncErr := f.Sync()
+		cErr := f.Close()
+		if err := errors.Join(syncErr, cErr); err != nil {
+			return "", "", err
+		}
+	} else {
+		return "", "", openErr
+	}
+	if err := os.Rename(tmpPath, backupPath); err != nil {
+		return "", "", err
+	}
+	cleanup = false
+	return prevDir, backupPath, nil
+}
+
+func prunePreSwapDBs(prevDir string, keep int) {
+	if prevDir == "" || keep <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(prevDir)
+	if err != nil {
+		log.Printf("ha: list pre-swap databases: %v", err)
+		return
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		n := e.Name()
+		if strings.HasPrefix(n, "herd-") && strings.HasSuffix(n, ".db") {
+			names = append(names, n)
+		}
+	}
+	if len(names) <= keep {
+		return
+	}
+	sort.Strings(names)
+	for _, old := range names[:len(names)-keep] {
+		p := filepath.Join(prevDir, old)
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			log.Printf("ha: prune pre-swap database %s: %v", old, err)
+		}
+		_ = os.Remove(p + "-wal")
+		_ = os.Remove(p + "-shm")
+	}
 }
 
 func writeAtomicWithCommitReader(dir, finalName string, r io.Reader, perm os.FileMode, verifyFn func(string) error, commit func(string, string) error) error {

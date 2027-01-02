@@ -152,9 +152,15 @@ func serve() {
 	srv.setSuper(sup)
 	startRouterDeletionWatch(sup.routerDir())
 	defer stopRouterDeletionWatch(sup.routerDir())
-	srv.ext = newExtHost(srv, sup, dir)
-	sup.wb.ext = srv.ext
-	sup.reconcileStaleConvErrors()
+	var extWarnings []string
+	var extLoadErr error
+	srv.ext, extWarnings, extLoadErr = newExtHostChecked(srv, sup, dir)
+	if extLoadErr != nil {
+		log.Printf("ext: init host failed (writes disabled): %v", extLoadErr)
+	} else {
+		sup.wb.ext = srv.ext
+		sup.reconcileStaleConvErrors()
+	}
 	srv.auths = newAuth(sup.db, *token)
 	srv.auths.onRevoke = srv.revokeDevice
 	srv.dataDir = dir
@@ -170,6 +176,11 @@ func serve() {
 		PeerToken:    strings.TrimSpace(*haToken),
 		LeaseURL:     strings.TrimSpace(*leaseURL),
 	})
+	if extLoadErr != nil {
+		srv.ha.setBootLoadError(extLoadErr)
+	} else if len(extWarnings) > 0 {
+		srv.ha.setLoadWarnings(extWarnings)
+	}
 	srv.kbPlacement, err = newKBPlacement(srv, dir)
 	if err != nil {
 		log.Fatalf("knowledge-base placement: %v", err)

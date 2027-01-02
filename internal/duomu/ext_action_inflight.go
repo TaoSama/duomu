@@ -1051,16 +1051,16 @@ func (h *extHost) stopActionEchoTimers() {
 
 // recoverActionEchoHolds replays any incoming messages that were durably held
 // when a previous process exited or restarted, ensuring no user message is lost.
-func (h *extHost) recoverActionEchoHolds() {
+func (h *extHost) recoverActionEchoHolds() error {
 	if h == nil || h.sp == nil || h.store == nil || h.store.db == nil {
-		return
+		return nil
 	}
 	rows, err := h.store.db.Query(`SELECT id, data FROM ext_action_echo_holds ORDER BY rowid`)
 	if err != nil {
-		if err != sql.ErrNoRows {
-			log.Printf("ext: query action echo holds: %v", err)
+		if err == sql.ErrNoRows {
+			return nil
 		}
-		return
+		return fmt.Errorf("query ext_action_echo_holds: %w", err)
 	}
 	type rawHold struct {
 		id   string
@@ -1069,12 +1069,15 @@ func (h *extHost) recoverActionEchoHolds() {
 	var pending []rawHold
 	for rows.Next() {
 		var r rawHold
-		if err := rows.Scan(&r.id, &r.data); err == nil {
-			pending = append(pending, r)
+		if err := rows.Scan(&r.id, &r.data); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan ext_action_echo_holds: %w", err)
 		}
+		pending = append(pending, r)
 	}
 	if err := rows.Err(); err != nil {
-		log.Printf("ext: scan action echo holds: %v", err)
+		_ = rows.Close()
+		return fmt.Errorf("iterate ext_action_echo_holds: %w", err)
 	}
 	_ = rows.Close()
 
@@ -1102,4 +1105,5 @@ func (h *extHost) recoverActionEchoHolds() {
 			h.deleteActionEchoHoldDB(r.id)
 		}
 	}
+	return nil
 }

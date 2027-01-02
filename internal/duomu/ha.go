@@ -257,6 +257,8 @@ type HAStatusResponse struct {
 	Drill              *HADrill                  `json:"drill,omitempty"`
 	PolicySyncPending  bool                      `json:"policy_sync_pending,omitempty"`
 	LagThresholdSec    int                       `json:"lag_threshold_sec,omitempty"`
+	BootLoadError      string                    `json:"boot_load_error,omitempty"`
+	LoadWarnings       []string                  `json:"load_warnings,omitempty"`
 }
 
 type verifiedSnapStamp struct {
@@ -354,6 +356,8 @@ type haManager struct {
 	primaryVotes                  bool          // on the standby: its primary writes only with votes
 	stepDelay                     time.Duration
 	allowInsecureHTTP             bool
+	bootLoadErr                   string
+	loadWarnings                  []string
 }
 
 func newHAManager(srv *Server, db *sql.DB, dataDir string, opts HAOptions) *haManager {
@@ -533,7 +537,43 @@ func (m *haManager) peerURLLocked() string {
 	return ""
 }
 
+var errHABootLoadFailed = errors.New("database failed to load cleanly at startup; writes are disabled")
+
+func (m *haManager) setBootLoadError(err error) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if err != nil {
+		m.bootLoadErr = err.Error()
+	} else {
+		m.bootLoadErr = ""
+	}
+	m.mu.Unlock()
+}
+
+func (m *haManager) bootLoadError() string {
+	if m == nil {
+		return ""
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.bootLoadErr
+}
+
+func (m *haManager) setLoadWarnings(warnings []string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.loadWarnings = append([]string(nil), warnings...)
+	m.mu.Unlock()
+}
+
 func (m *haManager) acceptsBusinessWritesLocked() bool {
+	if m.bootLoadErr != "" {
+		return false
+	}
 	if m.role != "primary" || m.cfg.Lease.Fenced || m.needsBootArbitration {
 		return false
 	}
@@ -1150,6 +1190,8 @@ func (m *haManager) Status() HAStatusResponse {
 		Votes:              votes,
 		PolicySyncPending:  policySyncPending,
 		LagThresholdSec:    haLagThresholdSec,
+		BootLoadError:      m.bootLoadErr,
+		LoadWarnings:       append([]string(nil), m.loadWarnings...),
 		ColdRecovery: HAColdRecoveryGuide{
 			PrimaryName: pName,
 			PrimaryHost: pHost,

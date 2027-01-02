@@ -207,7 +207,7 @@ func (st *extStore) backfillConvProfile(id, name, avatar string) (InboxConv, boo
 	if avatar != "" {
 		c.Avatar = avatar
 	}
-	if err := putInboxConv(st.db, &c); err != nil {
+	if err := st.putConvTxLocked(st.db, &c); err != nil {
 		return InboxConv{}, false, err
 	}
 	st.convs[c.ID] = &c

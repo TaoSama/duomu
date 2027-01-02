@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"maps"
 	"slices"
@@ -313,14 +314,16 @@ type InboxMsg struct {
 }
 
 type extStore struct {
-	searchCache inboxSearchCache
-	db          *sql.DB
-	mu          sync.Mutex
-	convs       map[string]*InboxConv
-	pendingRead map[string]pendingMarkRead
-	botPersonal larkBotPersonalState
-	docWake     map[string]docWakeEntry
-	onPending   func() // invoked after st.mu unlocks when inbox_pending may have changed
+	searchCache     inboxSearchCache
+	db              *sql.DB
+	mu              sync.Mutex
+	convs           map[string]*InboxConv
+	unreadableConvs map[string]string
+	loadWarnings    []string
+	pendingRead     map[string]pendingMarkRead
+	botPersonal     larkBotPersonalState
+	docWake         map[string]docWakeEntry
+	onPending       func() // invoked after st.mu unlocks when inbox_pending may have changed
 
 	// recallMu is independent of st.mu so newly observed live recalls become
 	// immediately visible to all reads and watch transactions even while st.mu
@@ -339,16 +342,75 @@ func (st *extStore) notifyPending() {
 	}
 }
 
+var errUnreadableConv = errors.New("conversation row is unreadable on disk; refusing overwrite")
+
+func (st *extStore) unreadableConvErrLocked(id string) error {
+	if st == nil || id == "" {
+		return nil
+	}
+	if reason, bad := st.unreadableConvs[id]; bad {
+		return fmt.Errorf("ext_convs row %q is unreadable (%s): %w", id, reason, errUnreadableConv)
+	}
+	return nil
+}
+
+func (st *extStore) putConvTxLocked(w inboxWriter, c *InboxConv) error {
+	if c == nil {
+		return nil
+	}
+	if err := st.unreadableConvErrLocked(c.ID); err != nil {
+		return err
+	}
+	return putInboxConv(w, c)
+}
+
 func newExtStore(db *sql.DB) *extStore {
+	st, _, err := newExtStoreChecked(db)
+	if err != nil {
+		log.Printf("ext: load conversations: %v", err)
+		return &extStore{
+			db: db, convs: map[string]*InboxConv{},
+			unreadableConvs: map[string]string{},
+			pendingRead:     map[string]pendingMarkRead{},
+			searchCache:     inboxSearchCache{gate: make(chan struct{}, 1)},
+		}
+	}
+	return st
+}
+
+func newExtStoreChecked(db *sql.DB) (*extStore, []string, error) {
 	st := &extStore{
 		db: db, convs: map[string]*InboxConv{},
-		pendingRead: map[string]pendingMarkRead{},
-		searchCache: inboxSearchCache{gate: make(chan struct{}, 1)},
+		unreadableConvs: map[string]string{},
+		pendingRead:     map[string]pendingMarkRead{},
+		searchCache:     inboxSearchCache{gate: make(chan struct{}, 1)},
 	}
-	loadRows(db, `SELECT data FROM ext_convs`, func(c *InboxConv) {
+	rows, err := db.Query(`SELECT id, data FROM ext_convs`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load ext_convs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, data string
+		if err := rows.Scan(&id, &data); err != nil {
+			return nil, nil, fmt.Errorf("scan ext_convs: %w", err)
+		}
+		c := new(InboxConv)
+		if err := json.Unmarshal([]byte(data), c); err != nil {
+			log.Printf("ext: unreadable ext_convs row %q (preserving on disk; writes to this row are blocked): %v", id, err)
+			st.unreadableConvs[id] = err.Error()
+			st.loadWarnings = append(st.loadWarnings, "ext_convs:"+id)
+			continue
+		}
+		if c.ID == "" {
+			c.ID = id
+		}
 		c.sourceAtMe = c.AtMe
 		st.convs[c.ID] = c
-	})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, fmt.Errorf("iterate ext_convs: %w", err)
+	}
 	// Saved before Duomu's answers moved a chat's last message on: catch up with them.
 	for id, c := range st.convs {
 		if at, line := latestLine(st.msgs(id, c.LastAt)); at.After(c.LastAt) && line != "" {
@@ -356,7 +418,7 @@ func newExtStore(db *sql.DB) *extStore {
 			st.putConvLocked(c)
 		}
 	}
-	return st
+	return st, append([]string(nil), st.loadWarnings...), nil
 }
 
 type inboxWriter interface {
@@ -374,7 +436,7 @@ func putInboxConv(w inboxWriter, c *InboxConv) error {
 }
 
 func (st *extStore) putConvLocked(c *InboxConv) {
-	if err := putInboxConv(st.db, c); err != nil {
+	if err := st.putConvTxLocked(st.db, c); err != nil {
 		log.Printf("ext: save conversation: %v", err)
 	}
 }
@@ -447,6 +509,10 @@ func (st *extStore) ensureConv(c InboxConv) InboxConv {
 	defer st.mu.Unlock()
 	if existing := st.conversationLocked(c.ID); existing != nil {
 		return *existing
+	}
+	if err := st.unreadableConvErrLocked(c.ID); err != nil {
+		log.Printf("ext: save conversation: %v", err)
+		return c
 	}
 	cp := c
 	st.convs[cp.ID] = &cp
@@ -524,7 +590,7 @@ func (st *extStore) changeConv(id string, fn func(*InboxConv) error) (InboxConv,
 	if err := fn(&c); err != nil {
 		return before, true, err
 	}
-	if err := putInboxConv(st.db, &c); err != nil {
+	if err := st.putConvTxLocked(st.db, &c); err != nil {
 		return before, true, err
 	}
 	st.convs[c.ID] = &c

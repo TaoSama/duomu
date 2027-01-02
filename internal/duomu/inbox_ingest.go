@@ -377,7 +377,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	if ownerSpoke { // not a request, so it agrees to nothing
 		c.setAsk(topic, func(a *ConvAsk) { a.settleOwnerConfirms(false, stops, quoted, in.ID, in.Text, now, receipts, store, m) })
 	}
-	if err := putInboxConv(tx, &c); err != nil {
+	if err := store.putConvTxLocked(tx, &c); err != nil {
 		return InboxConv{}, nil, fmt.Errorf("save conversation: %w", err)
 	}
 	if err := persistStagedThreads(tx, stagedThreads); err != nil {

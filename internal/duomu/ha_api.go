@@ -468,6 +468,8 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 	autoEligible := ha.autoEligible
 	graceMin := ha.cfg.GraceMin
 	policyVer := ha.policyVersion
+	bootLoadErr := ha.bootLoadErr
+	warnings := append([]string(nil), ha.loadWarnings...)
 	ha.mu.RUnlock()
 
 	synced := !lastSync.IsZero() && snapSHA != "" && (epoch == 0 || snapEpoch >= epoch) &&
@@ -508,6 +510,8 @@ func (s *Server) haPeerHealth(w http.ResponseWriter, r *http.Request) {
 		"auto_eligible":   autoEligible,
 		"grace_min":       graceMin,
 		"policy_version":  policyVer,
+		"boot_load_error": bootLoadErr,
+		"warnings":        warnings,
 		"ready":           true,
 	})
 }

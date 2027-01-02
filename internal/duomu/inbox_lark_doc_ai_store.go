@@ -217,7 +217,7 @@ func (h *extHost) fileDocSnapshotInternal(c InboxConv, result extproto.LarkDocRe
 	}
 	changed := baseline || len(settled) != 0
 	if changed {
-		if err := putInboxConv(tx, &c); err != nil {
+		if err := st.putConvTxLocked(tx, &c); err != nil {
 			return err
 		}
 	}
