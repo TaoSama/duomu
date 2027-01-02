@@ -310,6 +310,7 @@ test("F4/P1-1 browser: 503 never triggers a retry loop, and reopening the panel 
 
       await page.addInitScript(({ okr }) => {
         window.__goalsReqs = 0;
+        window.__goalsDone = 0;
         window.__goalsFailRemaining = 2;
         let innerFetch = window.fetch.bind(window);
         const wrap = (fn) => async function(url, init) {
@@ -318,11 +319,13 @@ test("F4/P1-1 browser: 503 never triggers a retry loop, and reopening the panel 
             window.__goalsReqs++;
             if (window.__goalsFailRemaining > 0) {
               window.__goalsFailRemaining--;
+              window.__goalsDone++;
               return new Response(JSON.stringify({ error: "503 temporary outage" }), {
                 status: 503,
                 headers: { "Content-Type": "application/json" },
               });
             }
+            window.__goalsDone++;
             return new Response(JSON.stringify({
               files: [{ name: "okr.md", text: okr, mod: "2027-01-03T00:00:00Z" }],
             }), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -340,12 +343,13 @@ test("F4/P1-1 browser: 503 never triggers a retry loop, and reopening the panel 
       await installDemoRoute(ctx);
       await page.goto("http://collie-test.local/");
       await appStarted(page);
+      const settle = () => page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 
-      // Opening #1: 503 -> shows error and makes exactly 1 request (no retry storm).
+      // Opening #1: 503 -> shows error text and makes exactly 1 request (no retry storm).
       await page.locator("#task-btn").click();
       await page.locator("#tp-tab-goals").click();
-      await page.locator("#tp-content .tp-empty").waitFor({ state: "visible" });
-      await page.waitForTimeout(300);
+      await page.waitForFunction(() => window.__goalsDone >= 1 && /读取失败/.test(document.querySelector("#tp-content")?.textContent || ""));
+      await settle();
       assert.equal(await page.evaluate(() => window.__goalsReqs), 1, "first 503 must not retry-loop");
 
       // Opening #2 (still 503): Escape -> reopen -> exactly 1 more request (total 2), no storm.
@@ -353,7 +357,9 @@ test("F4/P1-1 browser: 503 never triggers a retry loop, and reopening the panel 
       await page.locator("#task-panel").waitFor({ state: "hidden" });
       await page.locator("#task-btn").click();
       await page.locator("#task-panel").waitFor({ state: "visible" });
-      await page.waitForTimeout(300);
+      await page.locator("#tp-tab-goals").click();
+      await page.waitForFunction(() => window.__goalsDone >= 2 && /读取失败/.test(document.querySelector("#tp-content")?.textContent || ""));
+      await settle();
       assert.equal(await page.evaluate(() => window.__goalsReqs), 2, "second opening while failing sends at most one request");
 
       // Opening #3 (API back, no file/SSE change): Escape -> reopen -> retries once and recovers!
