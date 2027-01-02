@@ -437,7 +437,7 @@ func (d larkDelivery) writePromptForAnchor(b *strings.Builder, t *Trigger, ancho
 	}
 	b.WriteString("If a tool fails, you lack permission or you're blocked, say in one sentence what blocked you and what you need. Never invent results or paste this computer's internal paths, environment variables or long stack traces.\n")
 	if t.Source == watchSource && t.WatchReplyMode != "" && src == larkSource {
-		fmt.Fprintf(b, "Before drafting or replying as the owner, check their tone with `%s ext do larkx %s` and write that way. This task or rule wins if it asks for something else.\n", bin, larkActionGetTone)
+		fmt.Fprintf(b, "Before drafting or replying as the owner, match their tone (run `%s ext do larkx %s` once per session unless already included here). This task or rule wins if it asks for something else.\n", bin, larkActionGetTone)
 	}
 	if target == routerName {
 		if t.Source == watchSource && t.WatchReplyMode != "" && t.WatchReplyMode != watchReplyModeAuto {
