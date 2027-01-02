@@ -1,9 +1,11 @@
 package duomu
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type claudeQueueItem struct {
@@ -75,6 +77,314 @@ func agyQueuePreview(screen string) []string {
 	return queue
 }
 
+const codexChatSubmitHint = " (press esc to interrupt and send immediately)"
+
+var (
+	codexChatEditHintRe = regexp.MustCompile(
+		`^(?:(?:alt|option|⌥)\s*\+\s*(?:↑|up)|↑)\s+edit(?:\s+(?:last\s+)?queued(?:\s+messages?)?)?$` +
+			`|^press\s+\S+\s+to\s+edit\s+(?:last\s+)?queued(?:\s+messages?)?$` +
+			`|^tab\s+to\s+queue(?:\s+messages?)?$`,
+	)
+	codexInternalCollieRe = regexp.MustCompile(
+		`(?i)^\[collie\](?:` +
+			`\s+\d+\s+new\s+events?(?:\b|$|\s|…|\.\.\.)` +
+			`|\s*(?:…|\.\.\.)$` +
+			`|\s+(?:session\s+start\.|handover\.|dream\.|your\s+last\s+turn\s+stopped\b)` +
+			`|\s+继续\s*\(` +
+			`)`,
+	)
+)
+
+type codexChatHeaderKind int
+
+const (
+	codexChatHeaderNone codexChatHeaderKind = iota
+	codexChatHeaderFollowUp
+	codexChatHeaderSubmit
+)
+
+func codexChatHeaderKindOf(raw string) codexChatHeaderKind {
+	t := strings.TrimRight(raw, " \t")
+	if t == "" || t[0] == ' ' || t[0] == '\t' {
+		return codexChatHeaderNone
+	}
+	low := strings.ToLower(t)
+	bulleted := false
+	if rest, ok := strings.CutPrefix(low, "• "); ok {
+		low = rest
+		bulleted = true
+	}
+	if bulleted && low == "queued follow-up inputs" {
+		return codexChatHeaderFollowUp
+	}
+	for _, prefix := range []string{
+		"messages to be submitted after next tool call",
+		"messages to be submitted at end of turn",
+	} {
+		rest, ok := strings.CutPrefix(low, prefix)
+		if !ok {
+			continue
+		}
+		if rest == "" || (strings.HasPrefix(rest, " (") && strings.HasPrefix(codexChatSubmitHint, rest)) {
+			return codexChatHeaderSubmit
+		}
+	}
+	return codexChatHeaderNone
+}
+
+func isCodexChatEditHint(raw string) bool {
+	return codexChatEditHintRe.MatchString(strings.ToLower(strings.TrimSpace(raw)))
+}
+
+func isCodexChatHeaderContinuation(raw string) bool {
+	t := strings.TrimRight(raw, " \t")
+	if t == "" || (t[0] != ' ' && t[0] != '\t') {
+		return false
+	}
+	low := strings.ToLower(strings.TrimSpace(t))
+	if !strings.HasSuffix(low, ")") || len(low) < 4 {
+		return false
+	}
+	return strings.HasSuffix(strings.TrimSpace(codexChatSubmitHint), low)
+}
+
+type codexChatQueueLine struct {
+	raw    string
+	text   string
+	marker bool
+}
+
+func codexChatRowsHaveMarker(rows []codexChatQueueLine) bool {
+	for _, r := range rows {
+		if r.marker {
+			return true
+		}
+	}
+	return false
+}
+
+func scanCodexChatQueueSection(lines []string, start int) (rows []codexChatQueueLine, secStart, secEnd, next int, sawEditHint, sawArrow, sawMarkedTri bool, header codexChatHeaderKind) {
+	secStart, secEnd = -1, -1
+	blanks := 0
+	mark := func(i int) {
+		if secEnd < 0 {
+			secEnd = i + 1
+		}
+		secStart = i
+	}
+	for i := start; i >= 0; i-- {
+		raw := strings.TrimRight(lines[i], " \t")
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			if secEnd < 0 && blanks == 0 {
+				blanks++
+				continue
+			}
+			return rows, secStart, secEnd, i - 1, sawEditHint, sawArrow, sawMarkedTri, header
+		}
+		if h := codexChatHeaderKindOf(raw); h != codexChatHeaderNone {
+			mark(i)
+			header = h
+			return rows, secStart, secEnd, i - 1, sawEditHint, sawArrow, sawMarkedTri, header
+		}
+		if isCodexChatEditHint(raw) {
+			mark(i)
+			sawEditHint = true
+			continue
+		}
+		if isCodexChatHeaderContinuation(raw) && i > 0 && codexChatHeaderKindOf(lines[i-1]) == codexChatHeaderSubmit {
+			mark(i)
+			continue
+		}
+		if line == "⇧← to answer" || line == "shift+← to answer" || queuedQuestionRe.MatchString(line) {
+			mark(i)
+			continue
+		}
+		if !strings.HasPrefix(raw, "   ") {
+			if rest, ok := strings.CutPrefix(line, "↳ "); ok {
+				mark(i)
+				sawArrow = true
+				if cleaned, _ := trimQueuedSuffix(rest); cleaned != "" {
+					rows = append(rows, codexChatQueueLine{raw: raw, text: cleaned, marker: true})
+				}
+				continue
+			}
+			if rest, ok := strings.CutPrefix(line, "▸ "); ok {
+				mark(i)
+				if cleaned, marked := trimQueuedSuffix(rest); cleaned != "" {
+					sawMarkedTri = sawMarkedTri || marked
+					rows = append(rows, codexChatQueueLine{raw: raw, text: cleaned, marker: true})
+				}
+				continue
+			}
+		}
+		if strings.HasPrefix(raw, "    ") ||
+			(strings.HasPrefix(raw, "  ") && !strings.HasPrefix(line, "• ") && !strings.HasPrefix(line, "◦ ")) {
+			if cleaned, _ := trimQueuedSuffix(line); cleaned != "" {
+				mark(i)
+				rows = append(rows, codexChatQueueLine{raw: raw, text: cleaned})
+				continue
+			}
+		}
+		return rows, secStart, secEnd, i, sawEditHint, sawArrow, sawMarkedTri, header
+	}
+	return rows, secStart, secEnd, -1, sawEditHint, sawArrow, sawMarkedTri, header
+}
+
+func codexChatJoinSoftWrap(prev, cur string) string {
+	lastRune, _ := utf8.DecodeLastRuneInString(prev)
+	firstRune, _ := utf8.DecodeRuneInString(cur)
+	if cells(string(lastRune)) == 2 || cells(string(firstRune)) == 2 {
+		return prev + cur
+	}
+	return prev + " " + cur
+}
+
+func groupCodexChatQueueRows(rows []codexChatQueueLine, wrapWidth int) []string {
+	if len(rows) == 0 || !codexChatRowsHaveMarker(rows) {
+		return nil
+	}
+	slices.Reverse(rows)
+	var out []string
+	var cur strings.Builder
+	prevRaw := ""
+	flush := func() {
+		if cur.Len() > 0 {
+			out = append(out, cur.String())
+			cur.Reset()
+			prevRaw = ""
+		}
+	}
+	for _, r := range rows {
+		if r.marker {
+			flush()
+			cur.WriteString(r.text)
+			prevRaw = r.raw
+			continue
+		}
+		if cur.Len() == 0 {
+			continue
+		}
+		if r.text == "…" || r.text == "..." {
+			if cells(prevRaw) >= wrapWidth-2 {
+				cur.WriteString(r.text)
+			} else {
+				cur.WriteByte('\n')
+				cur.WriteString(r.text)
+			}
+			prevRaw = r.raw
+			continue
+		}
+		if wrappedFromPrevLine(prevRaw, r.text, wrapWidth) {
+			joined := codexChatJoinSoftWrap(cur.String(), r.text)
+			cur.Reset()
+			cur.WriteString(joined)
+		} else {
+			cur.WriteByte('\n')
+			cur.WriteString(r.text)
+		}
+		prevRaw = r.raw
+	}
+	flush()
+	return out
+}
+
+func codexChatHasDirectInterrupt(lines []string, idx int) bool {
+	blanks := 0
+	for i := idx; i >= 0; i-- {
+		raw := strings.TrimRight(lines[i], " \t")
+		l := strings.TrimSpace(raw)
+		if l == "" {
+			if blanks == 0 {
+				blanks++
+				continue
+			}
+			return false
+		}
+		if raw[0] == ' ' || raw[0] == '\t' {
+			return false
+		}
+		return strings.Contains(strings.ToLower(l), "esc to interrupt")
+	}
+	return false
+}
+
+// codexChatQueuedRawWithRange extracts raw queued previews for the web chat
+// display from Codex's queue section(s) immediately above the active composer,
+// separate from delivery/resend parsing in prompt_queue.go. It also returns
+// the recognized [start, end) line range so activityLine can ignore Codex's
+// own queue chrome without affecting other agents.
+func codexChatQueuedRawWithRange(screen string) (items []string, blockStart, blockEnd int) {
+	blockStart, blockEnd = -1, -1
+	lines := strings.Split(screen, "\n")
+	top, _, _, ok := composerBounds(lines, "codex")
+	if !ok {
+		return nil, -1, -1
+	}
+	maxWidth := 0
+	for _, l := range lines {
+		maxWidth = max(maxWidth, cells(strings.TrimRight(l, " ")))
+	}
+	wrapWidth := max(maxWidth-4, 72)
+
+	rows, secStart, secEnd, next, sawEditHint, sawArrow, sawMarkedTri, header := scanCodexChatQueueSection(lines, top-1)
+	validFirst := false
+	switch header {
+	case codexChatHeaderSubmit, codexChatHeaderFollowUp:
+		validFirst = codexChatRowsHaveMarker(rows)
+	default:
+		validFirst = codexChatRowsHaveMarker(rows) && ((sawArrow && (sawEditHint || codexChatHasDirectInterrupt(lines, next))) || sawMarkedTri)
+	}
+	var sections [][]string
+	if validFirst {
+		sections = append(sections, groupCodexChatQueueRows(rows, wrapWidth))
+		blockStart, blockEnd = secStart, secEnd
+	}
+	if header == codexChatHeaderFollowUp && next >= 0 {
+		prevRows, prevStart, prevEnd, _, _, _, _, prevHeader := scanCodexChatQueueSection(lines, next)
+		if prevHeader == codexChatHeaderSubmit && codexChatRowsHaveMarker(prevRows) {
+			sections = append(sections, groupCodexChatQueueRows(prevRows, wrapWidth))
+			if blockStart < 0 || prevStart < blockStart {
+				blockStart = prevStart
+			}
+			if secEnd > blockEnd {
+				blockEnd = secEnd
+			}
+			if prevEnd > blockEnd {
+				blockEnd = prevEnd
+			}
+		}
+	}
+	if len(sections) == 0 {
+		return nil, -1, -1
+	}
+	slices.Reverse(sections)
+	for _, sec := range sections {
+		items = append(items, sec...)
+	}
+	return items, blockStart, blockEnd
+}
+
+func codexChatQueuedRaw(screen string) []string {
+	items, _, _ := codexChatQueuedRawWithRange(screen)
+	return items
+}
+
+func stripCodexQueueBlock(screen string) string {
+	_, start, end := codexChatQueuedRawWithRange(screen)
+	if start < 0 || end <= start {
+		return screen
+	}
+	lines := strings.Split(screen, "\n")
+	if end > len(lines) {
+		end = len(lines)
+	}
+	out := make([]string, 0, len(lines)-(end-start))
+	out = append(out, lines[:start]...)
+	out = append(out, lines[end:]...)
+	return strings.Join(out, "\n")
+}
+
 func isInternalQueuedEvent(text string) bool {
 	s := strings.TrimSpace(text)
 	if s == "" || s == "…" || s == "..." {
@@ -83,7 +393,7 @@ func isInternalQueuedEvent(text string) bool {
 	if isWBAskPrompt(s) || noise(s) {
 		return true
 	}
-	if len(s) >= len("[collie]") && strings.EqualFold(s[:len("[collie]")], "[collie]") {
+	if codexInternalCollieRe.MatchString(s) {
 		return true
 	}
 	if _, ok := queuedEventID(s); ok {
@@ -119,79 +429,11 @@ func compactQueueCompare(s string) string {
 	return b.String()
 }
 
-func codexQueuedMatchesUser(preview, userText string) bool {
-	p := strings.TrimSpace(preview)
-	if p == "" {
-		return false
-	}
-	truncated := false
-	for _, suf := range []string{"...", "…"} {
-		if cut, ok := strings.CutSuffix(p, suf); ok {
-			p = strings.TrimSpace(cut)
-			truncated = true
-			break
-		}
-	}
-	if p == "" {
-		return false
-	}
-	np := compactQueueCompare(p)
-	nu := compactQueueCompare(userText)
-	if np == "" || nu == "" {
-		return false
-	}
-	if !truncated {
-		return np == nu
-	}
-	return strings.HasPrefix(nu, np)
-}
-
-// recentCodexTurnUsers returns user messages from the current open turn that
-// may already hold a freshly dequeued follow-up: trailing user messages at the
-// end of the transcript plus any mid-turn user messages after the turn's first.
-func recentCodexTurnUsers(tr *transcript) []string {
-	if tr == nil || len(tr.msgs) == 0 {
-		return nil
-	}
-	start := len(tr.msgs)
-	for i := len(tr.msgs) - 1; i >= 0; i-- {
-		if tr.msgs[i].TurnDone {
-			break
-		}
-		start = i
-	}
-	open := tr.msgs[start:]
-	if len(open) == 0 {
-		return nil
-	}
-	tailStart := len(open)
-	for tailStart > 0 && open[tailStart-1].Kind == "user" {
-		tailStart--
-	}
-	var users []string
-	seenFirstUser := false
-	for i, m := range open {
-		if m.Kind != "user" {
-			continue
-		}
-		if i >= tailStart || seenFirstUser {
-			users = append(users, m.Text)
-		}
-		seenFirstUser = true
-	}
-	return users
-}
-
-func codexQueuePreview(screen string, tr *transcript) []string {
-	return codexQueuePreviewFromRaw(codexQueuedRaw(screen), tr)
-}
-
-func codexQueuePreviewFromRaw(raw []string, tr *transcript) []string {
+func visibleCodexQueued(raw []string) []string {
 	if len(raw) == 0 {
 		return nil
 	}
-	recorded := recentCodexTurnUsers(tr)
-	var queue []string
+	var out []string
 	for _, item := range raw {
 		if isInternalQueuedEvent(item) {
 			continue
@@ -200,15 +442,110 @@ func codexQueuePreviewFromRaw(raw []string, tr *transcript) []string {
 		if text == "" || text == "…" || text == "..." {
 			continue
 		}
-		if idx := slices.IndexFunc(recorded, func(u string) bool {
-			return codexQueuedMatchesUser(text, u)
-		}); idx >= 0 {
-			recorded = slices.Delete(recorded, idx, idx+1)
+		out = append(out, text)
+	}
+	return out
+}
+
+type codexQueueTracker struct {
+	initialized bool
+	seenMsgs    int
+	prevVisible []string
+}
+
+func (q *codexQueueTracker) reset() {
+	*q = codexQueueTracker{}
+}
+
+// preview returns human-visible Codex queued items for the current tick.
+// Each newly recorded transcript user message is counted at most once and can
+// only suppress an exact matching entry that was already waiting on the
+// previous tick and did not disappear from the screen yet. Pre-existing
+// messages and cut-off previews are never subtracted so waiting follow-ups are
+// not hidden.
+func (q *codexQueueTracker) preview(raw []string, tr *transcript) []string {
+	items := visibleCodexQueued(raw)
+	curLen := 0
+	if tr != nil {
+		curLen = len(tr.msgs)
+	}
+	if !q.initialized || curLen < q.seenMsgs {
+		q.initialized = true
+		q.seenMsgs = curLen
+		q.prevVisible = slices.Clone(items)
+		return items
+	}
+	var newUsers []string
+	if tr != nil && curLen > q.seenMsgs {
+		for _, m := range tr.msgs[q.seenMsgs:curLen] {
+			if m.Kind == "user" {
+				newUsers = append(newUsers, m.Text)
+			}
+		}
+	}
+	q.seenMsgs = curLen
+	prev := q.prevVisible
+	q.prevVisible = slices.Clone(items)
+	if len(items) == 0 || len(newUsers) == 0 || len(prev) == 0 {
+		return items
+	}
+	return suppressTakenCodexQueued(prev, items, newUsers)
+}
+
+func (q *codexQueueTracker) previewScreen(screen string, tr *transcript) []string {
+	return q.preview(codexChatQueuedRaw(screen), tr)
+}
+
+func suppressTakenCodexQueued(prev, cur, newUsers []string) []string {
+	prevCounts := make(map[string]int, len(prev))
+	for _, p := range prev {
+		if k := compactQueueCompare(p); k != "" {
+			prevCounts[k]++
+		}
+	}
+	curCounts := make(map[string]int, len(cur))
+	curKeys := make([]string, len(cur))
+	for i, p := range cur {
+		k := compactQueueCompare(p)
+		curKeys[i] = k
+		if k != "" {
+			curCounts[k]++
+		}
+	}
+	newCounts := make(map[string]int, len(newUsers))
+	for _, u := range newUsers {
+		if k := compactQueueCompare(u); k != "" {
+			newCounts[k]++
+		}
+	}
+	suppress := make(map[string]int)
+	for k, nNew := range newCounts {
+		nPrev := prevCounts[k]
+		nCur := curCounts[k]
+		if nPrev == 0 || nCur == 0 || nCur > nPrev {
 			continue
 		}
-		queue = append(queue, text)
+		dropped := nPrev - nCur
+		if rem := nNew - dropped; rem > 0 {
+			suppress[k] = min(rem, nCur)
+		}
 	}
-	return queue
+	if len(suppress) == 0 {
+		return cur
+	}
+	var out []string
+	for i, p := range cur {
+		if k := curKeys[i]; suppress[k] > 0 {
+			suppress[k]--
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func codexQueuePreview(screen string) []string {
+	return visibleCodexQueued(codexChatQueuedRaw(screen))
 }
 
 const (

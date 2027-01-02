@@ -320,9 +320,14 @@ duomuApp.register(function* (shared) {
   // than the same text still on its way.
   function setSendingText(mine, text) {
     const t = (0, shared.normMsg)(text), el = sendingThread(mine.key);
+    const msgs = el ? threadMsgs(el) : threadCache.get(mine.key)?.msgs || [];
     mine.text = text;
-    mine.base = userCount(el ? threadMsgs(el) : threadCache.get(mine.key)?.msgs || [], t)
+    mine.base = userCount(msgs, t)
       + (sendingByKey.get(mine.key) || []).filter((m) => m !== mine && (0, shared.normMsg)(m.text) === t).length;
+    if (mine.qBase === undefined) {
+      mine.qBase = (el?._workerLive?.queued || []).map(shared.normMsg);
+      mine.qBaseMsgLen = msgs.length;
+    }
   }
   function dropSending(mine) {
     const left = (sendingByKey.get(mine.key) || []).filter((m) => m !== mine);
@@ -353,26 +358,66 @@ duomuApp.register(function* (shared) {
     const left = list.filter((m) => userCount(msgs, (0, shared.normMsg)(m.text)) <= m.base && !(m.sent && now - m.sent > SENDING_STALE_MS));
     if (left.length) sendingByKey.set(key, left); else sendingByKey.delete(key);
     const queuedText = queued.map(shared.normMsg);
-    const consume = (i) => {
+    const kind = (0, shared.find)(shared.current)?.kind;
+    const compact = (s) => s.replace(/(?<=[\u3000-\u9fff\uff00-\uffef])\s+|\s+(?=[\u3000-\u9fff\uff00-\uffef])/g, "");
+    const matchesPreview = (text, preview) => {
+      if (preview === text) return true;
+      if (!(0, shared.isAgyKind)(kind) && kind !== "codex") return false;
+      const ctext = kind === "codex" ? compact(text) : text;
+      const prefix = preview.replace(/(?:\.\.\.|…)$/, "").trimEnd();
+      if (prefix && prefix !== preview) {
+        return text.startsWith(prefix) || (kind === "codex" && ctext.startsWith(compact(prefix)));
+      }
+      return kind === "codex" && ctext === compact(preview);
+    };
+    // Shrink each pending item's pre-send queue baseline as those older entries leave the queue or land in msgs.
+    for (const m of left) {
+      if (!m.qBase?.length) continue;
+      const seen = queuedText.slice();
+      const next = [];
+      for (const b of m.qBase) {
+        const idx = seen.indexOf(b);
+        if (idx >= 0) { seen.splice(idx, 1); next.push(b); }
+      }
+      if (next.length && typeof m.qBaseMsgLen === "number" && msgs.length > m.qBaseMsgLen) {
+        for (let i = m.qBaseMsgLen; i < msgs.length && next.length; i++) {
+          if (msgs[i].kind !== "user") continue;
+          const u = (0, shared.normMsg)(msgs[i].text);
+          const idx = next.findIndex((b) => matchesPreview(u, b));
+          if (idx >= 0) next.splice(idx, 1);
+        }
+        m.qBaseMsgLen = msgs.length;
+      }
+      m.qBase = next;
+    }
+    const availableFor = (m) => {
+      if (!m.qBase?.length) return queuedText.map((_, i) => i);
+      const skip = m.qBase.slice();
+      const indices = [];
+      for (let i = 0; i < queuedText.length; i++) {
+        const s = skip.indexOf(queuedText[i]);
+        if (s >= 0) { skip.splice(s, 1); continue; }
+        indices.push(i);
+      }
+      return indices;
+    };
+    const consume = (m, i) => {
       if (i < 0) return true;
       queuedText.splice(i, 1);
+      m.qBase = null;
       return false;
     };
     // Match complete messages first, so a preview cannot take their entries.
-    let visible = left.filter((m) => consume(queuedText.indexOf((0, shared.normMsg)(m.text))));
-    const kind = (0, shared.find)(shared.current)?.kind;
+    let visible = left.filter((m) => {
+      const t = (0, shared.normMsg)(m.text);
+      const idx = availableFor(m).find((i) => queuedText[i] === t);
+      return consume(m, idx ?? -1);
+    });
     if (queuedText.length && ((0, shared.isAgyKind)(kind) || kind === "codex")) {
-      const compact = (s) => s.replace(/(?<=[\u3000-\u9fff\uff00-\uffef])\s+|\s+(?=[\u3000-\u9fff\uff00-\uffef])/g, "");
       visible = visible.filter((m) => {
-        const text = (0, shared.normMsg)(m.text);
-        const ctext = kind === "codex" ? compact(text) : text;
-        return consume(queuedText.findIndex((preview) => {
-          const prefix = preview.replace(/(?:\.\.\.|…)$/, "").trimEnd();
-          if (prefix && prefix !== preview) {
-            return text.startsWith(prefix) || (kind === "codex" && ctext.startsWith(compact(prefix)));
-          }
-          return kind === "codex" && ctext === compact(preview);
-        }));
+        const t = (0, shared.normMsg)(m.text);
+        const idx = availableFor(m).find((i) => matchesPreview(t, queuedText[i]));
+        return consume(m, idx ?? -1);
       });
     }
     return visible.length ? msgs.concat(visible.map((m) => ({ kind: "user", text: m.text, sending: true }))) : msgs;

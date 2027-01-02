@@ -1501,14 +1501,18 @@ var (
 	liveSpinner = regexp.MustCompile(`^[✻✽✢✶✳✺✹✸✷·*◐◓◑◒◔◕⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷]`) // animated: a status line
 )
 
+func activityLineForKind(kind, screen string) (text, meta string) {
+	if externalKinds[kind] == "codex" {
+		screen = stripCodexQueueBlock(screen)
+	}
+	return activityLine(screen)
+}
+
 func activityLine(screen string) (text, meta string) {
 	var keep []string
 	status, statusMeta := "", ""
 	for _, l := range strings.Split(screen, "\n") {
 		l = strings.TrimSpace(strings.Trim(strings.TrimSpace(l), "│┃|"))
-		if isCodexQueueHeader(l) || isCodexQueueEditHint(l) || isCodexQueueHeaderContinuation(l) {
-			continue
-		}
 		hinted := liveHint.MatchString(l)
 		m := ""
 		if liveSpinner.MatchString(l) || hinted {
@@ -1579,6 +1583,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		askMisses                int
 		queuedAgy                []string
 		queuedCodex              []string
+		codexQueue               codexQueueTracker
 		beat                     = time.Now()
 		ms                       msgSync
 		woke                     time.Time
@@ -1666,6 +1671,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		}
 		if nextTr != tr {
 			tr, lastLog, queuedAgy, queuedCodex = nextTr, "", nil, nil
+			codexQueue.reset()
 			startupText, lastStartup = "", ""
 			if !send("reset", map[string]any{}) {
 				cancel()
@@ -1738,6 +1744,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		}
 		if !publicLive {
 			lastAsk, lastAskSig, askMisses, queuedAgy, queuedCodex = nil, "", 0, nil, nil
+			codexQueue.reset()
 		} else if status == "blocked" {
 			// A read that fails (a slow link to the node) keeps the card on
 			// screen: dropping it would take it away and bring it back.
@@ -1746,7 +1753,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 				if externalKinds[kind] == "agy" {
 					queuedAgy = agyQueuePreview(text)
 				} else if externalKinds[kind] == "codex" {
-					queuedCodex = codexQueuedRaw(text)
+					queuedCodex = codexChatQueuedRaw(text)
 				}
 				a, asking := visibleApprovalForKind(text, kind)
 				if asking {
@@ -1774,12 +1781,12 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 				externalKinds[kind] == "codex" && (len(queuedCodex) != 0 || lastLive == nil) {
 				if res, e := s.herdr.Read(ctx, id, "detection", "text", 0); e == nil {
 					if status == "working" {
-						live["tail"], live["meta"] = activityLine(res.Text)
+						live["tail"], live["meta"] = activityLineForKind(kind, res.Text)
 					}
 					if externalKinds[kind] == "agy" {
 						queuedAgy = agyQueuePreview(res.Text)
 					} else if externalKinds[kind] == "codex" {
-						queuedCodex = codexQueuedRaw(res.Text)
+						queuedCodex = codexChatQueuedRaw(res.Text)
 					}
 				}
 			}
@@ -1794,7 +1801,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 					queued = tr.claudeQueuePreview()
 				}
 			case "codex":
-				queued = codexQueuePreviewFromRaw(queuedCodex, tr)
+				queued = codexQueue.preview(queuedCodex, tr)
 			}
 			if len(queued) != 0 {
 				live["queued"] = queued

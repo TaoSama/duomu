@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 )
 
 var (
@@ -170,7 +169,6 @@ func claudeQueuedRaw(screen string) []string {
 func isCodexQueueEditHint(line string) bool {
 	low := strings.ToLower(strings.TrimSpace(line))
 	return strings.Contains(low, "edit queued") ||
-		strings.Contains(low, "edit last queued") ||
 		strings.Contains(low, "tab to queue") ||
 		((strings.Contains(low, "alt") || strings.Contains(low, "⌥") || strings.Contains(low, "↑")) && strings.Contains(low, "edit"))
 }
@@ -178,14 +176,9 @@ func isCodexQueueEditHint(line string) bool {
 func isCodexQueueHeader(line string) bool {
 	low := strings.ToLower(strings.TrimSpace(line))
 	return strings.Contains(low, "queued follow-up") ||
-		strings.Contains(low, "messages to be submitted") ||
+		strings.Contains(low, "messages to be submitted after") ||
 		strings.HasPrefix(low, "• queued") ||
 		strings.HasPrefix(low, "queued:")
-}
-
-func isCodexQueueHeaderContinuation(line string) bool {
-	low := strings.ToLower(strings.TrimSpace(line))
-	return strings.Contains(low, "interrupt and send immediately")
 }
 
 // queueSendKeys returns the native key sequence to flush a queued message
@@ -203,196 +196,81 @@ func queueSendKeys(kind string) []string {
 	}
 }
 
-type codexQueueLine struct {
-	raw    string
-	text   string
-	marker bool
-}
-
-func scanCodexQueueSection(lines []string, start int) (rows []codexQueueLine, next int, sawHint, sawArrow, sawHeader bool) {
-	blanks := 0
-	for i := start; i >= 0; i-- {
-		raw := strings.TrimRight(lines[i], " ")
-		line := strings.TrimSpace(raw)
-		if line == "" {
-			if len(rows) == 0 && blanks == 0 {
-				blanks++
-				continue
-			}
-			return rows, i - 1, sawHint, sawArrow, sawHeader
-		}
-		if isCodexQueueHeader(line) {
-			sawHint = true
-			sawHeader = true
-			return rows, i - 1, sawHint, sawArrow, sawHeader
-		}
-		if isCodexQueueEditHint(line) {
-			sawHint = true
-			continue
-		}
-		if isCodexQueueHeaderContinuation(line) {
-			sawHint = true
-			continue
-		}
-		if line == "⇧← to answer" || line == "shift+← to answer" || queuedQuestionRe.MatchString(line) {
-			continue
-		}
-		if rest, ok := strings.CutPrefix(line, "↳ "); ok {
-			sawArrow = true
-			if cleaned, _ := trimQueuedSuffix(rest); cleaned != "" {
-				rows = append(rows, codexQueueLine{raw: raw, text: cleaned, marker: true})
-			}
-			continue
-		}
-		if rest, ok := strings.CutPrefix(line, "▸ "); ok {
-			if cleaned, marked := trimQueuedSuffix(rest); cleaned != "" {
-				sawHint = sawHint || marked
-				rows = append(rows, codexQueueLine{raw: raw, text: cleaned, marker: true})
-			}
-			continue
-		}
-		if strings.HasPrefix(lines[i], "    ") ||
-			(strings.HasPrefix(lines[i], "  ") && !strings.HasPrefix(line, "• ") && !strings.HasPrefix(line, "◦ ")) {
-			if cleaned, _ := trimQueuedSuffix(line); cleaned != "" {
-				rows = append(rows, codexQueueLine{raw: raw, text: cleaned})
-				continue
-			}
-		}
-		return rows, i, sawHint, sawArrow, sawHeader
-	}
-	return rows, -1, sawHint, sawArrow, sawHeader
-}
-
-func codexJoinSoftWrap(prev, cur string) string {
-	lastRune, _ := utf8.DecodeLastRuneInString(prev)
-	firstRune, _ := utf8.DecodeRuneInString(cur)
-	if cells(string(lastRune)) == 2 || cells(string(firstRune)) == 2 {
-		return prev + cur
-	}
-	return prev + " " + cur
-}
-
-func groupCodexQueueRows(rows []codexQueueLine, wrapWidth int) []string {
-	if len(rows) == 0 {
-		return nil
-	}
-	slices.Reverse(rows)
-	hasMarker := false
-	for _, r := range rows {
-		if r.marker {
-			hasMarker = true
-			break
-		}
-	}
-	if !hasMarker {
-		out := make([]string, 0, len(rows))
-		for _, r := range rows {
-			out = append(out, r.text)
-		}
-		return out
-	}
-	var out []string
-	var cur strings.Builder
-	prevRaw := ""
-	flush := func() {
-		if cur.Len() > 0 {
-			out = append(out, cur.String())
-			cur.Reset()
-			prevRaw = ""
-		}
-	}
-	for _, r := range rows {
-		if r.marker {
-			flush()
-			cur.WriteString(r.text)
-			prevRaw = r.raw
-			continue
-		}
-		if cur.Len() == 0 {
-			continue
-		}
-		if r.text == "…" || r.text == "..." {
-			if cells(prevRaw) >= wrapWidth-2 {
-				cur.WriteString(r.text)
-			} else {
-				cur.WriteByte('\n')
-				cur.WriteString(r.text)
-			}
-			prevRaw = r.raw
-			continue
-		}
-		if wrappedFromPrevLine(prevRaw, r.text, wrapWidth) {
-			joined := codexJoinSoftWrap(cur.String(), r.text)
-			cur.Reset()
-			cur.WriteString(joined)
-		} else {
-			cur.WriteByte('\n')
-			cur.WriteString(r.text)
-		}
-		prevRaw = r.raw
-	}
-	flush()
-	return out
-}
-
 // codexQueuedRaw extracts queued user prompt previews immediately above the
 // active Codex composer (e.g. "↳ <text>" with "alt + ↑ edit" or under
-// "• Queued follow-up inputs" / "• Messages to be submitted ..."), ignoring
-// queued approval questions and grouping wrapped/multi-line continuations.
+// "• Queued follow-up inputs"), ignoring queued approval questions.
 func codexQueuedRaw(screen string) []string {
 	lines := strings.Split(screen, "\n")
 	top, _, _, ok := composerBounds(lines, "codex")
 	if !ok {
 		return nil
 	}
-	maxWidth := 0
-	for _, l := range lines {
-		maxWidth = max(maxWidth, cells(strings.TrimRight(l, " ")))
-	}
-	wrapWidth := max(maxWidth-4, 72)
-
-	rows, next, sawHint, sawArrow, sawHeader := scanCodexQueueSection(lines, top-1)
-	validFirst := len(rows) > 0 && (sawHint || sawArrow && codexHasNearbyInterrupt(lines, top-1))
-	var sections [][]string
-	if validFirst {
-		sections = append(sections, groupCodexQueueRows(rows, wrapWidth))
-	}
-	// Codex can show both "Messages to be submitted..." (steering) and
-	// "Queued follow-up inputs" stacked above the composer, separated by a
-	// blank line. Only accept a preceding section if it carries its own header.
-	for sawHeader && next >= 0 {
-		prevRows, prevNext, _, _, prevHeader := scanCodexQueueSection(lines, next)
-		if !prevHeader {
+	var items []string
+	sawHint := false
+	sawArrow := false
+	blanks := 0
+	for i := top - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			if len(items) == 0 && blanks == 0 {
+				blanks++
+				continue
+			}
 			break
 		}
-		if len(prevRows) > 0 {
-			sections = append(sections, groupCodexQueueRows(prevRows, wrapWidth))
-		}
-		next = prevNext
-	}
-	if len(sections) == 0 {
-		return nil
-	}
-	slices.Reverse(sections)
-	var items []string
-	for _, sec := range sections {
-		items = append(items, sec...)
-	}
-	return items
-}
-
-func codexHasNearbyInterrupt(lines []string, start int) bool {
-	for i, seen := start, 0; i >= 0 && seen < 8; i-- {
-		l := strings.TrimSpace(lines[i])
-		if l == "" {
+		if isCodexQueueEditHint(line) {
+			sawHint = true
 			continue
 		}
-		seen++
-		if strings.Contains(strings.ToLower(l), "esc to interrupt") {
-			return true
+		if line == "⇧← to answer" || line == "shift+← to answer" || queuedQuestionRe.MatchString(line) {
+			continue
+		}
+		if isCodexQueueHeader(line) {
+			sawHint = true
+			break
+		}
+		if rest, ok := strings.CutPrefix(line, "↳ "); ok {
+			sawArrow = true
+			if cleaned, _ := trimQueuedSuffix(rest); cleaned != "" {
+				items = append(items, cleaned)
+			}
+			continue
+		}
+		if rest, ok := strings.CutPrefix(line, "▸ "); ok {
+			if cleaned, marked := trimQueuedSuffix(rest); cleaned != "" {
+				sawHint = sawHint || marked
+				items = append(items, cleaned)
+			}
+			continue
+		}
+		if strings.HasPrefix(lines[i], "  ") && !strings.HasPrefix(line, "• ") && !strings.HasPrefix(line, "◦ ") {
+			if cleaned, _ := trimQueuedSuffix(line); cleaned != "" {
+				items = append(items, cleaned)
+				continue
+			}
+		}
+		break
+	}
+	slices.Reverse(items)
+	if len(items) == 0 {
+		return nil
+	}
+	if sawHint {
+		return items
+	}
+	if sawArrow {
+		for i, seen := top-1, 0; i >= 0 && seen < 8; i-- {
+			l := strings.TrimSpace(lines[i])
+			if l == "" {
+				continue
+			}
+			seen++
+			if strings.Contains(strings.ToLower(l), "esc to interrupt") {
+				return items
+			}
 		}
 	}
-	return false
+	return nil
 }
 
 func screenQueuedRaw(kind, screen string) []string {

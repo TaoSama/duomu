@@ -372,8 +372,8 @@ func TestActivityLine(t *testing.T) {
 		// agy (from a real screen)
 		"● Explored 2 files (index.md, df-check.md) (ctrl+o to expand)\n⣻  Memory structure appears clean. Creating a note file...\n────\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n────\nesc to cancel        auto · Gemini 4 Carbon · high": "Memory structure appears clean. Creating a note file...",
 		"• Working (5s • esc to interrupt)\n\n› Ask Codex to do anything\n\n  ⏎ send   ⇧⏎ newline": "Working|5s",
-		// Codex working with queued steering header keeps the Working status line
-		"• Working (3s • esc to interrupt)\n\n• Messages to be submitted after next tool call (press esc to interrupt and send immediately)\n  ↳ follow up\n\n› Ask Codex to do anything": "Working|3s",
+		// Claude spinner containing "Editing" and "alternative" must stay intact
+		"✻ Editing alternative files… (4s · esc to interrupt)\n❯ ": "Editing alternative files…|4s",
 		// a parenthetical of words stays in the text
 		"✻ Reading (src/main.go)\n❯ ": "Reading (src/main.go)",
 	}
@@ -385,6 +385,41 @@ func TestActivityLine(t *testing.T) {
 		}
 		if got != want {
 			t.Errorf("activityLine(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	kindCases := []struct {
+		kind, screen, want string
+	}{
+		{
+			kind:   "claude",
+			screen: "✻ Editing alternative files… (4s · esc to interrupt)\n❯ ",
+			want:   "Editing alternative files…|4s",
+		},
+		{
+			kind:   "codex",
+			screen: "• Editing alternative files… (4s • esc to interrupt)\n\n› Ask Codex to do anything",
+			want:   "Editing alternative files…|4s",
+		},
+		{
+			kind:   "codex",
+			screen: "• Working (3s • esc to interrupt)\n\n• Messages to be submitted after next tool call (press esc to interrupt and send immediately)\n  ↳ follow up\n\n› Ask Codex to do anything",
+			want:   "Working|3s",
+		},
+		{
+			kind:   "codex",
+			screen: "• Thinking…\n\n• Queued follow-up inputs\n  ↳ [collie] 1 new event\n    alt + ↑ edit last queued message\n\n› Ask Codex to do anything",
+			want:   "Thinking…",
+		},
+	}
+	for _, tc := range kindCases {
+		text, meta := activityLineForKind(tc.kind, tc.screen)
+		got := text
+		if meta != "" {
+			got += "|" + meta
+		}
+		if got != tc.want {
+			t.Errorf("activityLineForKind(%q, %q) = %q, want %q", tc.kind, tc.screen, got, tc.want)
 		}
 	}
 }

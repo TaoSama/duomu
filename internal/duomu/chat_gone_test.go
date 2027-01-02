@@ -395,7 +395,30 @@ func TestStreamChatCodexQueued(t *testing.T) {
 		t.Fatalf("deduped live queued = %q, want only second item", third.Queued)
 	}
 
-	// 4. Queue drains and Codex goes idle: queued clears.
+	// 4. Screen clears the taken message, then the human sends the same text again
+	// later in the same open turn: must appear again instead of being subtracted.
+	f.mu.Lock()
+	f.panes[pane].screen = strings.Join([]string{
+		"• Working (8s • esc to interrupt)",
+		"",
+		"• Queued follow-up inputs",
+		"  ↳ 第一行",
+		"    第二行",
+		"    第三行",
+		"    …",
+		"  ↳ 检查失败的用例",
+		"    alt + ↑ edit last queued message",
+		"",
+		"› Ask Codex to do anything",
+	}, "\n")
+	f.mu.Unlock()
+	s.wakes.wake(pane)
+	repeated := readLive()
+	if !slices.Equal(repeated.Queued, []string{"第一行\n第二行\n第三行\n…", "检查失败的用例"}) {
+		t.Fatalf("repeated same-turn live queued = %q", repeated.Queued)
+	}
+
+	// 5. Queue drains and Codex goes idle: queued clears.
 	f.mu.Lock()
 	f.panes[pane].status = "idle"
 	f.panes[pane].screen = "› Ask Codex to do anything\n"

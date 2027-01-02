@@ -91,6 +91,58 @@ test("one queued preview suppresses one local sending bubble", () => {
   assert.deepEqual(visible(["different"], ["first…"]), ["different"]);
 });
 
+test("pre-existing truncated queue entry does not swallow a newly sent message sharing its prefix", () => {
+  const sendingByKey = new Map(), threadCache = new Map(), key = "p:w1:p1";
+  const normMsg = text => text.replace(/\s+/g, " ").trim();
+  const thread = { _workerLive: { queued: ["test…"] } };
+  const msgs = [{ kind: "user", text: "start" }];
+  const context = vm.createContext({
+    sendingByKey, threadCache, current: "w1:p1", kind: "codex", normMsg,
+    find: () => ({ kind: context.kind }), isAgyKind: k => k === "agy",
+    sendingThread: () => thread,
+    threadMsgs: () => msgs,
+    SENDING_STALE_MS: 20000,
+    userCount: (list, text) => list.filter(m => m.kind === "user" && normMsg(m.text) === text).length,
+  });
+  vm.runInContext(section("  function setSendingText(", "  function dropSending("), context);
+  vm.runInContext(section("  function withSending(", "  const earlierCursor"), context);
+
+  // User sends "test B" while an older "test A" is already queued as "test…".
+  const mine = { key, sent: Date.now() };
+  context.setSendingText(mine, "test B");
+  sendingByKey.set(key, [mine]);
+
+  // Old "test…" must not swallow the newly sent "test B".
+  const step1 = context.withSending(key, msgs, ["test…"]).filter(m => m.sending).map(m => m.text);
+  assert.deepEqual(step1, ["test B"]);
+
+  // Old queue clears before "test B" appears in Codex's queue: stays visible without flashing.
+  const step2 = context.withSending(key, msgs, []).filter(m => m.sending).map(m => m.text);
+  assert.deepEqual(step2, ["test B"]);
+
+  // Once "test B" lands in Codex's queue (even truncated as "test…"), it hands off cleanly.
+  const step3 = context.withSending(key, msgs, ["test…"]).filter(m => m.sending).map(m => m.text);
+  assert.deepEqual(step3, []);
+
+  // Also test when "test B" lands BEFORE "test A" leaves: grows from 1 to 2, then drops back to 1.
+  thread._workerLive = { queued: ["test…"] };
+  const mine2 = { key, sent: Date.now() };
+  context.setSendingText(mine2, "test B");
+  sendingByKey.set(key, [mine2]);
+  assert.deepEqual(context.withSending(key, msgs, ["test…"]).filter(m => m.sending).map(m => m.text), ["test B"]);
+  assert.deepEqual(context.withSending(key, msgs, ["test…", "test…"]).filter(m => m.sending).map(m => m.text), []);
+  // When old "test A" leaves the queue, "test B" must not flash back.
+  assert.deepEqual(context.withSending(key, msgs, ["test…"]).filter(m => m.sending).map(m => m.text), []);
+
+  // Exact identical follow-up: old "same" already in queue must not swallow a newly sent second "same".
+  thread._workerLive = { queued: ["same"] };
+  const mine3 = { key, sent: Date.now() };
+  context.setSendingText(mine3, "same");
+  sendingByKey.set(key, [mine3]);
+  assert.deepEqual(context.withSending(key, msgs, ["same"]).filter(m => m.sending).map(m => m.text), ["same"]);
+  assert.deepEqual(context.withSending(key, msgs, ["same", "same"]).filter(m => m.sending).map(m => m.text), []);
+});
+
 test("live queue renders existing message and receipt styles and clears on dequeue", () => {
   const box = { querySelector: () => null }, thread = { querySelector: () => null, classList: { toggle() {} } };
   const context = vm.createContext({
