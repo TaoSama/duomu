@@ -734,3 +734,21 @@ test("app-stats redraws stats page and Computers shortcut on duomu:lang and wire
   assert.doesNotMatch(shortcutReplaced, /[\u4e00-\u9fff]/);
   assert.ok(i18nStats);
 });
+
+test("partial coverage dismissal survives loading and clears on full coverage", () => {
+  const calls = [];
+  const env = { window: {}, duomuInlineNotice(id, state) {
+    calls.push([id, state]);
+    return { hidden: true, button: "" };
+  } };
+  vm.runInNewContext(readFileSync(new URL("../../web/stats.js", import.meta.url), "utf8"), env);
+  const { renderPage } = env.window.duomuStats;
+  const today = sampleToday({ pace: { partial_coverage: true, online_machines: 1, total_machines: 2, offline_machines: ["box"] } });
+  const partial = renderPage({ today, summary: sampleSummary() });
+  assert.doesNotMatch(partial, /tu-coverage-warn/);
+  assert.match(partial, /部分覆盖 1\/2/);
+  renderPage({});
+  assert.equal(calls.length, 1);
+  renderPage({ today: sampleToday(), summary: sampleSummary() });
+  assert.deepEqual(calls.at(-1), ["token-coverage", null]);
+});

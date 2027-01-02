@@ -450,10 +450,11 @@
   function renderWarningBanners(state) {
     const rules = state.rules || [];
     const providers = state.providers || [];
-    const banners = [];
+    const banners = [], active = [];
     function warn(key, vars, fallback) {
       const text = tx(key, vars, fallback);
-      const notice = globalThis.duomuInlineNotice?.(key, text);
+      active.push("mt-rule:" + key);
+      const notice = globalThis.duomuInlineNotice?.("mt-rule:" + key, vars || true);
       if (!notice?.hidden) banners.push(`<div class="mt-banner-warn" data-inline-notice role="alert"><span>${esc(text)}</span>${notice?.button || ""}</div>`);
     }
     const llmRules = rules.filter((r) => !isDirectRule(r));
@@ -485,6 +486,7 @@
     if (unavailable.length) {
       warn("mt.bannerModelUnavailable", { n: unavailable.length, names: unavailable.map(nameOf).join("、") }, `有 ${unavailable.length} 条规则缺少可用模型（${unavailable.map(nameOf).join("、")}），消息命中时不会执行也不会消耗规则，请重新绑定后再启用。`);
     }
+    globalThis.duomuInlineNotice?.reconcile("mt-rule", active);
     return banners.join("");
   }
 
@@ -634,8 +636,13 @@
     const quotaWindow = parseQuotaWindow(d.quota_window) ?? quotaDefaultWindow;
     const quotaWindows = quotaWindowChoices.includes(quotaWindow) ? quotaWindowChoices : [...quotaWindowChoices, quotaWindow].sort((a, b) => a - b);
 
+    function warning(id, text, reason, attr = "") {
+      if (!text && state.loading) return "";
+      const notice = globalThis.duomuInlineNotice?.(id, text ? [d.id, d.provider_id, reason] : null);
+      return !text || notice?.hidden ? "" : `<div class="mt-warn-box" role="alert" data-inline-notice${attr}><span>${esc(text)}</span>${notice?.button || ""}</div>`;
+    }
     return `<div class="mt-sheet-config">
-      ${warnText && !isDirectFilterMode(d.filter_mode) ? `<div class="mt-warn-box" role="alert">${esc(warnText)}</div>` : ""}
+      ${warning("mt-provider", isDirectFilterMode(d.filter_mode) ? "" : warnText, state.smEnabled ? "unbound" : "disabled")}
 
       <div class="mt-step" data-mt-step="scope">
         <div class="mt-step-title">
@@ -716,7 +723,7 @@
                  <label class="mt-field"><span>${esc(tx("mt.providerLabel", null, "小模型提供方"))}</span><select data-mt-field="provider_id">${provOpts.join("")}</select></label>
                  <label class="mt-field"><span>${esc(tx("mt.modelLabel", null, "判别模型"))}</span><select data-mt-field="model"${modelSelectDisabled ? " disabled" : ""}>${modelOpts}</select></label>
                </div>
-               ${modelWarnText ? `<div class="mt-warn-box" role="alert" data-mt-model-warn>${esc(modelWarnText)}</div>` : ""}
+               ${warning("mt-model", modelWarnText, modelNotChecked ? d.model : null, " data-mt-model-warn")}
                <label class="mt-field">
                  <span>${esc(tx("mt.filterPromptLabel", null, "判别说明（自然语言）"))}</span>
                  <textarea data-mt-field="filter_prompt" rows="3" placeholder="${esc(tx("mt.filterPromptPh", null, "告诉小模型哪些消息值得叫醒 Duomu，其余一律跳过…"))}">${esc(d.filter_prompt)}</textarea>

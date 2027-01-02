@@ -421,6 +421,9 @@ a { color: inherit; }
 }
 .icon-btn:hover, .icon-btn.on { background: var(--bg-3); color: var(--fg); }
 
+.mt-warn-box, .pb-preview-warn { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+:is(.mt-warn-box, .pb-preview-warn, .tu-coverage-warn) > [data-notice-close] { margin-inline-start: auto; }
+
 /* Shared invisible touch hit-area expansion (coarse pointer only).
    Keep visible boxes at desktop scale (--ctl-h / --btn-h / --icon-btn-h / --seg-item-h)
    and expand hit area vertically via ::after, clamped to half the available gap

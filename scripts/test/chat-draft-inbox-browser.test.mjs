@@ -48,9 +48,17 @@ test("a draft your assistant wrote can be opened from its conversation until it 
     for (const [now, words] of [["en", ["A draft is waiting for you", "Open inbox draft"]], ["zh", ["有一份草稿等你确认", "打开收件箱草稿"]]]) {
       await page.evaluate((now) => DuomuI18n.setLang(now), now);
       await settle(page);
-      assert.deepEqual(await page.locator("[data-draft-waiting] > *").allTextContents(), words);
+      assert.deepEqual(await page.locator("[data-draft-waiting] > :is(span, a)").allTextContents(), words);
+      assert.equal(await page.locator("[data-draft-waiting] [data-notice-close]").getAttribute("aria-label"),
+        now === "en" ? "Dismiss notice" : "关闭提示");
     }
-    await page.evaluate((lang) => DuomuI18n.setLang(lang), lang);
+    await page.locator("[data-draft-waiting] [data-notice-close]").click();
+    await page.evaluate((lang) => { DuomuI18n.setLang(lang); testShared.syncWaitingDraft(); }, lang);
+    await settle(page);
+    assert.equal(await entry.isVisible(), false);
+    await arrives({ state: "sent", at: new Date().toISOString() });
+    await entry.waitFor({ state: "detached" });
+    await arrives({});
     await entry.click();
     await page.waitForFunction((draft) => [...document.querySelectorAll("#inbox-detail textarea[data-reminder='e990001']")].some((x) => x.value === draft), draft);
     assert.equal(await entry.count(), 0, "it is open already");

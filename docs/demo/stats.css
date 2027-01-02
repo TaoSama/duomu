@@ -122,7 +122,7 @@
   background: var(--attn-soft); border: var(--bw) solid color-mix(in srgb, var(--attn) 32%, var(--line));
   font-size: var(--fs-small); color: var(--fg);
 }
-.tu-coverage-warn svg { width: 15px; height: 15px; color: var(--attn); flex: none; }
+.tu-coverage-warn > svg { width: 15px; height: 15px; color: var(--attn); flex: none; }
 
 .tu-hero-kpi {
   display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;

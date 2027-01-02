@@ -133,14 +133,18 @@ function loadCore({ controller = null, timers = false, registration = undefined,
       get hidden() { return documentHidden; },
       getElementById: (id) => id === "hard-reload-overlay" ? overlay : bar,
       createElement: () => {
-        bar = { id: "", type: "", textContent: "", onclick: null };
+        bar = {
+          id: "", innerHTML: "", firstElementChild: {}, setAttribute() {},
+          addEventListener(name, handler) { this[name] = handler; },
+          remove() { bar = null; },
+        };
         return bar;
       },
-      body: { append(el) { appended.push(el); }, classList: { add() {} } },
+      body: { append(el) { appended.push(el); }, classList: { add() {}, remove() {} } },
     },
     location: { reload() { reloads.push("reload"); } },
     navigator: { serviceWorker: { controller } },
-    shared: { fleetUp: false },
+    shared: { fleetUp: false }, esc: String,
     $$: () => [],
     setTimeout: timers ? (fn, ms) => { timerFn = fn; timerMs = ms; return 1; } : setTimeout,
     clearTimeout: timers ? () => { timerFn = null; } : clearTimeout,
@@ -161,15 +165,24 @@ function loadCore({ controller = null, timers = false, registration = undefined,
   };
 }
 
+test("closing the update bar removes it without reloading", () => {
+  const core = loadCore();
+  core.globalListeners.pointerdown();
+  core.api.offerReload();
+  core.bar.noticeclose();
+  assert.equal(core.bar, null);
+  assert.deepEqual(core.reloads, []);
+});
+
 test("a ready update reloads once without deleting caches", () => {
   const core = loadCore({ cacheNames: ["collie-shell-old", "collie-shell-new", "unrelated"], timers: true });
   core.globalListeners.pointerdown();
   core.api.offerReload();
   core.api.offerReload();
   assert.equal(core.appended.length, 1);
-  assert.match(core.bar.textContent, /新版本/);
-  core.bar.onclick();
-  core.bar.onclick();
+  assert.match(core.bar.innerHTML, /新版本/);
+  core.bar.firstElementChild.onclick();
+  core.bar.firstElementChild.onclick();
   core.api.offerReload();
   assert.equal(core.appended.length, 1);
   assert.deepEqual(core.reloads, ["reload"]);

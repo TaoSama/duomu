@@ -332,6 +332,10 @@ duomuApp.register(function* (shared) {
   });
   function noteBuild(v) {
     if (!v) return;
+    if (v === webBuild && latestWebBuild !== v) {
+      globalThis.duomuInlineNotice?.("web-update", null);
+      document.getElementById("update-bar")?.dispatchEvent(new Event("noticeclose"));
+    }
     latestWebBuild = v;
     if (webBuild === null) { webBuild = v; return; }
     if (v === webBuild || swRegistration === undefined) return;
@@ -372,17 +376,25 @@ duomuApp.register(function* (shared) {
   function offerReload() {
     if (reloading || document.getElementById("update-bar")) return;
     if (document.hidden) { reloadDeferredWhileHidden = true; return; }
+    const notice = globalThis.duomuInlineNotice?.("web-update", latestWebBuild || "pending");
+    if (notice?.hidden) return;
     const hasDraft = $$("form.composer").some((form) => form._hasDraft?.());
     if (!touched && !shared.fleetUp && !hasDraft && !$$("textarea").some((t) => t.value.trim())) { reloadToLatest(); return; }
-    const bar = document.createElement("button");
-    bar.id = "update-bar"; bar.type = "button";
-    labelUpdateBar(bar);
-    bar.onclick = reloadToLatest;
+    const bar = document.createElement("div");
+    bar.id = "update-bar";
+    bar.setAttribute("data-inline-notice", "");
+    labelUpdateBar(bar, notice);
+    bar.addEventListener("noticeclose", () => {
+      bar.remove();
+      document.body.classList.remove("has-update");
+    });
     document.body.append(bar);
     document.body.classList.add("has-update");
   }
-  function labelUpdateBar(bar) {
-    bar.textContent = globalThis.DuomuI18n?.t("common.updateAvailableBar") ?? "Duomu 有新版本，点这里刷新";
+  function labelUpdateBar(bar, notice = globalThis.duomuInlineNotice?.("web-update", latestWebBuild || "pending")) {
+    const label = globalThis.DuomuI18n?.t("common.updateAvailableBar") ?? "Duomu 有新版本，点这里刷新";
+    bar.innerHTML = `<button type="button" class="update-reload">${esc(label)}</button>${notice?.button || ""}`;
+    bar.firstElementChild.onclick = reloadToLatest;
   }
   let reloading = false;
   const HARD_RELOAD_CHECK_TIMEOUT_MS = 2500;

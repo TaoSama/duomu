@@ -180,7 +180,7 @@
         <button data-tab="machines" data-i18n="dev.tabMachines">电脑</button>
         <button data-tab="stats" data-i18n="dev.tabStats">统计</button>
       </div>
-      <div class="ha-top-alert" id="dev-top-alert" role="status" aria-live="polite" hidden></div>
+      <div class="ha-top-alert" id="dev-top-alert" data-inline-notice role="status" aria-live="polite" hidden></div>
       <div class="auto-body" id="devices-body"></div>
     </section>
 
@@ -352,8 +352,8 @@
         <div class="cwd-tip" id="d-cwd-tip" role="tooltip" hidden></div>
       </header>
 
-      <div class="worker-error" id="worker-error" role="alert" hidden>
-        <div class="worker-error-head"><strong id="worker-error-title"></strong><span class="worker-error-acts"><button type="button" class="btn small" id="worker-error-retry" hidden aria-haspopup="listbox" aria-expanded="false"></button><span class="fv-copy"><button type="button" class="btn small ghost" id="worker-error-copy" command="--copy" commandfor="worker-error-text" data-i18n="common.copy">复制</button><span class="fv-copy-tip" role="status"></span></span><button type="button" class="icon-btn" id="worker-error-dismiss" data-i18n-aria="common.close" aria-label="关闭"></button></span></div>
+      <div class="worker-error" id="worker-error" data-inline-notice role="alert" hidden>
+        <div class="worker-error-head"><strong id="worker-error-title"></strong><span class="worker-error-acts"><button type="button" class="btn small" id="worker-error-retry" hidden aria-haspopup="listbox" aria-expanded="false"></button><span class="fv-copy"><button type="button" class="btn small ghost" id="worker-error-copy" command="--copy" commandfor="worker-error-text" data-i18n="common.copy">复制</button><span class="fv-copy-tip" role="status"></span></span><span id="worker-error-dismiss"></span></span></div>
         <pre id="worker-error-text" tabindex="0"></pre>
       </div>
       <details class="worker-plan" id="pane-plan" hidden></details>

@@ -7,7 +7,12 @@
 .more-row-item.is-stuck .more-row { border-radius: 0; }
 
 /* a newer web app is on the hub */
-#update-bar { position: fixed; z-index: 80; left: 50%; width: max-content; max-width: calc(100vw - 32px); top: calc(env(safe-area-inset-top) + 8px); transform: translateX(-50%); border: 0; border-radius: 999px; padding: 8px 16px; background: var(--fg); color: var(--bg); font-size: var(--fs-meta); box-shadow: var(--shadow-sm); animation: rise .2s; }
+#update-bar .update-reload { flex: 1; align-self: stretch; margin-block: -8px; padding: 8px 0; border: 0; background: transparent; color: inherit; font: inherit; }
+#update-bar .icon-btn { margin-block: -6px; margin-inline-end: -6px; color: inherit; }
+#update-bar { display: flex; align-items: center; gap: 8px; position: fixed; z-index: 80; left: 50%; width: max-content; max-width: calc(100vw - 32px); top: calc(env(safe-area-inset-top) + 8px); transform: translateX(-50%); border: 0; border-radius: 999px; padding: 8px 16px; background: var(--fg); color: var(--bg); font-size: var(--fs-meta); box-shadow: var(--shadow-sm); animation: rise .2s; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  #update-bar:lang(en) .update-reload { font-size: var(--fs-small); }
+}
 
 /* a desktop/terminal session that is still running, at the end of its thread */
 .working-row { display: flex; align-items: center; gap: 8px; margin-top: -12px; padding: 0 max(20px, calc((100% - var(--col)) / 2)) 24px; font-size: var(--fs-meta); color: var(--t-meta); }

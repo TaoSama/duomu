@@ -43,10 +43,11 @@ duomuApp.register(function* (shared) {
   }
 
   function handoverPreviewHTML() {
+    const notice = globalThis.duomuInlineNotice?.("handover-stale", "stale");
     return `<p class="span2 handover-step-sum" hidden></p>
       <div class="span2 handover-brief" hidden>
-        <p class="handover-stale" hidden><span>${shared.esc(tx("handover.previewStale", "会话有新内容，预览已过期"))}</span>
-          <button type="button" class="btn small" data-preview-refresh>${shared.esc(tx("handover.previewRefresh", "刷新预览"))}</button></p>
+        <p class="handover-stale" data-inline-notice hidden><span>${shared.esc(tx("handover.previewStale", "会话有新内容，预览已过期"))}</span>
+          <button type="button" class="btn small" data-preview-refresh>${shared.esc(tx("handover.previewRefresh", "刷新预览"))}</button>${notice?.button || ""}</p>
         <div class="handover-brief-body"></div>
       </div>`;
   }
@@ -162,6 +163,7 @@ duomuApp.register(function* (shared) {
         const res = await run;
         if (run !== loading || auth !== shared.signOutVersion || form._handoverPreview !== ctl) return;
         loading = null;
+        globalThis.duomuInlineNotice?.("handover-stale", null);
         loaded = { brief: res.brief || {}, revision: res.revision, max: res.max_chars };
         render();
       } catch (err) {

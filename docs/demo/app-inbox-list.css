@@ -175,17 +175,17 @@
   border-bottom: var(--bw) solid var(--line); font-size: var(--fs-small);
 }
 .conv-banner.info { background: color-mix(in srgb, var(--info) 8%, var(--bg)); color: var(--fg); }
-.conv-banner.info a { color: var(--info); font-weight: var(--fw-medium); text-decoration: none; margin-left: auto; white-space: nowrap; }
+.conv-banner.info a { color: var(--info); font-weight: var(--fw-medium); text-decoration: none; white-space: nowrap; }
 .conv-banner.info a:hover { text-decoration: underline; }
 .conv-banner.warn { background: var(--attn-soft); color: var(--attn); }
 .conv-banner.warn > .ext-out { margin-top: 0; overflow-wrap: anywhere; }
-.conv-banner.warn .icon-btn, .conv-banner > [data-conv-retry] { margin-inline-start: auto; }
+.conv-banner > :is(a, [data-conv-retry], .icon-btn) { margin-inline-start: auto; }
+.conv-banner > :is(a, [data-conv-retry]) + .icon-btn { margin-inline-start: 0; }
 .inbox-channel-banner {
-  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  display: flex; align-items: center;
   gap: 4px 8px; flex: none; border: 0; border-radius: calc(9px * var(--round));
 }
 .inbox-channel-banner a { color: inherit; text-decoration: underline; white-space: nowrap; }
-.conv-banner .icon-btn { margin-inline-start: auto; }
 .conv-banner .icon-btn > svg { width: 13px; height: 13px; }
 .inbox-ava > .src-logo { position: absolute; right: -3px; bottom: -3px; width: 16px; height: 16px; border-radius: 5px; box-shadow: 0 0 0 2px var(--bg); }
 .inbox-ava.sq, .inbox-ava.sq > .inbox-pic, .conv-ava.sq, .conv-ava.sq > .inbox-pic { border-radius: 22%; }

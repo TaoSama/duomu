@@ -180,6 +180,11 @@
     const canRefresh = day === 0 && !!view.can_refresh && state !== "final";
     const refreshError = typeof view._refreshError === "string" ? view._refreshError.trim() : "";
 
+    const incident = refreshError ? ["refresh", refreshError]
+      : notice?.kind === "failed" ? ["failed", notice.code, notice.text, notice.href] : null;
+    const dismissal = state === "writing" || (loading && !incident) ? null
+      : globalThis.duomuInlineNotice?.("wb-brief:" + (view.date || day), incident);
+
     const refreshBtn = (accent = false, label = null) => canRefresh
       ? `<button type="button" class="wb-brief-foot-btn${accent ? " is-accent" : ""}" data-wb-brief-refresh>${ico("refresh-cw")}<span>${esc(label || tx("wb.briefRefresh", "更新"))}</span></button>`
       : "";
@@ -195,11 +200,11 @@
       body = `<div class="wb-brief-state-row"><span class="wb-brief-stamp is-busy"><span class="wb-brief-dot" aria-hidden="true"></span><span>${esc(tx("wb.briefUpdating", "正在更新…"))}</span></span></div>`;
     } else if (state === "none") {
       if (day === 0) {
-        if (refreshError) {
+        if (refreshError && !dismissal?.hidden) {
           emptyErrorInRow = true;
-          body = `<div class="wb-brief-state-row">
+          body = `<div class="wb-brief-state-row" data-inline-notice>
             <span class="wb-brief-foot-txt is-err">${esc(refreshError)}</span>
-            ${refreshBtn(true, tx("common.retry", "重试"))}
+            ${refreshBtn(true, tx("common.retry", "重试"))}${dismissal?.button || ""}
           </div>`;
         } else {
           body = `<div class="wb-brief-state-row">
@@ -225,10 +230,10 @@
       foot = summary
         ? `<div class="wb-brief-foot"><span class="wb-brief-stamp is-busy"><span class="wb-brief-dot" aria-hidden="true"></span><span>${esc(tx("wb.briefUpdating", "正在更新…"))}</span></span></div>`
         : "";
-    } else if (refreshError && !emptyErrorInRow) {
-      foot = `<div class="wb-brief-foot${usesFallback ? " is-hint" : ""}">
+    } else if (refreshError && !emptyErrorInRow && !dismissal?.hidden) {
+      foot = `<div class="wb-brief-foot${usesFallback ? " is-hint" : ""}" data-inline-notice>
         <span class="wb-brief-foot-txt is-err">${esc(refreshError)}</span>
-        ${refreshBtn(false, tx("common.retry", "重试"))}
+        ${refreshBtn(false, tx("common.retry", "重试"))}${dismissal?.button || ""}
       </div>`;
     } else if (notice && notice.kind === "unconfigured") {
       const rawHref = safeNoticeHref(notice.href);
@@ -247,15 +252,16 @@
           <button type="button" class="wb-brief-foot-dismiss" data-wb-brief-dismiss="unconfigured" aria-label="${esc(tx("wb.briefDismissAria", "关闭提醒"))}">${ico("x")}</button>
         </span>
       </div>`;
-    } else if (notice && notice.kind === "failed") {
+    } else if (notice?.kind === "failed" && !dismissal?.hidden) {
       const href = safeNoticeHref(notice.href) || SMALL_MODEL_HREF;
       const reason = String(notice.text || "").trim() || tx("wb.briefModelUnavail", "小模型暂不可用");
       const prefix = summary?.at
         ? tx("wb.briefAsOf", "截至 {time}", { time: formatTime(summary.at) }) + " · "
         : "";
-      foot = `<div class="wb-brief-foot${usesFallback ? " is-hint" : ""}">
+      foot = `<div class="wb-brief-foot${usesFallback ? " is-hint" : ""}" data-inline-notice>
         <span class="wb-brief-foot-txt">${esc(prefix + reason)}</span>
         <a class="wb-brief-foot-link" href="${esc(href)}" data-wb-brief-config>${esc(tx("wb.briefGoFix", "去处理"))}</a>
+        ${dismissal?.button || ""}
       </div>`;
     } else if (state === "final") {
       const at = view.finalized_at || summary?.at;

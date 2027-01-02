@@ -36,14 +36,6 @@ duomuApp.register(function* (shared) {
   let popMenuHTML = ""; // rewritten only on change, so a redraw does not swallow a press
   let verifyingRouter = false;
   let coldSnapping = false;
-  // Keep each view's dismissal only while the same incident is active.
-  function bannerDismissed(slot, incident) {
-    if (slot._incident !== incident) {
-      slot._incident = incident;
-      slot._dismissed = false;
-    }
-    return slot._dismissed;
-  }
   const openFolds = new Set(); // user-expanded sections in #ha-connect-card; preserved across refresh
   const dismissedAutoFolds = new Map(); // fold key -> issue signature explicitly collapsed by user
   let outageActive = false;
@@ -1358,13 +1350,15 @@ duomuApp.register(function* (shared) {
   shared.narrowMQ?.addEventListener("change", renderHaTopAlert);
   function renderHaTopAlert() {
     const st = haStatus;
-    const closeBtn = `<button type="button" class="icon-btn" data-ha-act="dismiss-banner" aria-label="${esc(t("common.close"))}">${ico("x")}</button>`;
+    if (!st) return;
     const alert = (0, shared.$)("#ha-router-alert");
     if (alert) {
       const away = onOtherHub(st);
-      const incident = away ? JSON.stringify(["away", st.active_warm_id, st.lease?.epoch])
-        : canVerifyRouter(st) ? JSON.stringify(["router", st.router.read_only, st.router.error]) : "";
-      alert.hidden = bannerDismissed(alert, incident) || !incident;
+      const incident = away ? ["away", st.active_warm_id, st.lease?.epoch]
+        : canVerifyRouter(st) ? ["router", st.router.read_only, st.router.error] : null;
+      const notice = globalThis.duomuInlineNotice?.("ha-router", incident);
+      const closeBtn = notice?.button || "";
+      alert.hidden = !incident || notice?.hidden;
       const narrow = shared.narrow?.();
       alert.innerHTML = alert.hidden ? "" : away ? standbyRowHTML(st, openStandbyBtn(st) + closeBtn) : `<div class="ha-ta-row warn">
         <span class="ha-ta-ico">${ico("triangle-alert")}</span>
@@ -1387,13 +1381,17 @@ duomuApp.register(function* (shared) {
       const voter = (st.machines || []).find((m) => m.id === st.votes.machine_id)?.name || st.votes.machine_id;
       blocked = ["ha.blockedTitle", t(st.votes.blocked === "address" ? "ha.blockedAddress" : "ha.blockedVoter", { voter, standby: warm.name }), ""];
     }
-    const incident = JSON.stringify([st?.sys, st?.active_warm_id, st?.lease?.epoch, st?.boot_wait?.reason,
-      st?.votes?.blocked, st?.votes?.machine_id, st?.failover?.state, st?.failover?.action, st?.failover?.standby_role,
-      st?.failover?.standby_old, st?.failover?.step, warm?.reachable, warm?.synced]);
-    if (bannerDismissed(slot, incident)) {
+    const incident = blocked || (warm && ["lagging", "switching", "standby"].includes(st.sys))
+      ? [st.sys, st.active_warm_id, st.lease?.epoch, st.boot_wait?.reason, st.votes?.blocked, st.votes?.machine_id,
+        st.failover?.state, st.failover?.action, st.failover?.standby_role, st.failover?.standby_old, st.failover?.step,
+        warm?.reachable, warm?.synced] : null;
+    const notice = globalThis.duomuInlineNotice?.("ha-devices", incident);
+    if (!incident || notice?.hidden) {
+      slot.innerHTML = "";
       slot.hidden = true;
       return;
     }
+    const closeBtn = notice?.button || "";
     if (blocked) {
       const [title, reason, cls] = blocked;
       slot.innerHTML = `<div class="ha-ta-row warn${cls}">
@@ -1405,11 +1403,6 @@ duomuApp.register(function* (shared) {
         <div class="ha-ta-acts">${closeBtn}</div>
       </div>`;
       slot.hidden = false;
-      return;
-    }
-    if (!st || !warm || st.sys === "healthy" || st.sys === "single") {
-      slot.innerHTML = "";
-      slot.hidden = true;
       return;
     }
     let html = "";
@@ -2157,10 +2150,6 @@ duomuApp.register(function* (shared) {
         shared.devTab = "machines";
         shared.store?.set?.("devTab", "machines");
         location.hash = "#/devices/machines";
-        break;
-      case "dismiss-banner":
-        actEl.closest(".ha-top-alert")._dismissed = true;
-        renderHaTopAlert();
         break;
       case "open-warm-add":
         invalidateWarmProbe();

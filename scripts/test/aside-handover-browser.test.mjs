@@ -225,6 +225,12 @@ test("handover preview: a changed source shows a refresh that asks before droppi
     await page.click("#router-picker-go");
     await page.waitForSelector(".handover-stale:not([hidden])");
     assert.match(await page.textContent(".handover-stale"), /预览已过期/);
+    await page.click(".handover-stale [data-notice-close]");
+    assert.equal(await page.isVisible(".handover-stale"), false);
+    assert.equal(await page.inputValue("textarea[name='handover_goal']"), "改过的目标");
+    await page.evaluate(() => { window.__demoHandoverSourceChanged = true; });
+    await page.click("#router-picker-go");
+    await page.waitForSelector(".handover-stale:not([hidden])");
     assert.equal(await page.evaluate(() => document.querySelector("#router-picker").open), true);
 
     await page.click("[data-preview-refresh]");

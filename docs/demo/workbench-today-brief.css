@@ -89,6 +89,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.wb-agenda-brief [data-inline-notice] .icon-btn { margin: -6px -6px -6px 4px; }
+.wb-agenda-brief [data-inline-notice] .wb-brief-foot-btn { margin-inline-end: 0; }
 .wb-agenda-brief .wb-brief-foot-acts {
   display: inline-flex;
   align-items: center;

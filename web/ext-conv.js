@@ -16,8 +16,9 @@
 
     const retryButton = () => `<button type="button" class="btn small" data-conv-retry>${esc(tx("common.retry", null, "重试"))}</button>`;
     function bannerHTML(id, state, tone, body, attrs = 'role="status"') {
-      const notice = globalThis.duomuInlineNotice?.(id, state);
-      return notice?.hidden ? "" : `<div class="conv-banner${tone ? " " + tone : ""}" data-inline-notice ${attrs}>${body}${notice?.button || ""}</div>`;
+      const notice = globalThis.duomuInlineNotice?.(id + ":" + state[0], state[1]);
+      // Draft sync also uses the hidden link to detect a newly arrived draft.
+      return `<div class="conv-banner${tone ? " " + tone : ""}" data-inline-notice${notice?.hidden ? " hidden" : ""} ${attrs}>${body}${notice?.button || ""}</div>`;
     }
     function convPreviewHTML(d, { linkedTopicStatus, loadError, loadSlow, skeleton = "" }) {
       const c = d?.conv, clean = c?.ext === "larkx" ? duomuInboxMessage.legacyPreview : (text) => text;
@@ -120,6 +121,10 @@
       if (!d) return `<div class="card conv-card"><div class="empty-row">${esc(tx("auto.loading", null, "正在读取…"))}</div></div>`;
       const c = d.conv, msgs = d.msgs || [], outs = d.outbox || {};
       if (c.kind === "doc") return window.duomuInboxDocs.render(d);
+      globalThis.duomuInlineNotice?.("conv-preview:" + c.id, null);
+      if (!d.history_connecting && !d.history_unavailable) globalThis.duomuInlineNotice?.("conv-history:" + c.id, null);
+      if (!opts.waitingDraft) globalThis.duomuInlineNotice?.("conv-draft:" + c.id, null);
+      if (!opts.linkedTopicStatus) globalThis.duomuInlineNotice?.("conv-topic:" + c.id, null);
       const workbench = !!opts.workbench, messageAlert = workbench && window.duomuWorkbenchMessages.alert(c);
       const chName = extLabel(c.ext, c.label || (c.ext === "wechat" ? "微信" : "飞书"));
       const lark = c.ext === "larkx" && d.lark ? { ...d.lark } : null;

@@ -186,6 +186,12 @@ test("interactive flows: refresh, yesterday final, unconfigured dismiss & config
   assert.equal(failInfo.truncated, false);
   assert.equal(failInfo.fixText, "去处理");
   assert.equal(failInfo.fixHref, "#/auto/hooks/ext/small-model");
+  await pFail.click(".wb-brief-foot [data-notice-close]");
+  assert.equal(await pFail.locator("[data-wb-brief-config]").isVisible(), false);
+  assert.equal(await pFail.locator(".wb-brief-list li").count(), 3);
+  await pFail.reload({ waitUntil: "networkidle" });
+  await pFail.waitForSelector(".wb-brief-list li");
+  assert.equal(await pFail.locator("[data-wb-brief-config]").isVisible(), false);
 
   // 4. Empty & Writing & Quiet states
   const pNone = await openToday(t, { width: 390, height: 844, lang: "zh", query: "?wbBriefState=none" });

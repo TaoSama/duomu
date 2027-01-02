@@ -93,7 +93,7 @@ describe("page left on a stopped primary", { concurrency: 3 }, () => {
       const row = await chatBanner(page).evaluate((el) => ({ height: el.offsetHeight, over: document.documentElement.scrollWidth - innerWidth }));
       assert.ok(row.height <= 49 && row.over <= 0, `one line ${JSON.stringify(row)}`);
 
-      await chatBanner(page).locator('[data-ha-act="dismiss-banner"]').click();
+      await chatBanner(page).locator("[data-notice-close]").click();
       await chatBanner(page).waitFor({ state: "hidden" });
       await openMenu(page);
       const pop = await page.locator("#ha-pop-body").innerText();

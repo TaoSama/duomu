@@ -60,10 +60,10 @@
     }
   }
 
-  function readSnoozed(storage) {
+  function readSnoozed(storage, key = STORAGE_KEY) {
     try {
       const store = resolveStorage(storage);
-      const raw = store?.getItem?.(STORAGE_KEY);
+      const raw = store?.getItem?.(key);
       if (!raw) return {};
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -89,18 +89,18 @@
     }
   }
 
-  function writeSnoozed(map, storage) {
+  function writeSnoozed(map, storage, key = STORAGE_KEY) {
     try {
       const store = resolveStorage(storage);
       const entries = Object.entries(map || {});
       if (!entries.length) {
-        store?.removeItem?.(STORAGE_KEY);
+        store?.removeItem?.(key);
         return;
       }
       const trimmed = entries.length > MAX_SNOOZE_RECORDS
         ? entries.sort((a, b) => (b[1].snoozedAt || 0) - (a[1].snoozedAt || 0)).slice(0, MAX_SNOOZE_RECORDS)
         : entries;
-      store?.setItem?.(STORAGE_KEY, JSON.stringify(Object.fromEntries(trimmed)));
+      store?.setItem?.(key, JSON.stringify(Object.fromEntries(trimmed)));
     } catch {
       /* storage unavailable or quota exceeded */
     }

@@ -47,6 +47,7 @@
   border-radius: calc(10px * var(--round));
   background: var(--bg-2);
 }
+.wb-module-notice-actions { display: flex; align-items: center; gap: 12px; margin-inline-start: auto; }
 .wb-module-notice-copy { display: flex; align-items: baseline; gap: 8px; }
 .wb-module-notice-copy > :is(svg, .spinner) { align-self: start; margin-top: 4px; }
 .wb-module-notice-copy strong { font-size: var(--fs-body); font-weight: var(--fw-strong); }

@@ -81,6 +81,7 @@ duomuApp.register(function* (shared) {
     clearWaitTimer(preview);
     preview?.request?.abort();
     preview = null;
+    globalThis.duomuInlineNotice?.("prompt-preview", null);
     larkPanel.hidden = true;
     larkPanel.innerHTML = "";
     if (dialog.open) dialog.close();
@@ -1420,6 +1421,12 @@ duomuApp.register(function* (shared) {
     renderLarkPanel(run, targetKind);
   }
 
+  function previewWarning(message, { uncertain = false, empty = false, attempt } = {}) {
+    const notice = globalThis.duomuInlineNotice?.("prompt-preview", [uncertain, message, attempt]);
+    if (notice?.hidden) return "";
+    return `<div class="pb-preview-warn${empty ? " pb-preview-error" : ""}" role="alert" data-inline-notice${uncertain ? ' data-pb-lark-uncertain="1"' : ""}><span>${esc(message)}</span>${notice?.button || ""}</div>`;
+  }
+
   function renderLarkPanel(run, targetKind) {
     const convs = run.larkConvs || [];
     // Never pre-select a recipient automatically: require explicit user choice (R3 P1-3).
@@ -1470,9 +1477,7 @@ duomuApp.register(function* (shared) {
         </div>`
       : "";
 
-    const statusHtml = run.larkUncertain
-      ? `<div class="pb-preview-warn" role="alert" data-pb-lark-uncertain="1">${esc(run.larkUncertain)}</div>`
-      : "";
+    const statusHtml = run.larkUncertain ? previewWarning(run.larkUncertain, { uncertain: true }) : "";
 
     larkPanel.hidden = false;
     larkPanel.innerHTML = gifHtml + selectHtml + footerHtml + statusHtml;
@@ -1494,6 +1499,7 @@ duomuApp.register(function* (shared) {
   }
 
   function renderReady(run) {
+    globalThis.duomuInlineNotice?.("prompt-preview", null);
     clearWaitTimer(run);
     window.duomuRichText.replaceThread(body, shared.md(run.reply, { rich: true, session: true }));
     updatePreviewMeta(run);
@@ -1670,9 +1676,9 @@ duomuApp.register(function* (shared) {
       const errMsg = request.signal.aborted ? tx("生成超时", "Preview timed out") : shared.asideErrorMessage(err);
       if (run.reply.trim()) {
         window.duomuRichText.replaceThread(body, shared.md(run.reply, { rich: true, session: true }));
-        body.insertAdjacentHTML("beforeend", `<div class="pb-preview-warn" role="alert">${esc(errMsg)}</div>`);
+        body.insertAdjacentHTML("beforeend", previewWarning(errMsg, { attempt: startedAt }));
       } else {
-        body.innerHTML = `<div class="pb-preview-warn pb-preview-error" role="alert">${esc(errMsg)}</div>`;
+        body.innerHTML = previewWarning(errMsg, { empty: true, attempt: startedAt });
       }
       footer.innerHTML = `<button type="button" class="btn" data-preview-action="close">${esc(tx("关闭", "Close"))}</button><button type="button" class="btn primary" data-preview-action="retry">${esc(tx("重试", "Retry"))}</button>`;
     } finally {
