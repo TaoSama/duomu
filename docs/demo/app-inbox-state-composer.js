@@ -48,10 +48,12 @@ duomuApp.register(function* (shared) {
     get inboxAiFooterManual() { return inboxAiFooterManual; }, set inboxAiFooterManual(value) { inboxAiFooterManual = !!value; },
     get inboxInput() { return inboxInput; },
     set inboxInput(value) {
+      inboxHandoffEdit = {};
       inboxEditorRevisions.reply = ++inboxEditorRevision;
       if (value !== inboxInput) inboxEditorRevisions.rewritten = inboxEditorRevision; // unless typedInboxInput knows better
       inboxInput = value;
     },
+    get inboxHandoffEdit() { return inboxHandoffEdit; },
     get inboxEditorRevisions() { return inboxEditorRevisions; },
     get inboxSentBanner() { return inboxSentBanner; }, set inboxSentBanner(value) { inboxSentBanner = value; },
     get inboxModePicked() { return inboxModePicked; }, set inboxModePicked(value) { inboxModePicked = value; },
@@ -147,6 +149,7 @@ duomuApp.register(function* (shared) {
       ? globalThis.duomuInboxMention.serialize(id, editor, text) : text.trim();
   }
   let inboxMode = "reply", inboxDraft = null, inboxInput = "", inboxSentBanner = "", inboxAiFooter = true, inboxAiFooterManual = false;
+  let inboxHandoffEdit = {};
   let inboxEditorRevision = 0, inboxEditorRevisions = { reply: 0, aiDraft: 0 };
   let inboxModePicked = false;
   let inboxUnread = null; // { conv, anchorId, count, jump } captured when opening a chat with unread messages
@@ -174,6 +177,7 @@ duomuApp.register(function* (shared) {
     inboxAiFooter = next?.aiFooter ?? true;
     inboxAiFooterManual = !!next?.aiFooterManual;
     inboxEditorRevisions = next?.revisions || { reply: ++inboxEditorRevision, aiDraft: ++inboxEditorRevision };
+    inboxHandoffEdit = {};
     inboxTopicContext = threadID;
     inboxJumpBack = null;
     if (inboxCur) {

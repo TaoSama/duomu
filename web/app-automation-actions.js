@@ -243,7 +243,7 @@ duomuApp.register(function* (shared) {
       const ta = (0, shared.$)("#inbox-detail [data-conv-input]");
       const input = ta ? ta.value : shared.inboxInput, id = shared.inboxCur, topic = shared.inboxTopicContext;
       if (shared.inboxHandoffs.has(id)) return;
-      const edit = shared.inboxEditorRevisions.reply;
+      const edit = shared.inboxHandoffEdit;
       const text = input.trim() || (b.hasAttribute("data-wb-inbox-watch") ? "请跟进这条告警，把进展和需要我确认的事项告诉我" : "");
       const draftFiles = (0, shared.selectInboxFiles)(), files = [...draftFiles.files], fileBox = shared.inboxFileBox;
       if (!text && !files.length) { (0, shared.toast)((globalThis.DuomuI18n?.t("inbox.needDuomuNote") ?? "先输入要交给 Duomu 处理的说明"), "attn"); ta?.focus(); return; }

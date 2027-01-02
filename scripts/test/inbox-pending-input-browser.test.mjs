@@ -397,6 +397,26 @@ for (const [where, { input, send, hash, done, confirm, enter, leave }] of Object
     if (!confirm) await value(page, input, "");
   });
 
+  if (input === GH) test("GitHub task: returning to an unchanged default task starts a new handoff", async (t) => {
+    const page = await open(t, hash, SAY);
+    await enter(page);
+    const original = await page.locator(input).inputValue();
+    assert.ok(original);
+    await page.evaluate(() => { window.__sent.lost = "answer"; });
+    await sendGitHub(page, "collie");
+    await release(page);
+    await page.waitForFunction((b) => !document.querySelector(b).disabled, send);
+    await leave(page);
+    assert.equal(await page.locator(input).inputValue(), original);
+    await page.evaluate(() => { window.__sent.lost = ""; });
+    await sendGitHub(page, "collie", 2);
+    const ids = await page.evaluate(() => window.__sent.ids);
+    assert.ok(ids[0] && ids[1] && ids[0] !== ids[1]);
+    await release(page);
+    await settled(page, "collie");
+    await value(page, input, "");
+  });
+
   test(`${where}: the same words typed again, or after leaving, are a message of their own`, async (t) => {
     const page = await start(t);
     await click(page, "answer");
