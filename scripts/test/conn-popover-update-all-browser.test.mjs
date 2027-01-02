@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
-import { installDemoRoute } from "./activity-log-browser-harness.mjs";
+import { appStarted, installDemoRoute } from "./activity-log-browser-harness.mjs";
 
 const playwright = process.env.COLLIE_TEST_PLAYWRIGHT;
 const require = createRequire(import.meta.url);
@@ -43,9 +43,19 @@ async function open(t, { width = 1440, height = 900, mobile = false, lang = "zh"
   const page = await context.newPage();
   page.setDefaultTimeout(8000);
   page.on("pageerror", (err) => errors.push(err.message));
-  await page.goto(demo + path, { waitUntil: "networkidle" });
+  await page.goto(demo + path, { waitUntil: "load" });
+  await appStarted(page);
   t.after(() => assert.deepEqual(errors, [], "page errors"));
   return page;
+}
+
+async function withOpen(t, opts, path, run) {
+  const page = await open(t, opts, path);
+  try {
+    return await run(page);
+  } finally {
+    await page.context().close();
+  }
 }
 
 test("Variant A baseline fixes + Update All click, progress, Hub->Node order, and completion", async (t) => {
@@ -246,77 +256,78 @@ test("390px mobile updating (collapsed popover) folds 4 icons into More menu wit
     { lang: "zh", theme: "light", expected: ["工作台", "更新日志", "电脑", "设置"] },
     { lang: "en", theme: "dark", expected: ["Workbench", "Release notes", "Computers", "Settings"] },
   ]) {
-    const page = await open(t, {
+    await withOpen(t, {
       width: 390,
       height: 844,
       mobile: true,
       lang: cfg.lang,
       theme: cfg.theme,
       initScript: updatingRolloutScript,
-    }, "?ha=update&clean#/devices/connect");
-    // Return from Devices view to mobile sidebar list view so .side-foot is visible
-    await page.locator("#v-devices .back").click();
-    await page.locator(".side-foot.has-wide-foot #foot-more").waitFor({ state: "visible" });
+    }, "?ha=update&clean#/devices/connect", async (page) => {
+      // Return from Devices view to mobile sidebar list view so .side-foot is visible
+      await page.locator("#v-devices .back").click();
+      await page.locator(".side-foot.has-wide-foot #foot-more").waitFor({ state: "visible" });
 
-    const pre = await page.evaluate(({ lang }) => {
-      const hiddenSec = [...document.querySelectorAll(".side-foot .foot-actions > a.icon-btn")]
-        .filter((el) => getComputedStyle(el).display === "none").length;
-      const overflowX = document.documentElement.scrollWidth > window.innerWidth;
-      const visStatus = [...document.querySelectorAll("#herdr-status, #herdr-status-short, .foot-pill-text")]
-        .find((el) => getComputedStyle(el).display !== "none");
-      const upd = document.querySelector("#update-note");
-      const footText = visStatus?.textContent.trim() || "";
-      const cjk = lang === "en" ? /[\u4e00-\u9fff]/.test(footText + (upd?.textContent || "")) : false;
-      return {
-        hiddenSec,
-        overflowX,
-        footText,
-        updText: upd?.textContent.trim() || "",
-        statusClipped: visStatus ? visStatus.scrollWidth > visStatus.clientWidth + 1 : true,
-        updClipped: upd ? upd.scrollWidth > upd.clientWidth + 1 : true,
-        hasAmberPart: Boolean(visStatus?.querySelector(".foot-transit-part")),
-        cjk,
-      };
-    }, { lang: cfg.lang });
-    assert.equal(pre.hiddenSec, 4, "4 secondary icons must be folded at 390px during updating");
-    assert.equal(pre.overflowX, false, "zero horizontal overflow at 390px");
-    assert.equal(pre.statusClipped, false, `390px footer status must not clip: ${pre.footText}`);
-    assert.equal(pre.updClipped, false, `390px update pill must not clip: ${pre.updText}`);
-    assert.equal(pre.hasAmberPart, true, "390px split-count must render amber transit part");
-    assert.equal(pre.cjk, false, "EN 390px footer must have zero CJK");
+      const pre = await page.evaluate(({ lang }) => {
+        const hiddenSec = [...document.querySelectorAll(".side-foot .foot-actions > a.icon-btn")]
+          .filter((el) => getComputedStyle(el).display === "none").length;
+        const overflowX = document.documentElement.scrollWidth > window.innerWidth;
+        const visStatus = [...document.querySelectorAll("#herdr-status, #herdr-status-short, .foot-pill-text")]
+          .find((el) => getComputedStyle(el).display !== "none");
+        const upd = document.querySelector("#update-note");
+        const footText = visStatus?.textContent.trim() || "";
+        const cjk = lang === "en" ? /[\u4e00-\u9fff]/.test(footText + (upd?.textContent || "")) : false;
+        return {
+          hiddenSec,
+          overflowX,
+          footText,
+          updText: upd?.textContent.trim() || "",
+          statusClipped: visStatus ? visStatus.scrollWidth > visStatus.clientWidth + 1 : true,
+          updClipped: upd ? upd.scrollWidth > upd.clientWidth + 1 : true,
+          hasAmberPart: Boolean(visStatus?.querySelector(".foot-transit-part")),
+          cjk,
+        };
+      }, { lang: cfg.lang });
+      assert.equal(pre.hiddenSec, 4, "4 secondary icons must be folded at 390px during updating");
+      assert.equal(pre.overflowX, false, "zero horizontal overflow at 390px");
+      assert.equal(pre.statusClipped, false, `390px footer status must not clip: ${pre.footText}`);
+      assert.equal(pre.updClipped, false, `390px update pill must not clip: ${pre.updText}`);
+      assert.equal(pre.hasAmberPart, true, "390px split-count must render amber transit part");
+      assert.equal(pre.cjk, false, "EN 390px footer must have zero CJK");
 
-    await page.locator("#foot-more").click();
-    await page.locator("#foot-menu:not([hidden])").waitFor({ state: "visible" });
+      await page.locator("#foot-more").click();
+      await page.locator("#foot-menu:not([hidden])").waitFor({ state: "visible" });
 
-    const menuAudit = await page.evaluate(({ lang }) => {
-      const menu = document.querySelector("#foot-menu");
-      const mr = menu.getBoundingClientRect();
-      const folded = [...menu.querySelectorAll(".foot-menu-folded [role='menuitem']")];
-      const labels = folded.map((el) => el.textContent.trim());
-      const heights = folded.map((el) => Math.round(el.getBoundingClientRect().height));
-      const allIcons = folded.every((el) => Boolean(el.querySelector("svg")));
-      const cjk = lang === "en" ? /[\u4e00-\u9fff]/.test(menu.textContent) : false;
-      return {
-        count: folded.length,
-        labels,
-        heights,
-        allIcons,
-        cjk,
-        inViewport: mr.left >= 0 && mr.right <= window.innerWidth + 1 && mr.top >= 0 && mr.bottom <= window.innerHeight + 1,
-        overflowX: document.documentElement.scrollWidth > window.innerWidth,
-      };
-    }, { lang: cfg.lang });
+      const menuAudit = await page.evaluate(({ lang }) => {
+        const menu = document.querySelector("#foot-menu");
+        const mr = menu.getBoundingClientRect();
+        const folded = [...menu.querySelectorAll(".foot-menu-folded [role='menuitem']")];
+        const labels = folded.map((el) => el.textContent.trim());
+        const heights = folded.map((el) => Math.round(el.getBoundingClientRect().height));
+        const allIcons = folded.every((el) => Boolean(el.querySelector("svg")));
+        const cjk = lang === "en" ? /[\u4e00-\u9fff]/.test(menu.textContent) : false;
+        return {
+          count: folded.length,
+          labels,
+          heights,
+          allIcons,
+          cjk,
+          inViewport: mr.left >= 0 && mr.right <= window.innerWidth + 1 && mr.top >= 0 && mr.bottom <= window.innerHeight + 1,
+          overflowX: document.documentElement.scrollWidth > window.innerWidth,
+        };
+      }, { lang: cfg.lang });
 
-    assert.equal(menuAudit.count, 4, "More menu exposes exact 4 folded items");
-    assert.deepEqual(menuAudit.labels, cfg.expected);
-    assert.equal(menuAudit.allIcons, true);
-    assert.ok(menuAudit.heights.every((h) => h >= 44), `mobile folded menu items >=44px (${menuAudit.heights})`);
-    assert.equal(menuAudit.inViewport, true);
-    assert.equal(menuAudit.overflowX, false);
-    assert.equal(menuAudit.cjk, false);
+      assert.equal(menuAudit.count, 4, "More menu exposes exact 4 folded items");
+      assert.deepEqual(menuAudit.labels, cfg.expected);
+      assert.equal(menuAudit.allIcons, true);
+      assert.ok(menuAudit.heights.every((h) => h >= 44), `mobile folded menu items >=44px (${menuAudit.heights})`);
+      assert.equal(menuAudit.inViewport, true);
+      assert.equal(menuAudit.overflowX, false);
+      assert.equal(menuAudit.cjk, false);
 
-    await page.keyboard.press("Escape");
-    await page.locator("#foot-menu").waitFor({ state: "hidden" });
+      await page.keyboard.press("Escape");
+      await page.locator("#foot-menu").waitFor({ state: "hidden" });
+    });
   }
 
   // Foldable (710x900, 760x900) and Desktop EN Dark (1440x900): zero overflow & zero CJK in EN
@@ -325,46 +336,47 @@ test("390px mobile updating (collapsed popover) folds 4 icons into More menu wit
     { width: 760, height: 900, mobile: true, lang: "zh", theme: "light" },
     { width: 1440, height: 900, mobile: false, lang: "en", theme: "dark" },
   ]) {
-    const page = await open(t, vp, "?ha=update&clean#/devices/connect");
-    if (vp.mobile) await page.locator(vp.width < 600 ? "#v-devices .back" : ".sidebar-toggle").click();
-    await page.locator("#nav-devices").click();
-    await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
-    const audit = await page.evaluate(({ lang }) => {
-      const pop = document.querySelector("#ha-pop");
-      const visStatus = [...document.querySelectorAll("#herdr-status, #herdr-status-short, .foot-pill-text")]
-        .find((el) => getComputedStyle(el).display !== "none");
-      return {
-        overflowX: document.documentElement.scrollWidth > window.innerWidth,
-        cjk: lang === "en" ? /[\u4e00-\u9fff]/.test(pop.textContent) : false,
-        hasUpdateBtn: Boolean(pop.querySelector('[data-ha-act="update-all"]')),
-        statusClipped: visStatus ? visStatus.scrollWidth > visStatus.clientWidth + 1 : true,
-        footText: visStatus?.textContent.trim() || "",
-      };
-    }, { lang: vp.lang });
-    assert.equal(audit.overflowX, false, `zero overflow at ${vp.width}x${vp.height}`);
-    assert.equal(audit.cjk, false, `zero CJK in EN popover at ${vp.width}x${vp.height}`);
-    assert.equal(audit.hasUpdateBtn, true);
-    assert.equal(audit.statusClipped, false, `footer status clipped at ${vp.width}x${vp.height}: ${audit.footText}`);
-    if (vp.mobile) {
-      // Unified mobile control spec: visible height ~32px, real elementFromPoint hit height >=44px
-      const btnMetrics = await page.evaluate(() => {
-        const vw = window.innerWidth, vh = window.innerHeight;
-        return [...document.querySelectorAll("#ha-pop button.btn, #ha-pop-more")].map((b) => {
-          const r = b.getBoundingClientRect();
-          const cx = Math.min(vw - 1, Math.max(0, Math.round((r.left + r.right) / 2)));
-          const owns = (y) => {
-            if (y < 0 || y >= vh) return false;
-            const h = document.elementFromPoint(cx, y);
-            return Boolean(h && (h === b || b.contains(h)));
-          };
-          let top = r.top, bot = r.bottom;
-          for (let dy = 1; dy <= 16; dy++) { if (owns(r.top - dy)) top = r.top - dy; else break; }
-          for (let dy = 1; dy <= 16; dy++) { if (owns(r.bottom + dy)) bot = r.bottom + dy; else break; }
-          return { visH: Math.round(r.height), hitH: Math.round(bot - top) };
+    await withOpen(t, vp, "?ha=update&clean#/devices/connect", async (page) => {
+      if (vp.mobile) await page.locator(vp.width < 600 ? "#v-devices .back" : ".sidebar-toggle").click();
+      await page.locator("#nav-devices").click();
+      await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+      const audit = await page.evaluate(({ lang }) => {
+        const pop = document.querySelector("#ha-pop");
+        const visStatus = [...document.querySelectorAll("#herdr-status, #herdr-status-short, .foot-pill-text")]
+          .find((el) => getComputedStyle(el).display !== "none");
+        return {
+          overflowX: document.documentElement.scrollWidth > window.innerWidth,
+          cjk: lang === "en" ? /[\u4e00-\u9fff]/.test(pop.textContent) : false,
+          hasUpdateBtn: Boolean(pop.querySelector('[data-ha-act="update-all"]')),
+          statusClipped: visStatus ? visStatus.scrollWidth > visStatus.clientWidth + 1 : true,
+          footText: visStatus?.textContent.trim() || "",
+        };
+      }, { lang: vp.lang });
+      assert.equal(audit.overflowX, false, `zero overflow at ${vp.width}x${vp.height}`);
+      assert.equal(audit.cjk, false, `zero CJK in EN popover at ${vp.width}x${vp.height}`);
+      assert.equal(audit.hasUpdateBtn, true);
+      assert.equal(audit.statusClipped, false, `footer status clipped at ${vp.width}x${vp.height}: ${audit.footText}`);
+      if (vp.mobile) {
+        // Unified mobile control spec: visible height ~32px, real elementFromPoint hit height >=44px
+        const btnMetrics = await page.evaluate(() => {
+          const vw = window.innerWidth, vh = window.innerHeight;
+          return [...document.querySelectorAll("#ha-pop button.btn, #ha-pop-more")].map((b) => {
+            const r = b.getBoundingClientRect();
+            const cx = Math.min(vw - 1, Math.max(0, Math.round((r.left + r.right) / 2)));
+            const owns = (y) => {
+              if (y < 0 || y >= vh) return false;
+              const h = document.elementFromPoint(cx, y);
+              return Boolean(h && (h === b || b.contains(h)));
+            };
+            let top = r.top, bot = r.bottom;
+            for (let dy = 1; dy <= 16; dy++) { if (owns(r.top - dy)) top = r.top - dy; else break; }
+            for (let dy = 1; dy <= 16; dy++) { if (owns(r.bottom + dy)) bot = r.bottom + dy; else break; }
+            return { visH: Math.round(r.height), hitH: Math.round(bot - top) };
+          });
         });
-      });
-      assert.ok(btnMetrics.length >= 2 && btnMetrics.every((m) => m.visH <= 34 && m.hitH >= 43), `mobile/foldable buttons compact (~32px) with >=44px hit at ${vp.width}px: ${JSON.stringify(btnMetrics)}`);
-    }
+        assert.ok(btnMetrics.length >= 2 && btnMetrics.every((m) => m.visH <= 34 && m.hitH >= 43), `mobile/foldable buttons compact (~32px) with >=44px hit at ${vp.width}px: ${JSON.stringify(btnMetrics)}`);
+      }
+    });
   }
 });
 
@@ -567,58 +579,59 @@ test("R2 P1-2, P1-4, P1-5: Grace expiry drops to offline, offline/unknown never 
 
 test("R3 P1: Trust backend outdated=false for dev Hub and newer Hub (> latest); skip Hub and update older nodes cleanly", async (t) => {
   for (const hubVer of ["dev", "v0.2.43"]) {
-    const page = await open(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=update&clean#/devices/connect");
-    await page.locator("#update-note").waitFor({ state: "visible" });
-    await page.evaluate((ver) => {
-      window.__duomuDemoHA.primary.version = ver;
-      window.__updatePosts = [];
-      const orig = window.fetch;
-      window.fetch = (input, init) => {
-        const u = typeof input === "string" ? input : input?.url || "";
-        const method = (init?.method || "GET").toUpperCase();
-        if (u.includes("/api/update") && method === "POST") {
-          const qs = new URL(u, location.origin).searchParams;
-          const mid = qs.get("machine") || "";
-          window.__updatePosts.push(mid);
-          if (!mid) {
-            return Promise.resolve(new Response(JSON.stringify({ error: "dev build cannot self-update" }), {
-              status: 400, headers: { "Content-Type": "application/json" },
-            }));
+    await withOpen(t, { width: 1440, height: 900, lang: "zh", theme: "light" }, "?ha=update&clean#/devices/connect", async (page) => {
+      await page.locator("#update-note").waitFor({ state: "visible" });
+      await page.evaluate((ver) => {
+        window.__duomuDemoHA.primary.version = ver;
+        window.__updatePosts = [];
+        const orig = window.fetch;
+        window.fetch = (input, init) => {
+          const u = typeof input === "string" ? input : input?.url || "";
+          const method = (init?.method || "GET").toUpperCase();
+          if (u.includes("/api/update") && method === "POST") {
+            const qs = new URL(u, location.origin).searchParams;
+            const mid = qs.get("machine") || "";
+            window.__updatePosts.push(mid);
+            if (!mid) {
+              return Promise.resolve(new Response(JSON.stringify({ error: "dev build cannot self-update" }), {
+                status: 400, headers: { "Content-Type": "application/json" },
+              }));
+            }
           }
-        }
-        if (u.includes("/api/version")) {
-          const ha = window.__duomuDemoHA;
-          const mac = ha.machines.find((x) => x.id === "macbook");
-          const machines = [
-            { id: "", name: ha.primary.name, local: true, online: true, version: ver, conn_state: "online", outdated: false },
-            { id: "macbook", name: "macbook", local: false, online: !!mac.online, version: mac.version, conn_state: mac.conn_state || "online", outdated: mac.version !== "v0.2.42" },
-            { id: "studio", name: "studio", local: false, online: false, version: "v0.2.41", conn_state: "offline", outdated: false },
-          ];
-          return Promise.resolve(new Response(JSON.stringify({
-            version: ver, latest: "v0.2.42", outdated: machines.filter((m) => m.outdated).map((m) => m.name), machines,
-          }), { status: 200, headers: { "Content-Type": "application/json" } }));
-        }
-        return orig(input, init);
-      };
-    }, hubVer);
+          if (u.includes("/api/version")) {
+            const ha = window.__duomuDemoHA;
+            const mac = ha.machines.find((x) => x.id === "macbook");
+            const machines = [
+              { id: "", name: ha.primary.name, local: true, online: true, version: ver, conn_state: "online", outdated: false },
+              { id: "macbook", name: "macbook", local: false, online: !!mac.online, version: mac.version, conn_state: mac.conn_state || "online", outdated: mac.version !== "v0.2.42" },
+              { id: "studio", name: "studio", local: false, online: false, version: "v0.2.41", conn_state: "offline", outdated: false },
+            ];
+            return Promise.resolve(new Response(JSON.stringify({
+              version: ver, latest: "v0.2.42", outdated: machines.filter((m) => m.outdated).map((m) => m.name), machines,
+            }), { status: 200, headers: { "Content-Type": "application/json" } }));
+          }
+          return orig(input, init);
+        };
+      }, hubVer);
 
-    await page.locator("#update-note").click();
-    await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
-    await page.locator('#ha-pop [data-ha-act="update-all"]').click();
-    await page.locator('#ha-pop [data-ha-act="update-done-dismiss"]').waitFor({ state: "visible", timeout: 8000 });
+      await page.locator("#update-note").click();
+      await page.locator("#ha-pop:not([hidden])").waitFor({ state: "visible" });
+      await page.locator('#ha-pop [data-ha-act="update-all"]').click();
+      await page.locator('#ha-pop [data-ha-act="update-done-dismiss"]').waitFor({ state: "visible", timeout: 8000 });
 
-    const res = await page.evaluate(() => ({
-      posts: window.__updatePosts,
-      hubRight: document.querySelector("[data-pop-primary] .ha-pop-hub-r")?.textContent.trim() || "",
-      hubDot: document.querySelector("[data-pop-primary] .dot")?.className || "",
-      macVer: window.__duomuDemoHA.machines.find((x) => x.id === "macbook").version,
-      footText: document.querySelector("#ha-pop-foot")?.textContent.trim() || "",
-    }));
-    assert.deepEqual(res.posts, ["macbook"], `${hubVer} Hub must be skipped (0 Hub POSTs) and only macbook updated`);
-    assert.equal(res.macVer, "v0.2.42", `${hubVer} Hub scenario must upgrade macbook to v0.2.42`);
-    assert.match(res.hubRight, /^(…|\d+ms)$/, `${hubVer} Hub must keep latency and never claim upgraded to .42 or failed`);
-    assert.match(res.hubDot, /\bonline\b/);
-    assert.match(res.footText, /1 台已升至 \.42 · 1 台离线跳过/);
+      const res = await page.evaluate(() => ({
+        posts: window.__updatePosts,
+        hubRight: document.querySelector("[data-pop-primary] .ha-pop-hub-r")?.textContent.trim() || "",
+        hubDot: document.querySelector("[data-pop-primary] .dot")?.className || "",
+        macVer: window.__duomuDemoHA.machines.find((x) => x.id === "macbook").version,
+        footText: document.querySelector("#ha-pop-foot")?.textContent.trim() || "",
+      }));
+      assert.deepEqual(res.posts, ["macbook"], `${hubVer} Hub must be skipped (0 Hub POSTs) and only macbook updated`);
+      assert.equal(res.macVer, "v0.2.42", `${hubVer} Hub scenario must upgrade macbook to v0.2.42`);
+      assert.match(res.hubRight, /^(…|\d+ms)$/, `${hubVer} Hub must keep latency and never claim upgraded to .42 or failed`);
+      assert.match(res.hubDot, /\bonline\b/);
+      assert.match(res.footText, /1 台已升至 \.42 · 1 台离线跳过/);
+    });
   }
 });
 

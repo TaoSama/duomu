@@ -1,0 +1,16 @@
+  Agent command center  Group: Project  g
+   All 3   Needs you 0   Working 0   Ready 1          ›
+  ─────────────────────────────────────────────────────
+      Tasks
+  /workspace/project-a  2
+    ○ Check build output
+    ● Update docs
+
+  /workspace/demo  1
+  › ○ Untitled task
+
+      Show more
+
+
+
+  ? help  esc back  ↑/↓ move  enter open  n new

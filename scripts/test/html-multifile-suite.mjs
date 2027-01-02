@@ -13,7 +13,8 @@ import { promisify } from "node:util";
 // For a devbox Chrome container, set COLLIE_TEST_PREVIEW_HOST to its host gateway.
 // COLLIE_TEST_CDP=http://127.0.0.1:9222 node --test scripts/test/html-multifile.test.mjs
 // The 20 MB report takes a while to open, so each screen size has its own test file
-// and every part opens its own page beside the others, on one hub built once.
+// and every part opens its own page sequentially on one hub built once (running all
+// four 20 MB srcdoc loads concurrently starves Chromium on single-core runners).
 const endpoint = process.env.COLLIE_TEST_CDP;
 const fixtureStart = `<!doctype html>
 <link rel="stylesheet" href="style.css">
@@ -167,7 +168,7 @@ const reportFrame = (reader) => reader.frameLocator(sandboxed);
 const horizontalWheelClaimed = (locator, deltaX) => locator.evaluate((el, dx) =>
   !el.dispatchEvent(new WheelEvent("wheel", { deltaX: dx, bubbles: true, cancelable: true })), deltaX);
 
-export const htmlMultifileSuite = (mobile) => describe(`the live Duomu HTML reader loads a scoped multi-file prototype (${mobile ? "phone" : "desktop"})`, { skip: !endpoint, concurrency: true }, () => {
+export const htmlMultifileSuite = (mobile) => describe(`the live Duomu HTML reader loads a scoped multi-file prototype (${mobile ? "phone" : "desktop"})`, { skip: !endpoint }, () => {
   let hub, browser;
   before(async () => {
     hub = await setup();

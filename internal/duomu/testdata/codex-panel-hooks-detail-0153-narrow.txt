@@ -1,0 +1,17 @@
+╭──────────────────────────────────────────────────────╮
+│ >_ OpenAI Codex (v0.153.4)                           │
+│                                                      │
+│ model:       model-alpha medium   /model to change   │
+│ directory:   /workspace/demo                         │
+│ permissions: YOLO mode                               │
+╰──────────────────────────────────────────────────────╯
+
+  Tip: New Build faster with Codex.
+
+
+  PreToolUse hooks
+  Turn hooks on or off. Your changes are saved automati
+
+  No hooks installed for this event.
+
+  Press esc to go back
