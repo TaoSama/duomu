@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,25 +30,49 @@ var watchBatchQuotaCases = []watchBatchQuotaCase{
 }
 
 type watchQuotaHarness struct {
-	t    *testing.T
-	sp   *Super
-	h    *extHost
-	man  *ExtManifest
-	now  time.Time
-	rule *ExtWatchRule
-	seq  int
+	t         *testing.T
+	sp        *Super
+	h         *extHost
+	man       *ExtManifest
+	clockMu   sync.Mutex
+	now       time.Time
+	realClock bool
+	rule      *ExtWatchRule
+	seq       int
 	// msgAt overrides the next message's send time when set.
 	msgAt time.Time
+}
+
+func (x *watchQuotaHarness) currentNow() time.Time {
+	x.clockMu.Lock()
+	defer x.clockMu.Unlock()
+	if x.realClock {
+		return time.Now()
+	}
+	return x.now
+}
+
+func (x *watchQuotaHarness) advance(d time.Duration) time.Time {
+	x.clockMu.Lock()
+	defer x.clockMu.Unlock()
+	x.now = x.now.Add(d)
+	return x.now
+}
+
+func (x *watchQuotaHarness) useRealClock() {
+	x.clockMu.Lock()
+	x.realClock = true
+	x.clockMu.Unlock()
 }
 
 func newWatchQuotaHarness(t *testing.T, tc watchBatchQuotaCase, policy *WatchWakePolicy) *watchQuotaHarness {
 	t.Helper()
 	sp, h, _ := newExtTestHub(t)
 	pid := addTestSmallModelProvider(t, h)
+	x := &watchQuotaHarness{t: t, sp: sp, h: h, man: h.cat["fake"], now: time.Now()}
+	sp.nowFn = x.currentNow
 	startExt(t, h, "fake")
 	h.configure("fake", func(x *ExtSetting) { x.NoWrites = false })
-	x := &watchQuotaHarness{t: t, sp: sp, h: h, man: h.cat["fake"], now: time.Now()}
-	sp.nowFn = func() time.Time { return x.now }
 	sp.SetIngressSemanticHook(func(context.Context, ExtWatchRule, IngressEvent) (IngressSemanticResult, error) {
 		return IngressSemanticResult{Verdict: watchActionWake, Summary: "命中"}, nil
 	})
@@ -76,7 +101,7 @@ func (x *watchQuotaHarness) send() string {
 	x.t.Helper()
 	x.seq++
 	id := fmt.Sprintf("msg_q_%d", x.seq)
-	at := x.now
+	at := x.currentNow()
 	if !x.msgAt.IsZero() {
 		at = x.msgAt
 	}
@@ -92,8 +117,8 @@ func (x *watchQuotaHarness) send() string {
 
 func (x *watchQuotaHarness) flush(after time.Duration) int {
 	x.t.Helper()
-	x.now = x.now.Add(after)
-	n, err := x.sp.flushDueWatchBatches(x.now)
+	now := x.advance(after)
+	n, err := x.sp.flushDueWatchBatches(now)
 	if err != nil {
 		x.t.Fatalf("flush: %v", err)
 	}
@@ -220,7 +245,7 @@ func TestWatchBatchMergesEveryExecMode(t *testing.T) {
 			var last string
 			for i := 0; i < 3; i++ {
 				last = x.send()
-				x.now = x.now.Add(time.Second)
+				x.advance(time.Second)
 			}
 			if got := x.actionCount(); got != 0 {
 				t.Fatalf("burst produced %d actions before the quiet deadline", got)
@@ -326,7 +351,7 @@ func TestWatchReplyQuotaCountsRepliesAndSkipsOverLimit(t *testing.T) {
 				}
 
 				// Replies leave the rolling window and the rule answers again.
-				x.now = x.now.Add(2 * time.Hour) // done_at uses the real clock; leave slack for slow runs
+				x.advance(2 * time.Hour) // done_at uses the real clock; leave slack for slow runs
 				round()
 				if got := x.actionCount(); got != before+1 {
 					t.Fatalf("after the window: %d new actions, want 1", got-before)
@@ -470,7 +495,7 @@ func TestWatchQuotaHoldsAtSendTime(t *testing.T) {
 			}
 			// Once the window passes, the refused reply can still go out and
 			// is recorded as replied.
-			x.now = x.now.Add(2 * time.Hour) // done_at uses the real clock; leave slack for slow runs
+			x.advance(2 * time.Hour) // done_at uses the real clock; leave slack for slow runs
 			if err := send(1); err != nil {
 				t.Fatalf("retry after the window: %v", err)
 			}
@@ -491,7 +516,7 @@ func TestWatchQuotaHoldsAtSendTime(t *testing.T) {
 func TestWatchBatchFixedReplyAnchorsOnLatestMessage(t *testing.T) {
 	tc := watchBatchQuotaCase{"fixed_auto", watchExecModeFixed, watchReplyModeAuto}
 	x := newWatchQuotaHarness(t, tc, &WatchWakePolicy{Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet}})
-	base := x.now
+	base := x.currentNow()
 	x.msgAt = base.Add(2 * time.Second)
 	later := x.send()
 	x.msgAt = base
@@ -631,7 +656,7 @@ func TestWatchQuotaShortWindowCountsDeliveryTime(t *testing.T) {
 		Batch: WatchBatchPolicy{Mode: watchBatchModeQuiet, Quiet: "3s", MaxWait: "3s"},
 		Quota: WatchQuotaPolicy{Max: 1, Window: "2s"},
 	})
-	x.sp.nowFn = time.Now
+	x.useRealClock()
 	x.send()
 	time.Sleep(3100 * time.Millisecond)
 	if n, err := x.sp.flushDueWatchBatches(time.Now()); err != nil || n != 1 {
