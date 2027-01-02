@@ -33,7 +33,7 @@
   function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, refreshRead, ask, leaveLink, useDraft, editDraft, draftClaim, handOffOnce }) {
     let data = {}, sec = "me", repo = "", query = "", cur = "", mode = "comment";
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
-    let comment = "", task = "", taskEdit = 0, touchesSent = false, sig = "", shownAccount = "", keepDetailTop = 0;
+    let comment = "", task = "", taskEdit = {}, touchesSent = false, sig = "", shownAccount = "", keepDetailTop = 0;
     let detailVersion = 0;
     // What is on its way to GitHub or Duomu, by mode and item: { text, rewritten, through }.
     const outgoing = new Map(), outKey = (id, kind) => `${kind} ${id}`;
@@ -275,7 +275,7 @@
       const back = (kind) => { const out = it && waiting(id, kind); if (out) out.rewritten = false; return out?.text; };
       comment = back("comment") ?? "";
       task = back("collie") ?? (it ? defaultTask(it) : "");
-      taskEdit++;
+      taskEdit = {};
     }
 
     const currentDetailKey = () => JSON.stringify([data.login, cur, current()?.version, current()?.read_generation]);
@@ -495,7 +495,7 @@
           comment = e.target.value;
           if (linked?.prefilled) editDraft?.(linked.prefilled, comment);
         }
-        else { task = e.target.value; taskEdit++; }
+        else { task = e.target.value; taskEdit = {}; }
       }
     });
     root.addEventListener("change", (e) => {

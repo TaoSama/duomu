@@ -35,8 +35,8 @@ func queryPlan(t *testing.T, db *sql.DB, query string, args ...any) string {
 }
 
 type sayAck struct {
-	Entry, Trigger string
-	Replayed       bool
+	Entry, Trigger, Text, Topic string
+	Replayed                    bool
 }
 
 func sayWithClientID(t *testing.T, sp *Super, text, clientID string) sayAck {
@@ -138,7 +138,9 @@ func TestSuperSayConcurrentResendsStoreOneMessage(t *testing.T) {
 	for m := range messages {
 		stored := 0
 		for _, ack := range acks[m] {
-			if ack.Entry != acks[m][0].Entry || ack.Trigger != acks[m][0].Trigger {
+			want := acks[m][0]
+			want.Replayed = ack.Replayed
+			if ack != want || ack.Entry == "" || ack.Trigger == "" || ack.Text != fmt.Sprintf("message %d", m) {
 				t.Fatalf("message %d: acknowledgements differ: %+v and %+v", m, ack, acks[m][0])
 			}
 			if !ack.Replayed {

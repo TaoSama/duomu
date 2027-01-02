@@ -152,7 +152,7 @@ func (sp *Super) clientAckLocked(clientID string) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Keep lost-response retries byte-identical, including mention-expanded text.
+	// Return the original message, including mention-expanded text.
 	return sayAckJSON(entry, trigger, topic, storedText), nil
 }
 

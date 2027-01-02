@@ -163,9 +163,9 @@
   function mount({ api, handOffOnce, $, esc, ico, toast, ask, busy, share, viewport, storage, decisions, item, module, readable, route, read, confirmSummary, active, goHome, afterOverlayBack = (run) => run(), refresh }) {
     let snoozing = "", assisting, confirming, sending = false;
     const acting = new Set();
-    let draftEdit = 0; // changes with every edit of the draft, and on leaving the item
-    globalThis.document?.addEventListener?.("input", (e) => { if (e.target?.id === "wb-triage-draft") draftEdit++; });
-    globalThis.addEventListener?.("hashchange", () => { draftEdit++; });
+    let draftEdit = {}; // changes with every edit of the draft, and on leaving the item
+    globalThis.document?.addEventListener?.("input", (e) => { if (e.target?.id === "wb-triage-draft") draftEdit = {}; });
+    globalThis.addEventListener?.("hashchange", () => { draftEdit = {}; });
     const assistant = () => $("#wb-assistant");
     const snooze = () => $("#wb-snooze");
     const answers = mountAnswers({ api, $, esc });

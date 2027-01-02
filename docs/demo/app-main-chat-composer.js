@@ -91,16 +91,15 @@ duomuApp.register(function* (shared) {
     return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
   }
 
-  // Hands Duomu the message compose() makes for `from`, a place with a box of its own.
-  // `content` is what the box holds: its words, its files, and a number that every edit
-  // and every return to it changes. A try without an answer may have arrived, so while
-  // content stays, the next try keeps its client_id, with the message made anew. When the
-  // hub had it already, this says so and returns false: the click after that is a new one.
-  const unansweredHandoffs = new Map();
-  async function handOffOnce(from, content, compose, opts) {
-    let say = unansweredHandoffs.get(from);
+  // Each edit or change of item retires the previous key, even if the text is
+  // identical. A late network error cannot revive it or retain its attachments.
+  // On retry, keep the ID but rebuild the message with the latest context.
+  const unansweredHandoffs = new WeakMap();
+  async function handOffOnce(from, [edit, ...parts], compose, opts) {
+    const content = [from, ...parts];
+    let say = unansweredHandoffs.get(edit);
     if (say && (say.content.length !== content.length || say.content.some((part, i) => part !== content[i]))) {
-      unansweredHandoffs.delete(from);
+      unansweredHandoffs.delete(edit);
       say = null;
     }
     const text = await compose();
@@ -110,10 +109,10 @@ duomuApp.register(function* (shared) {
       ack = await (0, shared.api)("/api/super/say", { ...opts, body: { text, client_id: say.client_id } });
     } catch (err) {
       const refused = err.status >= 400 && err.status < 500 && err.status !== 408;
-      if (!refused) unansweredHandoffs.set(from, say); // an earlier try stays, whatever comes of this one
+      if (!refused) unansweredHandoffs.set(edit, say); // an earlier try stays, whatever comes of this one
       throw err;
     }
-    unansweredHandoffs.delete(from);
+    unansweredHandoffs.delete(edit);
     if (!ack?.replayed) return true;
     (0, shared.toast)(globalThis.DuomuI18n?.t("inbox.alreadySent") ?? "上次已送到，没有重发");
     return false;
