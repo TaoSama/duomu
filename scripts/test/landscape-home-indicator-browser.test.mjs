@@ -145,29 +145,47 @@ test("terminal keys never touch the edge, and take no more height where they had
   }
 });
 
-for (const [mode, device] of [
+for (const [mode, device, banner] of [
   ["screen", TOOLBAR_HIDDEN],
+  ["screen", { ua: ANDROID, width: 640, height: 99 }],
   ["log", TOOLBAR_HIDDEN],
   ["log", { ua: ANDROID, width: 568, height: 120 }],
+  ["log", { ua: ANDROID, width: 701, height: 99 }],
+  ["log", { ua: ANDROID, width: 780, height: 99, left: 44, right: 44 }, true],
 ]) {
   test(`landscape keyboard keeps ${mode} above the keys and controls visible at ${device.width ?? 874}px`, async (t) => {
     const { page } = await openBar(t, mode === "screen" ? "keys" : "log", device);
     await page.locator(mode === "screen" ? "#term-kbd" : "#input").click();
     // Safari only shrinks the visual viewport. Android already resized the layout.
-    await page.evaluate(() => {
+    const height = device.ua === ANDROID ? device.height : 120;
+    await page.evaluate(({ height, banner }) => {
       document.documentElement.classList.add("kb-open");
-      document.documentElement.style.setProperty("--vh", "120px", "important");
-    });
+      document.documentElement.style.setProperty("--vh", height + "px", "important");
+      if (banner) {
+        const bar = document.querySelector("#pane-model-queue-bar");
+        bar.hidden = false;
+        bar.innerHTML = '<span class="bar-text">Pending change</span><button class="bar-close">Cancel</button>';
+        document.querySelector("#composer .chips").insertAdjacentHTML("beforeend",
+          '<span class="pick chip">Long model name with several options</span>');
+      }
+    }, { height, banner });
     const bounds = await measureSettled(page, "#viewer, #keys, #composer", ([viewer, keys, composer]) => {
       const active = viewer.querySelector("." + viewer.dataset.mode);
+      const line = viewer.dataset.mode === "log" ? parseFloat(getComputedStyle(active).lineHeight)
+        : active.querySelector(".xterm-rows > div").getBoundingClientRect().height;
+      const editor = composer.querySelector(".composer-editor").getBoundingClientRect();
+      const dock = composer.querySelector(".prompt-buttons-dock")?.getBoundingClientRect();
       return {
-        content: active.getBoundingClientRect().bottom,
-        keys: keys.getBoundingClientRect().top,
+        line, height: active.getBoundingClientRect().height,
+        content: active.getBoundingClientRect().bottom, keys: keys.getBoundingClientRect().top,
         controls: Math.max(keys.getBoundingClientRect().bottom, composer.getBoundingClientRect().bottom),
         view: viewer.parentElement.getBoundingClientRect().bottom,
+        dockBeforeInput: !dock?.width || dock.right <= editor.left,
       };
     });
-    assert.ok(bounds.content <= bounds.keys, JSON.stringify(bounds));
-    assert.ok(bounds.controls <= bounds.view && bounds.view === 120, JSON.stringify(bounds));
+    const detail = JSON.stringify(bounds);
+    assert.ok(bounds.height >= bounds.line && bounds.content <= bounds.keys, detail);
+    assert.ok(bounds.controls <= bounds.view && bounds.view === height, detail);
+    assert.ok(bounds.dockBeforeInput, detail);
   });
 }
