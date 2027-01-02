@@ -544,7 +544,10 @@ duomuApp.register(function* (shared) {
       newID: () => draftStorage.newID(),
     });
     form._quoteDrafts = () => [...drafts.values(), ...(form._optQuoteDrafts?.() || [])];
-    form._revealQuote = quoteBox.reveal;
+    form._revealQuote = (id) => {
+      if (form.id === "super-composer" && typeof shared.focusRead !== "undefined") shared.focusRead?.exit?.({ reason: "quote", focus: false });
+      return quoteBox.reveal(id);
+    };
     form._refreshQuotes = (draft, focus) => {
       saveAny(draft);
       const current = form._optDraft?.() || active;

@@ -57,6 +57,7 @@ duomuApp.register(function* (shared) {
     try { input.setSelectionRange?.(end, end); } catch {}
   };
   const setReply = (e, { focus = true } = {}) => {
+    if (e && typeof shared.focusRead !== "undefined") shared.focusRead?.exit?.({ reason: "quote", focus: false });
     if (e && typeof shared.optCompose !== "undefined" && shared.optCompose?.isLinked?.("main")) shared.optCompose.unlink("quote");
     const draft = superDraft();
     draft.reply = e ? {

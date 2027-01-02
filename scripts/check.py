@@ -194,6 +194,7 @@ BROWSER_TESTS = (
     "scripts/test/mobile-topbar-layout-browser.test.mjs",
     "scripts/test/leader-pin-hit-area.test.mjs",
     "scripts/test/fold-header-restore-browser.test.mjs",
+    "scripts/test/chat-focus-read-browser.test.mjs",
 )
 # Layout, spacing and drawing effort on many screens. A defect here looks wrong but loses
 # nothing, so .github/workflows/daily-layout.yml runs them once a day. A push that changes

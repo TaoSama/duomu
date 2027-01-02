@@ -506,6 +506,7 @@ duomuApp.register(function* (shared) {
       // A jump in flight must not keep firing or settle against a hidden view.
       if (typeof shared.mainChatScroll !== "undefined") shared.mainChatScroll?.cancelNavigation?.();
       if (typeof shared.optCompose !== "undefined") shared.optCompose?.onLeaveDuomu?.();
+      if (typeof shared.focusRead !== "undefined") shared.focusRead?.exit?.({ reason: "leave", fromHistory: true });
       (0, shared.hideSearchPanel)();
       (0, shared.closeRun)();
     }

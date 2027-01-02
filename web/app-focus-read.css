@@ -1,0 +1,284 @@
+/* Main chat text-only focus-read mode (app-focus-read.js):
+   collapse usage row, topic bar, pinned/waiting trays and composer box
+   from the composer's top-right edge, restoring from the lower-right corner. */
+
+/* Hide usage row and collapse composer stack with 0px extra row */
+#v-duomu.is-focus-read #duomu-hdr-slots {
+  display: none;
+}
+html #app #v-duomu.is-focus-read #super-composer {
+  height: 0;
+  min-height: 0;
+  padding: 0;
+  margin-block: 0;
+  border: 0;
+  overflow: visible;
+  display: block;
+}
+html #app #v-duomu.is-focus-read #super-composer > :not(#super-jump):not(#focus-restore-btn) {
+  display: none;
+}
+
+/* Keep #super-jump aligned cleanly at the bottom edge while composer is hidden */
+#v-duomu.is-focus-read #super-jump {
+  bottom: calc(10px + var(--safe-b, env(safe-area-inset-bottom)));
+}
+
+/* Reserve bottom scroll clearance so the last message clears the 32px corner button */
+#v-duomu.is-focus-read #super-thread {
+  padding-bottom: 56px;
+}
+#v-duomu.is-focus-read #super-thread.has-working {
+  padding-bottom: 12px;
+}
+#v-duomu.is-focus-read #super-working:not([hidden]) {
+  padding-bottom: 56px;
+}
+
+/* ── Collapse button at top-right of #super-composer .cbox ── */
+#super-composer {
+  z-index: 14;
+}
+#super-composer > .cbox {
+  position: relative;
+}
+#focus-composer-btn {
+  position: absolute;
+  top: 2px;
+  right: 8px;
+  z-index: 4;
+  flex: none;
+  width: var(--icon-btn-h);
+  height: var(--icon-btn-h);
+  color: var(--t-icon);
+}
+#focus-composer-btn svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: calc(1.8 * var(--stroke));
+}
+#focus-composer-btn:is(:hover, :focus-visible) {
+  background: var(--bg-2);
+  color: var(--fg);
+}
+#super-composer > .cbox > .prompt-buttons-dock {
+  padding-inline-end: 44px;
+}
+/* Reserve right clearance on top rows whenever .prompt-buttons-dock is absent or hidden */
+#super-composer > .cbox > :is(#super-topic-draft, #re-draft, #opt-link-bar, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]) {
+  margin-inline-end: 44px;
+}
+#super-composer > .cbox:not(:has(> .prompt-buttons-dock:not(:empty))) > :is(.files, .pastes):not([hidden]),
+:root.prompt-buttons-off #super-composer > .cbox > :is(.files, .pastes):not([hidden]) {
+  padding-inline-end: 44px;
+}
+#super-composer > .cbox:not(:has(> .prompt-buttons-dock:not(:empty))):not(:has(> :is(#super-topic-draft, #re-draft, #opt-link-bar, .files, .pastes, .qd, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]))) > .composer-editor :is(#super-input, .composer-link-preview),
+:root.prompt-buttons-off #super-composer > .cbox:not(:has(> :is(#super-topic-draft, #re-draft, #opt-link-bar, .files, .pastes, .qd, .composer-queue-bar, .prompt-placeholder-bar):not([hidden]))) > .composer-editor :is(#super-input, .composer-link-preview) {
+  padding-inline-end: 44px;
+}
+
+/* Coarse touch portrait & unfolded foldable: center inside the 44px top dock row */
+@media (pointer: coarse) and (max-width: 599.98px),
+       (pointer: coarse) and (min-width: 600px) and (max-width: 1000px) and (min-height: 501px) {
+  #focus-composer-btn {
+    top: 6px;
+    right: 8px;
+    --hit-inset-x: calc((var(--icon-btn-h) - var(--hit-min)) / 2);
+  }
+}
+
+/* Short narrow-landscape non-coarse: reserve editor right padding */
+@media (max-height: 480px) and (not (pointer: coarse)) {
+  body.mob-5tab #super-composer > .cbox > .composer-editor :is(textarea, .composer-link-preview) {
+    padding-inline-end: 44px;
+  }
+  body.mob-5tab #super-composer > .cbox > .prompt-buttons-dock {
+    padding-inline-end: 0;
+  }
+}
+
+/* Coarse touch phone landscape: inline between textarea and .cbar at rest, top-right when writing */
+@media (min-width: 560px) and (max-width: 1000px) and (max-height: 500px) and (pointer: coarse) {
+  #super-composer:not(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > .prompt-buttons-dock {
+    padding-inline-end: 0;
+  }
+  #super-composer:not(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > .composer-editor :is(#super-input, .composer-link-preview) {
+    padding-inline-end: 8px;
+  }
+  #super-composer:not(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > #focus-composer-btn {
+    position: relative;
+    top: auto;
+    right: auto;
+    flex: none;
+    margin-inline: 0 2px;
+    --hit-inset-x: 0px;
+  }
+  #super-composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > .prompt-buttons-dock {
+    padding-inline-end: 0;
+  }
+  #super-composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > .composer-editor :is(#super-input, .composer-link-preview) {
+    padding-inline-end: 44px;
+  }
+  #super-composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) > .cbox > #focus-composer-btn {
+    position: absolute;
+    top: 6px;
+    right: 8px;
+    --hit-inset-x: calc((var(--icon-btn-h) - var(--hit-min)) / 2);
+  }
+  @media (max-height: 140px) {
+    html.kb-open #super-composer > .cbox > .composer-editor :is(textarea, .composer-link-preview) {
+      padding-inline-end: 8px;
+    }
+    html.kb-open #super-composer > .cbox > #focus-composer-btn {
+      position: relative;
+      top: auto;
+      right: auto;
+      flex: none;
+      margin-inline: 0 2px;
+      --hit-inset-x: 0px;
+    }
+  }
+}
+
+/* ── Restore button at lower-right corner while hidden ── */
+#focus-restore-btn {
+  position: absolute;
+  right: 12px;
+  bottom: calc(10px + var(--safe-b, env(safe-area-inset-bottom)));
+  z-index: 16;
+  display: none;
+  place-items: center;
+  width: var(--icon-btn-h);
+  height: var(--icon-btn-h);
+  padding: 0;
+  border-radius: 50%;
+  border: var(--bw) solid color-mix(in srgb, var(--line-2) 78%, var(--line));
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--t-secondary);
+  box-shadow: var(--shadow-pop);
+  cursor: pointer;
+  transition: border-color .15s, background .15s, color .15s, transform .12s;
+}
+#v-duomu.is-focus-read #focus-restore-btn:not([hidden]) {
+  display: grid;
+}
+#focus-restore-btn svg {
+  width: 16px;
+  height: 16px;
+  stroke-width: calc(1.75 * var(--stroke));
+}
+#focus-restore-btn:hover {
+  background: var(--bg);
+  border-color: var(--fg-4);
+  color: var(--fg);
+}
+#focus-restore-btn:active {
+  transform: scale(.94);
+}
+#focus-restore-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 14%, transparent), var(--shadow-sm);
+}
+#focus-restore-btn[data-alert="fail"] {
+  border-color: color-mix(in srgb, var(--danger) 62%, var(--line-2));
+  color: var(--danger);
+}
+#focus-restore-btn[data-alert="wait"] {
+  border-color: color-mix(in srgb, var(--attn) 58%, var(--line-2));
+  color: var(--attn);
+}
+#focus-restore-btn[data-alert="new"] {
+  border-color: color-mix(in srgb, var(--info) 58%, var(--line-2));
+  color: var(--info);
+}
+
+/* Touch hit expansion strictly under coarse pointer */
+@media (pointer: coarse) {
+  #focus-restore-btn::after {
+    content: "";
+    position: absolute;
+    inset: calc((var(--icon-btn-h) - var(--hit-min)) / 2 - var(--bw));
+  }
+}
+
+/* Portrait 5-tab: #mob-tabbar sits below .main and already absorbs safe-area-inset-bottom */
+@media (max-width: 559.98px), (max-width: 599.98px) and (min-height: 500.02px) {
+  body.mob-5tab #v-duomu.is-focus-read #focus-restore-btn,
+  body.mob-5tab #v-duomu.is-focus-read #super-jump {
+    bottom: 10px;
+  }
+}
+
+/* Wide desktop: place restore button cleanly in right margin gutter outside --col */
+@media (min-width: 1025px) {
+  #focus-restore-btn {
+    right: max(16px, calc((100% - var(--col) - 24px) / 2 - 44px));
+    bottom: 14px;
+  }
+  #v-duomu.is-focus-read #super-jump {
+    bottom: 14px;
+  }
+}
+
+/* Alert micro-badge on #focus-restore-btn (only rendered when alert > 0 or draft exists) */
+.focus-read-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 7px;
+  height: 7px;
+  padding: 0;
+  border-radius: 999px;
+  background: var(--fg-3);
+  color: var(--bg);
+  font: var(--fw-strong) var(--fs-micro)/15px var(--sans);
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 0 1.5px var(--bg);
+  pointer-events: none;
+}
+.focus-read-badge[hidden] {
+  display: none;
+}
+.focus-read-badge.is-fail {
+  top: -2px;
+  right: -2px;
+  min-width: 10px;
+  height: 10px;
+  background: var(--danger);
+}
+.focus-read-badge.is-wait {
+  top: -3px;
+  right: -3px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  background: var(--attn);
+  color: var(--on-attn);
+}
+.focus-read-badge.is-new {
+  top: -3px;
+  right: -3px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  background: var(--info);
+  color: var(--on-info);
+}
+.focus-read-badge.is-draft {
+  top: 2px;
+  right: 2px;
+  min-width: 7px;
+  height: 7px;
+  background: var(--fg-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #focus-restore-btn {
+    transition: none;
+  }
+}

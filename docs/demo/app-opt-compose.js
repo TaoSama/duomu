@@ -269,6 +269,7 @@ duomuApp.register(function* (shared) {
     ensureOptDraft(entryId);
     shared.optWrite = { ...quote, scope, sending: false };
     els.input.value = drafts.get(entryId) || "";
+    if (scope === "main" && typeof shared.focusRead !== "undefined") shared.focusRead?.exit?.({ reason: "opt-write", focus: false });
     syncComposerUI(scope);
     els.form._syncOptDraft?.();
     (0, shared.drawFeedback)?.();

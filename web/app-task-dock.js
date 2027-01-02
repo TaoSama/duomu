@@ -101,7 +101,9 @@ duomuApp.register(function* (shared) {
       handle.setAttribute("aria-valuetext", globalThis.DuomuI18n?.t("task.dockPx", { n: width }) ?? (width + " 像素"));
     }
     if (open) {
-      const bottom = (pinned ? inputBox : composer).getBoundingClientRect().top - INSET;
+      const bottom = (view.classList?.contains?.("is-focus-read")
+        ? chat.getBoundingClientRect().bottom
+        : (pinned ? inputBox : composer).getBoundingClientRect().top) - INSET;
       if (pinned) {
         const top = chat.getBoundingClientRect().top + INSET;
         view.style.setProperty("--task-dock-top", top + "px");
