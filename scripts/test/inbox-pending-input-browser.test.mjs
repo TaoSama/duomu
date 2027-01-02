@@ -21,7 +21,7 @@ async function openIn(t, lang, hash, ...held) {
   t.after(() => context.close());
   await context.addInitScript(([lang, held]) => {
     localStorage.setItem("duomu.lang", JSON.stringify(lang));
-    const sent = window.__sent = { texts: [], ids: [], fail: false, release: null, releases: {} }, arrived = new Set();
+    const sent = window.__sent = { texts: [], ids: [], items: [], fail: false, release: null, releases: {} }, arrived = new Set();
     document.addEventListener("DOMContentLoaded", () => {
       const demo = window.fetch.bind(window);
       window.fetch = async (input, init = {}) => {
@@ -31,6 +31,7 @@ async function openIn(t, lang, hash, ...held) {
         const said = JSON.parse(init.body);
         sent.texts.push(said.text);
         sent.ids.push(said.client_id);
+        sent.items.push(said.id || "");
         await new Promise((go) => { sent.release = sent.releases[path] = go; });
         const replayed = said.report_replay && arrived.has(said.client_id);
         if (sent.lost === "request") throw new TypeError("Failed to fetch");
@@ -206,6 +207,76 @@ for (const mode of Object.keys(GITHUB)) {
     await value(page, GH, "");
     assert.equal(await page.evaluate(() => window.__sent.texts.length), 1);
     assert.equal(await page.locator(GH_SEND).isDisabled(), false);
+  });
+
+  test(`GitHub ${mode}: text typed before receipt stays on its item across switches before receipt`, async (t) => {
+    const page = await openGitHub(t, mode);
+    await sendGitHub(page, mode);
+    await page.locator(GH).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" 第二条");
+    await openItem(page, OTHER, mode);
+    assert.doesNotMatch(await page.locator(GH).inputValue(), /第一条|第二条/);
+    assert.equal(await page.locator(GH_SEND).isDisabled(), false);
+    await page.locator(GH).fill("另一条事项");
+    await openItem(page, FIRST, mode);
+    assert.equal(await page.locator(GH).inputValue(), "第一条 第二条");
+    assert.equal(await page.locator(GH_SEND).isDisabled(), true);
+    await release(page);
+    await value(page, GH, "第二条");
+    await settled(page, mode);
+    assert.equal(await page.evaluate(() => window.__sent.texts.length), 1);
+    await sendGitHub(page, mode, 2);
+    const second = await page.evaluate(() => ({ text: window.__sent.texts[1], item: window.__sent.items[1] }));
+    assert.match(second.text, mode === "comment" ? /^第二条$/ : /【GitHub · example\/shop-api#412】\n第二条\n/);
+    if (mode === "comment") assert.equal(second.item, FIRST);
+    await release(page);
+    await value(page, GH, "");
+    await openItem(page, OTHER, mode);
+    assert.equal(await page.locator(GH).inputValue(), "另一条事项");
+  });
+
+  test(`GitHub ${mode}: text typed before receipt settles on its own item while viewing another`, async (t) => {
+    const page = await openGitHub(t, mode);
+    await sendGitHub(page, mode);
+    await page.locator(GH).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" 第二条");
+    await openItem(page, OTHER, mode);
+    await page.locator(GH).fill("另一条事项");
+    await release(page);
+    await settled(page, mode);
+    assert.equal(await page.locator(GH).inputValue(), "另一条事项");
+    await sendGitHub(page, mode, 2);
+    const otherSent = await page.evaluate(() => ({ text: window.__sent.texts[1], item: window.__sent.items[1] }));
+    assert.match(otherSent.text, mode === "comment" ? /^另一条事项$/ : /【GitHub · example\/shop-web#91】\n另一条事项\n/);
+    if (mode === "comment") assert.equal(otherSent.item, OTHER);
+    await release(page);
+    await value(page, GH, "");
+    await openItem(page, FIRST, mode);
+    assert.equal(await page.locator(GH).inputValue(), "第二条");
+    assert.equal(await page.locator(GH_SEND).isDisabled(), false);
+    await sendGitHub(page, mode, 3);
+    const firstNext = await page.evaluate(() => ({ text: window.__sent.texts[2], item: window.__sent.items[2] }));
+    assert.match(firstNext.text, mode === "comment" ? /^第二条$/ : /【GitHub · example\/shop-api#412】\n第二条\n/);
+    if (mode === "comment") assert.equal(firstNext.item, FIRST);
+    await release(page);
+    await value(page, GH, "");
+  });
+
+  test(`GitHub ${mode}: text rewritten over the one being sent stays whole across item switches`, async (t) => {
+    const page = await openGitHub(t, mode);
+    await sendGitHub(page, mode);
+    await page.locator(GH).click();
+    await page.keyboard.press("ControlOrMeta+a");
+    await page.keyboard.type("第一条改了");
+    await openItem(page, OTHER, mode);
+    await openItem(page, FIRST, mode);
+    assert.equal(await page.locator(GH).inputValue(), "第一条改了");
+    assert.equal(await page.locator(GH_SEND).isDisabled(), true);
+    await release(page);
+    await settled(page, mode);
+    assert.equal(await page.locator(GH).inputValue(), "第一条改了");
   });
 }
 
