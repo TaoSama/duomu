@@ -1,0 +1,10 @@
+  >_ OpenAI Codex (v0.173.0)
+     /tmp/example-workspace
+  permissions: YOLO mode
+
+
+  Name thread
+
+› Type a name and press Enter
+
+  enter submit · esc back

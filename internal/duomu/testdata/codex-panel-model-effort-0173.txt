@@ -1,0 +1,11 @@
+  Select Reasoning Level for Model Alpha
+
+
+  1. Low                         Fast responses with lighter
+                                 reasoning
+› 2. Medium (default) (current)  Balances speed and reasoning
+                                 depth for everyday tasks
+  3. High                        Greater reasoning depth for
+                                 complex problems
+
+  enter default · s session · esc back

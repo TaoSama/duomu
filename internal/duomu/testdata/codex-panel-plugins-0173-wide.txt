@@ -1,0 +1,11 @@
+  Plugins
+  Browse plugins from available marketplaces.
+  Installed 0 of 12 available plugins.
+
+   All Plugins   Installed (0)   Workspace
+
+  Type to search plugins
+
+› [-] Example Plugin  Available · Example Marketplace
+↓
+  ←/→ tabs · enter details · tab toggle · esc close

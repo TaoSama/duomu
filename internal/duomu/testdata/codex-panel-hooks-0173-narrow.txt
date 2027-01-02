@@ -1,0 +1,18 @@
+  >_ OpenAI Codex (v0.173.0)
+     /tmp/example-workspace
+  permissions: YOLO mode
+
+
+  Hooks
+  Lifecycle hooks from config and enabled plugins.
+
+  Event               Active/Installed
+
+› PreToolUse          0/0
+  PermissionRequest   0/0
+  PostToolUse         0/0
+  SessionStart        1/1
+  UserPromptSubmit    0/0
+↓
+
+  enter details · esc close
