@@ -133,6 +133,8 @@ globalThis.DuomuI18n?.add({
     "ctx.archiveKeepRunning": ["仅归档，后台继续", "Archive, keep running"],
     "ctx.archiveStopFirst": ["停止并归档", "Stop and archive"],
     "ctx.archiveStopFailed": ["停止失败，未归档：{detail}", "Could not stop, not archived: {detail}"],
+    "ctx.archiveStopUnconfirmed": ["无法确认会话已停止，未归档", "Could not confirm the session stopped, not archived"],
+    "ctx.archiveStateChanged": ["会话运行状态已变化，已跳过，请重新确认", "Session state changed — skipped, please confirm again"],
     "ctx.archiveCodexBusy": ["这个 Codex 窗格有正在运行的任务，关闭会中断任务，随后同步归档。", "This Codex pane has a running task. Closing will interrupt it and then archive."],
     "ctx.archiveCodex": ["会先关闭这个 Codex 窗格，再同步归档。", "This Codex pane will be closed and then archived."],
     "ctx.archiveNormal": ["Duomu 会尝试同步归档。", "Duomu will try to archive this session."],

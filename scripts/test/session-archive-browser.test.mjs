@@ -115,13 +115,14 @@ async function openProjectArchiveDialog(page, projectName) {
   });
 }
 
-async function assertDialogLayout(page, { mobile }) {
+async function assertDialogLayout(page, { twoChoice = true } = {}) {
   const metrics = await page.evaluate(() => {
     const dlg = document.querySelector("#ask");
     const ok = document.querySelector("#ask-ok");
     const alt = document.querySelector("#ask-alt");
     const cancel = document.querySelector("[data-ask-cancel]");
     const dr = dlg.getBoundingClientRect();
+    const btnTokenH = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--btn-h"));
     const rects = [ok, alt, cancel].filter((el) => !el.hidden).map((el) => {
       const r = el.getBoundingClientRect();
       return {
@@ -141,16 +142,23 @@ async function assertDialogLayout(page, { mobile }) {
       dlgHeight: dr.height,
       innerHeight: window.innerHeight,
       innerWidth: window.innerWidth,
+      btnTokenH,
+      hasChoiceClass: dlg.classList.contains("ask-choice"),
       rects,
     };
   });
   assert.equal(metrics.overflowX, false, "page must not overflow horizontally");
   assert.ok(metrics.dlgTop >= 0 && metrics.dlgBottom <= metrics.innerHeight, `dialog must fit vertically (${metrics.dlgTop}..${metrics.dlgBottom} in ${metrics.innerHeight})`);
-  const minBtnH = mobile ? 34 : 44;
   for (const btn of metrics.rects) {
-    assert.ok(btn.height >= minBtnH - 0.5, `${btn.id} height ${btn.height} < ${minBtnH}`);
+    if (twoChoice) {
+      assert.ok(
+        Math.abs(btn.height - metrics.btnTokenH) <= 0.5,
+        `${btn.id} height ${btn.height}px must match --btn-h (${metrics.btnTokenH}px)`,
+      );
+    }
     assert.equal(btn.clipped, false, `${btn.id} label must not clip`);
   }
+  assert.equal(metrics.hasChoiceClass, twoChoice, `ask-choice class expected ${twoChoice}`);
   return metrics;
 }
 
@@ -183,10 +191,12 @@ test("running Codex and Claude archive choices execute keep-running vs stop-and-
     assert.match(claudeStopCalls[2].url, /\/api\/sessions\/.+\/archive$/);
     assert.equal(claudeStopCalls[2].body.just_closed, true);
 
-    // Idle Codex keeps today's single-choice confirmation.
+    // Idle Codex keeps today's single-choice confirmation and existing ask button height on desktop.
     await openRowArchiveDialog(page, "w9:p1");
     assert.equal(await page.locator("#ask-alt").isHidden(), true);
     assert.equal(await page.locator("#ask-ok").textContent(), "归档");
+    const singleMetrics = await assertDialogLayout(page, { twoChoice: false });
+    assert.ok(singleMetrics.rects[0].height > singleMetrics.btnTokenH, "other desktop ask dialogs keep their existing height");
     await page.locator("[data-ask-cancel]").click();
     await page.locator("#ask:not([open])").waitFor({ state: "attached" });
   }));
@@ -218,7 +228,7 @@ for (const vp of viewports) {
   test(`running archive dialogs (single & batch, zh & en) fit cleanly at ${vp.label}px`, async () => {
     await withDemo({ ...vp, lang: "zh-CN" }, async (page) => {
       await openRowArchiveDialog(page, "w3:p1");
-      await assertDialogLayout(page, { mobile: vp.mobile });
+      await assertDialogLayout(page, { twoChoice: true });
       if (screenshotDir) {
         await page.screenshot({ path: path.join(screenshotDir, `archive-single-zh-${vp.label}.png`) });
       }
@@ -228,7 +238,7 @@ for (const vp of viewports) {
       await openProjectArchiveDialog(page, "shop-api");
       assert.match(await page.locator("#ask-text").textContent(), /还在运行/);
       assert.equal(await page.locator("#ask-alt").isHidden(), false);
-      await assertDialogLayout(page, { mobile: vp.mobile });
+      await assertDialogLayout(page, { twoChoice: true });
       if (screenshotDir) {
         await page.screenshot({ path: path.join(screenshotDir, `archive-batch-zh-${vp.label}.png`) });
       }
@@ -241,7 +251,7 @@ for (const vp of viewports) {
       assert.equal(await page.locator("#ask-text").textContent(), "This session is still running.");
       assert.equal(await page.locator("#ask-ok").textContent(), "Archive, keep running");
       assert.equal(await page.locator("#ask-alt").textContent(), "Stop and archive");
-      await assertDialogLayout(page, { mobile: vp.mobile });
+      await assertDialogLayout(page, { twoChoice: true });
       if (screenshotDir) {
         await page.screenshot({ path: path.join(screenshotDir, `archive-single-en-${vp.label}.png`) });
       }

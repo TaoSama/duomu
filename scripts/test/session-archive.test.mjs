@@ -15,39 +15,52 @@ function fixture(others, {
   choice = "alt",
   worker = null,
   failStop = null,
+  ext = [],
+  onAsk = null,
+  onApi = null,
+  view = "collie",
+  current = "",
 } = {}) {
-  const requests = [], confirmations = [], marks = [], toasts = [];
+  const requests = [], confirmations = [], marks = [], toasts = [], goBackCalls = [];
   const target = { pane_id: "target", workspace_id: "work", session: "thread", status, kind, gen: 7 };
   const state = { agents: [target, ...others], shells: [] };
+  const extList = ext.map((e) => ({ ...e }));
+  let currentWorker = worker ? { ...worker } : null;
   const runtime = vm.runInNewContext([
-    "let state = initial;",
+    "let state = initial, ext = initialExt;",
     "const find = (id) => state.agents.find((a) => a.pane_id === id);",
     app.slice(start, end),
-    "({ archiveRow, getState: () => state })",
+    "({ archiveRow, getState: () => state, getExt: () => ext, setWorker: (w) => { setWorkerRef(w); } })",
   ].join("\n"), {
     initial: state,
-    view: "collie",
+    initialExt: extList,
+    view,
+    current,
+    goBack: (force) => { goBackCalls.push(force); },
+    setWorkerRef: (w) => { currentWorker = w; },
     ask(opts) {
       confirmations.push(opts);
       if (changeSession) target.session = "another-thread";
+      if (onAsk) onAsk({ target, state, ext: extList, setWorker: (w) => { currentWorker = w; }, opts });
       return opts.alt ? choice : !!choice;
     },
     api: async (url, opts) => {
       requests.push([url, opts?.body ? JSON.parse(JSON.stringify(opts.body)) : undefined, opts?.hub]);
-      if (failStop && (url.endsWith("/close") || url === "/api/super/stop")) throw failStop;
+      if (onApi) await onApi({ url, opts, target, state, ext: extList, setWorker: (w) => { currentWorker = w; } });
+      if (failStop && (url.endsWith("/close") || url === "/api/super/stop" || /\/api\/external\/.+\/stop$/.test(url))) throw failStop;
       return typeof apiResult === "function" ? apiResult(url, opts) : apiResult;
     },
     paneURL: (id, action) => `/api/panes/${id}/${action}`,
     sessionPath: (row) => row.session,
-    workerAtPane: (id) => (id === "target" ? worker : null),
+    workerAtPane: (id) => (id === "target" ? currentWorker : null),
     setMark: async (key, change) => marks.push([key, JSON.parse(JSON.stringify(change))]),
     AGENT_LABEL: { codex: "Codex", claude: "Claude", agy: "Antigravity" },
     toast: (msg, kind, opts) => toasts.push({ msg, kind, opts }),
     loadExternal() {}, loadHistory() {},
   });
   return {
-    ...runtime, requests, confirmations, marks, toasts,
-    archive: () => runtime.archiveRow({
+    ...runtime, target, requests, confirmations, marks, toasts, goBackCalls,
+    archive: (row) => runtime.archiveRow(row ?? {
       id: "target", key: "key", name: "Task", kind, src: "pane", ws: "work",
       session: "thread", status, rawStatus: status,
     }, true),
@@ -211,18 +224,24 @@ function projectArchiveFixture({
   failStop = "",
   note = "",
   agents = [],
+  ext = [],
   workers = {},
   choice = "ok",
+  onAsk = null,
+  onApi = null,
+  stopResult = { ok: true, stopped: true },
 } = {}) {
   const events = [], confirmations = [], toasts = [];
   const state = { agents: agents.map((a) => ({ ...a })), shells: [] };
+  const extList = ext.map((e) => ({ ...e }));
   const runtime = vm.runInNewContext([
-    "let state = initial;",
+    "let state = initial, ext = initialExt;",
     "const find = (id) => state.agents.find((a) => a.pane_id === id);",
     app.slice(start, end),
-    "({ archiveProjectSessions, getState: () => state, side: () => ({ view: sideView, kind: sideKind, fold: sideFold }) })",
+    "({ archiveProjectSessions, getState: () => state, getExt: () => ext, side: () => ({ view: sideView, kind: sideKind, fold: sideFold }) })",
   ].join("\n"), {
     initial: state,
+    initialExt: extList,
     view: "collie",
     sideView: "all",
     sideKind: "",
@@ -231,9 +250,14 @@ function projectArchiveFixture({
     renderSessions: () => { events.push(["render"]); },
     loadLifecycle: async (group) => { events.push(["lifecycle", group]); },
     $: () => ({ focus: () => { events.push(["focus", "archived"]); }, scrollIntoView() {} }),
-    ask(opts) { confirmations.push(opts); return opts.alt ? choice : !!choice; },
+    ask(opts) {
+      confirmations.push(opts);
+      if (onAsk) onAsk({ state, ext: extList, opts });
+      return opts.alt ? choice : !!choice;
+    },
     api: async (url, opts) => {
-      events.push(["api", url, opts.body.just_closed]);
+      events.push(["api", url, opts?.body?.just_closed]);
+      if (onApi) await onApi({ url, opts, state, ext: extList });
       if (failStop && (url.includes(failStop) || (url === "/api/super/stop" && opts.body.worker === failStop))) {
         const err = new Error("stop boom");
         err.status = 502;
@@ -243,6 +267,9 @@ function projectArchiveFixture({
         const err = new Error("native boom");
         err.status = 502;
         throw err;
+      }
+      if (/\/api\/external\/.+\/stop$/.test(url)) {
+        return typeof stopResult === "function" ? stopResult(url, opts) : stopResult;
       }
       const responseNote = typeof note === "function" ? note(url, opts.body) : note;
       return responseNote ? { note: responseNote } : {};
@@ -415,6 +442,257 @@ test("batch archive stop-and-archive stops running sessions first and leaves fai
   assert.equal(f.confirmations.length, 2);
   assert.match(f.confirmations[1].text, /Stuck Agy: 停止失败，未归档：stop boom/);
   assert.match(f.toasts.at(-1).msg, /2\/3/);
+});
+
+// ── Review round-1 regression tests (each fails on 379895a2b) ──
+
+test("finding 1: stop refuses when pane restarts at a new generation with the same session", async () => {
+  const f = fixture([], {
+    kind: "codex",
+    status: "working",
+    choice: "alt",
+    onAsk: ({ target }) => { target.gen = 8; },
+  });
+  await f.archive();
+  assert.deepEqual(f.requests, [], "must not close the restarted generation 8");
+  assert.deepEqual(f.marks, []);
+  assert.equal(f.getState().agents.length, 1);
+  assert.equal(f.getState().agents[0].gen, 8);
+  assert.equal(f.toasts[0].opts, undefined);
+});
+
+test("finding 1: stop refuses when worker created_at changes while dialog is open", async () => {
+  const f = fixture([], {
+    kind: "claude",
+    status: "working",
+    choice: "alt",
+    worker: { name: "w-1", created_at: "2026-01-02T00:00:00Z" },
+    onAsk: ({ setWorker }) => { setWorker({ name: "w-1", created_at: "2026-01-02T00:05:00Z" }); },
+  });
+  await f.archive();
+  assert.deepEqual(f.requests, [], "must not stop the newer worker generation");
+  assert.deepEqual(f.marks, []);
+  assert.equal(f.toasts[0].opts, undefined);
+});
+
+test("finding 1: stopping generation 7 removes only generation 7 if generation 8 arrives in flight", async () => {
+  const f = fixture([], {
+    kind: "codex",
+    status: "working",
+    choice: "alt",
+    view: "pane",
+    current: "target",
+    onApi: ({ url, state }) => {
+      if (url.endsWith("/close")) {
+        state.agents = [{ pane_id: "target", workspace_id: "work", session: "thread", status: "working", kind: "codex", gen: 8 }];
+      }
+    },
+  });
+  await f.archive();
+  assert.deepEqual(f.requests[0][1], { expect: { kind: "codex", session: "thread", gen: 7 } });
+  assert.equal(f.getState().agents.length, 1, "generation 8 must remain in state.agents");
+  assert.equal(f.getState().agents[0].gen, 8);
+  assert.deepEqual(f.goBackCalls, [], "must not navigate away from generation 8");
+});
+
+test("finding 2: mixed batch keep-running skips an idle Codex pane that starts working while dialog is open", async () => {
+  const agents = [
+    { pane_id: "p-claude-run", session: "s-clr", kind: "claude", status: "working", gen: 1 },
+    { pane_id: "p-codex-idle", session: "s-ci", kind: "codex", status: "idle", gen: 2 },
+  ];
+  const rows = [
+    { id: "p-claude-run", key: "k-clr", name: "Claude Run", kind: "claude", src: "pane", session: "s-clr", status: "working", rawStatus: "working" },
+    { id: "p-codex-idle", key: "k-ci", name: "Codex Idle", kind: "codex", src: "pane", session: "s-ci", status: "idle", rawStatus: "idle" },
+  ];
+  const f = projectArchiveFixture({
+    agents,
+    choice: "ok",
+    onAsk: ({ state }) => {
+      const codex = state.agents.find((a) => a.pane_id === "p-codex-idle");
+      if (codex) codex.status = "working";
+    },
+  });
+  const { results } = await f.archiveProjectSessions("repo", rows);
+  assert.equal(results[0].result.ok, true);
+  assert.equal(results[1].result.ok, false);
+  assert.equal(results[1].result.reason, "state_changed");
+  assert.deepEqual(f.events.filter((e) => e[0] === "api"), [
+    ["api", "/api/sessions/s-clr/archive", false],
+  ], "must not close or archive the Codex pane that became running");
+  assert.deepEqual(f.events.filter((e) => e[0] === "mark"), [
+    ["mark", "k-clr", true],
+  ]);
+  assert.equal(f.getState().agents.some((a) => a.pane_id === "p-codex-idle"), true);
+  assert.equal(f.confirmations.length, 2, "must ask the user to confirm again via the issues dialog");
+  assert.match(f.confirmations[1].text, /Codex Idle/);
+  assert.match(f.toasts.at(-1).msg, /1\/2/);
+});
+
+test("finding 2: mixed batch re-checks right before closing an idle Codex pane that starts working mid-batch", async () => {
+  const agents = [
+    { pane_id: "p-claude-run", session: "s-clr", kind: "claude", status: "working", gen: 1 },
+    { pane_id: "p-codex-idle", session: "s-ci", kind: "codex", status: "idle", gen: 2 },
+  ];
+  const rows = [
+    { id: "p-claude-run", key: "k-clr", name: "Claude Run", kind: "claude", src: "pane", session: "s-clr", status: "working", rawStatus: "working" },
+    { id: "p-codex-idle", key: "k-ci", name: "Codex Idle", kind: "codex", src: "pane", session: "s-ci", status: "idle", rawStatus: "idle" },
+  ];
+  const f = projectArchiveFixture({
+    agents,
+    choice: "ok",
+    onApi: ({ url, state }) => {
+      if (url === "/api/sessions/s-clr/archive") {
+        const codex = state.agents.find((a) => a.pane_id === "p-codex-idle");
+        if (codex) codex.status = "working";
+      }
+    },
+  });
+  const { results } = await f.archiveProjectSessions("repo", rows);
+  assert.equal(results[1].result.ok, false);
+  assert.equal(results[1].result.reason, "state_changed");
+  assert.equal(f.events.some((e) => e[0] === "api" && e[1].includes("p-codex-idle")), false);
+  assert.equal(f.events.some((e) => e[0] === "mark" && e[1] === "k-ci"), false);
+});
+
+test("finding 3: stop-and-archive fails cleanly without mark or undo when target disappears from agents", async () => {
+  const f = fixture([], {
+    kind: "claude",
+    status: "working",
+    choice: "alt",
+    onAsk: ({ state }) => { state.agents = []; },
+  });
+  const res = await f.archive();
+  assert.equal(res.ok, false);
+  assert.deepEqual(f.requests, []);
+  assert.deepEqual(f.marks, []);
+  assert.equal(f.toasts.length, 1);
+  assert.equal(f.toasts[0].kind, "attn");
+  assert.match(f.toasts[0].msg, /无法确认/);
+  assert.equal(f.toasts[0].opts, undefined, "must not offer undo when stop could not be confirmed");
+});
+
+test("finding 4: running stoppable external task offers two choices, keep-running only writes mark, stop requires stopped=true", async () => {
+  const liveBg = {
+    id: "claude-900", kind: "claude", session: "s-bg", live: true, status: "working",
+    can_send: true, send_via: "headless", read_only: "", can_take_over: false, can_stop: true,
+  };
+  const row = {
+    id: "claude-900", key: "|claude|s-bg", name: "Bg Task", kind: "claude", src: "ext",
+    session: "s-bg", status: "working", rawStatus: "working", live: true,
+    canStop: true, sendVia: "headless", canSend: true, readOnly: "",
+  };
+
+  // Keep running: two choices offered, only writes mark (no stop, no native archive).
+  const keep = fixture([], { ext: [liveBg], choice: "ok" });
+  await keep.archive(row);
+  assert.equal(keep.confirmations[0].ok, "仅归档，后台继续");
+  assert.equal(keep.confirmations[0].alt, "停止并归档");
+  assert.equal(keep.confirmations[0].altWarn, true);
+  assert.deepEqual(keep.requests, [], "keep running on running external task must only write mark");
+  assert.equal(keep.marks.length, 1);
+  assert.equal(keep.marks[0][1].collie_archived, true);
+
+  // Stop and archive with stopped: true -> stops via /api/external/{id}/stop then marks and archives.
+  const stopOk = fixture([], {
+    ext: [liveBg],
+    choice: "alt",
+    apiResult: (url) => (url.endsWith("/stop") ? { ok: true, stopped: true } : {}),
+  });
+  await stopOk.archive(row);
+  assert.deepEqual(stopOk.requests.map(([url, body]) => [url, body]), [
+    ["/api/external/claude-900/stop", {}],
+    ["/api/sessions/s-bg/archive", { kind: "claude", just_closed: true }],
+  ]);
+  assert.equal(stopOk.marks.length, 1);
+  assert.equal(stopOk.marks[0][1].collie_archived, true);
+
+  // Stop returns stopped: false -> aborts without mark or native archive or undo.
+  const stopFalse = fixture([], {
+    ext: [liveBg],
+    choice: "alt",
+    apiResult: (url) => (url.endsWith("/stop") ? { ok: true, stopped: false } : {}),
+  });
+  const falseRes = await stopFalse.archive(row);
+  assert.equal(falseRes.ok, false);
+  assert.deepEqual(stopFalse.requests.map(([url]) => url), ["/api/external/claude-900/stop"]);
+  assert.deepEqual(stopFalse.marks, []);
+  assert.equal(stopFalse.toasts[0].kind, "attn");
+  assert.equal(stopFalse.toasts[0].opts, undefined);
+
+  // Read-only external task must NOT get two choices or call /stop.
+  const roExt = {
+    id: "claude-ro", kind: "claude", session: "s-ro", live: true, status: "working",
+    can_send: false, send_via: "", read_only: "只能看", can_stop: false,
+  };
+  const roRow = {
+    id: "claude-ro", key: "|claude|s-ro", name: "RO Task", kind: "claude", src: "ext",
+    session: "s-ro", status: "working", rawStatus: "working", live: true,
+    canStop: false, sendVia: "", canSend: false, readOnly: "只能看",
+  };
+  const ro = fixture([], { ext: [roExt], choice: "ok" });
+  await ro.archive(roRow);
+  assert.equal(ro.confirmations[0].alt, undefined, "read-only external must keep single-choice confirmation");
+  assert.deepEqual(ro.requests.map(([url]) => url), ["/api/sessions/s-ro/archive"]);
+});
+
+test("finding 4: batch archive counts running stoppable external tasks and stops them via /api/external/{id}/stop", async () => {
+  const liveBg = {
+    id: "codex-bg", kind: "codex", session: "s-bg", live: true, status: "working",
+    can_send: true, send_via: "headless", read_only: "", can_stop: true,
+  };
+  const rows = [
+    {
+      id: "codex-bg", key: "k-bg", name: "Bg Codex", kind: "codex", src: "ext",
+      session: "s-bg", status: "working", rawStatus: "working", live: true,
+      canStop: true, sendVia: "headless", canSend: true, readOnly: "",
+    },
+    projectRow("b", "Beta"),
+  ];
+  const f = projectArchiveFixture({ ext: [liveBg], choice: "alt", stopResult: { ok: true, stopped: true } });
+  const { results } = await f.archiveProjectSessions("repo", rows);
+  assert.equal(f.confirmations[0].alt, "停止并归档");
+  assert.match(f.confirmations[0].text, /2 个会话.*1 个还在运行/);
+  assert.equal(results.every((x) => x.result.ok), true);
+  assert.deepEqual(f.events.filter((e) => e[0] === "api"), [
+    ["api", "/api/external/codex-bg/stop", undefined],
+    ["api", "/api/sessions/s-bg/archive", true],
+    ["api", "/api/sessions/s-b/archive", false],
+  ]);
+});
+
+test("finding 5: undo after keep-running reverses only the mark even after the pane exits and native unarchive would 502", async () => {
+  const f = fixture([], {
+    kind: "codex",
+    status: "working",
+    choice: "ok",
+    apiResult: (url) => {
+      if (url.endsWith("/unarchive")) throw Object.assign(new Error("codex 502"), { status: 502 });
+      return {};
+    },
+  });
+  await f.archive();
+  assert.deepEqual(f.requests, []);
+  assert.equal(f.marks[0][1].collie_archived, true);
+
+  // Pane exits before user clicks Undo.
+  f.getState().agents.length = 0;
+  await f.toasts[0].opts.action.onClick();
+  assert.deepEqual(f.requests, [], "undo of mark-only keep-running must not call native unarchive");
+  assert.deepEqual(f.marks.at(-1), ["key", { collie_archived: false }]);
+  assert.equal(f.toasts.at(-1).msg, "已取消归档");
+});
+
+test("finding 5: undo after stop-and-archive still calls native unarchive even if a pane with the same id exists", async () => {
+  const f = fixture([], { kind: "codex", status: "working", choice: "alt" });
+  await f.archive();
+  assert.equal(f.getState().agents.length, 0);
+
+  // Same pane id appears again before user clicks Undo.
+  f.getState().agents.push({ pane_id: "target", workspace_id: "work", session: "thread", status: "idle", kind: "codex", gen: 8 });
+  await f.toasts[0].opts.action.onClick();
+  assert.deepEqual(f.requests.at(-1).slice(0, 2), ["/api/sessions/thread/unarchive", { kind: "codex", just_closed: false }]);
+  assert.deepEqual(f.marks.at(-1), ["key", { collie_archived: false }]);
+  assert.equal(f.toasts.at(-1).msg, "已取消归档");
 });
 
 test("sidebar view filter omits the archived view and resets stored archive view", () => {

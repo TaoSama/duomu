@@ -184,7 +184,7 @@ duomuApp.register(function* (shared) {
       const html = (0, shared.sideSessionHTML)(presentation, { id: e.id, key, pinned, archived, active, attrs, href, unread: (0, shared.isRowUnread)({ src: "ext", mark: m }) });
       return rest({ id: e.id, src: "ext", html, presentation, href, attrs, active, duomuArchived: archived, kind, bucket: going(e) ? "going" : "recent", rank: going(e) ? RANK[e.status] ?? 3 : ENDED_RANK,
         t: tsMs(e.updated) || tsMs(e.started) || 0, human: tsMs(e.human_at) || tsMs(e.started) || 0, humanAt: e.human_at || 0, startedAt: e.started || e.started_at || 0, doneSince: 0, endedAt: e.ended_at || 0,
-        rawStatus: e.status || "", quietAsk: false, machine, cwd: e.cwd, workDir: e.work_dir, projectDir: e.project_dir, projectPath: e.project_path, key, mark: m, session: e.session || "", name: presentation.name, status: e.status, surface: e.surface, live: !!e.live, scheduled: !!e.scheduled, pinned });
+        rawStatus: e.status || "", quietAsk: false, machine, cwd: e.cwd, workDir: e.work_dir, projectDir: e.project_dir, projectPath: e.project_path, key, mark: m, session: e.session || "", name: presentation.name, status: e.status, surface: e.surface, live: !!e.live, canStop: !!e.can_stop, sendVia: e.send_via || "", canSend: !!e.can_send, readOnly: e.read_only || "", scheduled: !!e.scheduled, pinned });
     });
     const histRows = shared.hist.filter((h) => !duomuRan(h)).map((h) => {
       const kind = (0, shared.shortKind)(h.kind), machine = h.machine || "", key = markKey(machine, h.kind, h.session), m = marks[key];
