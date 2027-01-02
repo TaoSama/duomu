@@ -135,6 +135,7 @@ globalThis.DuomuI18n?.add({
   "ha.errPeerRecordLost": ["备站的切换记录丢失或损坏，无法确认它是否曾接管。请先人工核对两台数据，再按运维文档恢复。", "The standby's switch record is missing or unreadable, so it cannot confirm whether it took over. Verify both hubs before recovering."],
   "ha.errPeerSteppedDown": ["备站可能曾接管并已降级，不能直接恢复主服旧数据。请先核对备站数据后再切回。", "The standby may have taken over and stepped down; do not resume old primary data directly. Verify standby data before switching back."],
   "ha.errPeerStateMismatch": ["备站状态与本机记录不一致，写入已保持关闭。请人工核对两台数据后再按运维文档处理。", "The standby state does not match this hub's record; writes remain disabled. Verify data on both hubs and follow the runbook."],
+  "ha.errPeerUnreachable": ["联系不上备站，无法确认当前主备状态，写入已保持关闭。请恢复网络与备站连接后再核对，或按运维文档处理。", "Cannot reach the standby to confirm its state; writes remain disabled. Restore connectivity and verify both hubs, or follow the runbook."],
   "ha.errUnfinishedTransition": ["上一次主备切换尚未完成，写入已暂停，请先核对状态。", "The previous failover transition did not finish; writes remain paused until settled."],
   "ha.switchFailed": ["切换未完成，请核对当前主备状态。", "Switch did not complete; check hub status."],
   "ha.switchUnconfirmed": ["未确认本次切换结果，请刷新核对当前主备状态。", "Could not confirm this switch operation; refresh and verify hub status."],

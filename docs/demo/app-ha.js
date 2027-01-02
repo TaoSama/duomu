@@ -393,7 +393,7 @@ duomuApp.register(function* (shared) {
     if (low.includes("may have promoted") || low.includes("later stepped down")) {
       return t("ha.errPeerSteppedDown");
     }
-    if (low.includes("does not fit what is known here") || low.includes("stale epoch") || low.includes("settled_op=")) {
+    if (low.includes("does not fit what is known here") || low.includes("stale epoch") || low.includes("confirmed epoch") || low.includes("settled_op=") || low.includes("does not match failback handover") || low.includes("is already primary at epoch")) {
       return t("ha.errPeerStateMismatch");
     }
     if (st?.config_lost || low.includes("ha_local_state.json") || low.includes("record of the standby is missing")) {
@@ -407,6 +407,16 @@ duomuApp.register(function* (shared) {
     }
     if (low.includes("failover outcome uncertain") || low.includes("primary remains fenced")) {
       return t("ha.errPromoteUncertain");
+    }
+    if (
+      /https?:\/\//i.test(s) ||
+      /\b(post|put|get|head|delete)\s+"[^"]+"/i.test(s) ||
+      /\b(eof|unexpected eof|connection refused|connection reset|broken pipe|context deadline exceeded|i\/o timeout|no such host|network is unreachable|dial tcp|tls:|returned http 5\d\d|peer .* returned http)\b/i.test(low)
+    ) {
+      return t("ha.errPeerUnreachable");
+    }
+    if (st?.failover?.standby_role === "unknown" || st?.role === "unknown") {
+      return t("ha.errPeerStateMismatch");
     }
     return s
       .replace(/\s*\(op\s+[a-z0-9_-]+\)/gi, "")
