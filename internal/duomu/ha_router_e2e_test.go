@@ -99,10 +99,7 @@ func (r *haRouterRig) switchTo(t *testing.T, dst *testHAHub, online bool) *Super
 		t.Fatalf("%s: router_on=%q", action, got)
 	}
 	if online {
-		h := dst.srv.herdr
-		h.mu.Lock()
-		h.remote[handoverNode] = &Machine{ID: handoverNode, Name: handoverNode, Online: true, client: r.client, Version: version}
-		h.mu.Unlock()
+		dst.setWorkingMachine(&Machine{ID: handoverNode, Name: handoverNode, Online: true, client: r.client, Version: version})
 	}
 	if err := sp.writeRouterFiles(); err != nil {
 		t.Fatal(err)
@@ -124,6 +121,25 @@ func checkHandoverFile(t *testing.T, dir, p string, want []byte) {
 	if b := readTestFile(t, dir, p); !bytes.Equal(b, want) {
 		t.Fatalf("%s/%s: got %.32q (%d bytes), want %.32q (%d bytes)", dir, p, b, len(b), want, len(want))
 	}
+}
+
+// Promotion can start a background listing before the router node reconnects.
+// Exercise the same list path explicitly, independent of scheduler timing.
+func TestHARouterHandoverHerdrLists(t *testing.T) {
+	r := newHARouterRig(t)
+	check := func(h *testHAHub, id string) {
+		t.Helper()
+		_, answered, err := h.srv.herdr.AgentsListed(t.Context(), id)
+		if err != nil || !answered[id] {
+			t.Fatalf("agent.list on %q: answered=%v err=%v", id, answered, err)
+		}
+	}
+	check(r.standby, "")
+	check(r.primary, handoverNode)
+	r.pair(t)
+	r.switchTo(t, r.standby, true)
+	check(r.standby, "")
+	check(r.standby, handoverNode)
 }
 
 func TestHARouterHandoverMemory(t *testing.T) {
