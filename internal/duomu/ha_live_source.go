@@ -84,7 +84,9 @@ func (m *haManager) openLive(ctx context.Context) (_ *haLiveSource, _ *io.Sectio
 	if err != nil {
 		return nil, nil, err
 	}
-	src.stop = time.AfterFunc(haLiveKeep, func() { m.closeLive(src.id) })
+	if fi.Size() > haMaxSnapshotBytes {
+		return nil, nil, errors.New("HA payload exceeds limit")
+	}
 	m.live = src
 	if m.srv != nil {
 		m.srv.copyingForSwitch.Store(true)
@@ -96,10 +98,16 @@ func (m *haManager) openLive(ctx context.Context) (_ *haLiveSource, _ *io.Sectio
 func (m *haManager) closeLive(id string) {
 	m.liveMu.Lock()
 	defer m.liveMu.Unlock()
+	m.closeLiveLocked(id)
+}
+
+func (m *haManager) closeLiveLocked(id string) {
 	if m.live == nil || id != "" && m.live.id != id {
 		return
 	}
-	m.live.stop.Stop()
+	if m.live.stop != nil {
+		m.live.stop.Stop()
+	}
 	if err := m.live.db.Close(); err != nil {
 		log.Printf("ha: end the copy of the database: %v", err)
 	}
@@ -149,11 +157,6 @@ func (m *haManager) readLiveLog() (data []byte, frames int, err error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	f, err := os.Open(path + "-wal")
-	if err != nil {
-		return nil, 0, err
-	}
-	defer f.Close()
 	// After SQLite started the log over in place, frames of the one before follow.
 	// They change with the next writes, so only what is in use is sent.
 	if res.Busy != 0 || res.Log < 0 {
@@ -162,6 +165,11 @@ func (m *haManager) readLiveLog() (data []byte, frames int, err error) {
 	if res.Log == 0 {
 		return nil, 0, nil
 	}
+	f, err := os.Open(path + "-wal")
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
 	const headerSize, frameHeaderSize = 32, 24
 	var header [headerSize]byte
 	if _, err := f.ReadAt(header[:], 0); err != nil {
@@ -193,6 +201,7 @@ func (m *haManager) sendLiveDatabase(w http.ResponseWriter, r *http.Request) err
 	m.liveMu.Lock()
 	defer m.liveMu.Unlock()
 	src.sum = hex.EncodeToString(h.Sum(nil))
+	m.armLiveLocked(src)
 	return nil
 }
 
@@ -214,6 +223,11 @@ func (s *Server) haPeerLive(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Cache-Control", "no-store")
 	started := time.Now()
+	if !m.liveSendMu.TryLock() {
+		fail(errHASwitchBusy)
+		return
+	}
+	defer m.liveSendMu.Unlock()
 	if !q.Has("id") {
 		if err := m.sendLiveDatabase(w, r); err != nil {
 			fail(err)
@@ -222,12 +236,22 @@ func (s *Server) haPeerLive(w http.ResponseWriter, r *http.Request) {
 	}
 	id := q.Get("id")
 	m.liveMu.Lock()
-	known := m.live != nil && m.live.id == id && (!q.Has("sum") || m.live.sum == q.Get("sum"))
+	src := m.live
+	known := src != nil && src.id == id && (!q.Has("sum") || src.sum == q.Get("sum"))
+	if known && src.stop != nil {
+		src.stop.Stop()
+		src.stop = nil
+	}
 	m.liveMu.Unlock()
 	if !known {
 		fail(errors.New("the copy is damaged or no longer the current one"))
 		return
 	}
+	defer func() {
+		m.liveMu.Lock()
+		defer m.liveMu.Unlock()
+		m.armLiveLocked(src)
+	}()
 	var (
 		data   []byte
 		frames int
@@ -236,7 +260,8 @@ func (s *Server) haPeerLive(w http.ResponseWriter, r *http.Request) {
 	if !q.Has("final") {
 		data, frames, err = m.readLiveLog()
 	} else if m.AcceptsBusinessWrites() {
-		err = errors.New("this hub still takes writes")
+		fail(errors.New("this hub still takes writes"))
+		return
 	} else {
 		var snap versionedSnapshotFile
 		snap, _, err = m.buildVersioned(r.Context(), "", 0, func(_ context.Context, router *haRouterSnapshot) (_ string, _ int64, _ string, _ func(), err error) {
@@ -249,12 +274,13 @@ func (s *Server) haPeerLive(w http.ResponseWriter, r *http.Request) {
 			}
 			tree = router.data
 			w.Header().Set(haLiveRouterHeader, string(header))
-			return "", int64(len(data)), uploadDigest(data), func() {}, nil
+			return "", int64(len(data)), "", func() {}, nil
 		})
 		w.Header().Set("X-Duomu-HA-Epoch", strconv.FormatUint(snap.epoch, 10))
 		w.Header().Set("X-Duomu-HA-Seq", strconv.FormatUint(snap.seq, 10))
 	}
 	if err != nil {
+		m.closeLive(id)
 		fail(err)
 		return
 	}
@@ -267,6 +293,7 @@ func (s *Server) haPeerLive(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(haLiveFramesHeader, strconv.Itoa(frames))
 	setOwnMS(w.Header(), started)
 	if err := gzipTo(w, io.MultiReader(bytes.NewReader(data[from:]), bytes.NewReader(tree))); err != nil {
+		m.closeLive(id)
 		log.Printf("ha: send the log for a switch: %v", err)
 		return
 	}

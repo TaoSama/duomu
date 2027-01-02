@@ -1,8 +1,8 @@
 package duomu
 
 import (
-	"cmp"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -230,11 +230,6 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 		}
 	}
 	watch.lap("check")
-	snapFile, err := os.Open(snapPath)
-	if err != nil {
-		return fmt.Errorf("open snapshot: %w", err)
-	}
-	defer snapFile.Close()
 
 	realDir, err := evalExistingOrCreateDir(dataDir)
 	if err != nil {
@@ -286,9 +281,14 @@ func (s *Server) reloadWithRouterSnapshot(snapPath, wantSHA string, router haRou
 
 	s.ha.releaseLiveFile()
 	h := sha256.New()
-	reader := io.TeeReader(snapFile, h)
+	// Never keep a raw descriptor across SQLite's reopen. On the move
+	// path it would refer to the live inode and close would drop its locks.
 	install := func(finish func(string) error) error {
-		return writeAtomicWithCommitReader(realDir, "herd.db", reader, 0o600, finish, os.Rename)
+		f, err := os.Open(snapPath)
+		if err != nil {
+			return fmt.Errorf("open snapshot: %w", err)
+		}
+		return errors.Join(writeAtomicWithCommitReader(realDir, "herd.db", io.TeeReader(f, h), 0o600, finish, os.Rename), f.Close())
 	}
 	if checked && known.disposable {
 		wantSHA = "" // nothing is copied that could differ
