@@ -12,6 +12,8 @@ iPhone 横屏收起 Safari 地址栏后，底部横条还在，`env(safe-area-in
 
 ## 键盘
 
+- 手机横屏弹键盘时，终端和日志的内容区可能比上下内边距之和还矮。绝对定位的内容会撑到按键行背后，因此在此状态下去掉上下内边距，日志输入栏沿用单行布局。只去掉内边距仍会让两行输入栏伸到键盘下面。回归见 `scripts/test/landscape-home-indicator-browser.test.mjs`。
+
 - 手机按 `interactive-widget=resizes-content` 缩小整个视口；宽至少 600 CSS px、高至少 501 CSS px 的粗指针设备（折叠屏展开态与触屏平板）由 `web/app-mobile-keyboard.js` 在非输入态将 `meta[name=viewport]` 切为 `interactive-widget=resizes-visual`，避免键盘把视口压到 500px 以下而误切手机横屏，并给 `<html>` 加 `.split-typing` 收起消息区上方占位；iOS 不认 `interactive-widget`，只缩 `visualViewport`，`innerHeight` 和 `dvh` 都不变。所以高度一律用 `setVH` 维护的 `--vh` / `--vtop`，底部弹层用 `margin-bottom: calc(100dvh - var(--vh) - var(--vtop))` 抬到键盘上面。
 - 「键盘是否打开」由 `setVH` 判断并写成 `<html class="kb-open">`（iOS 按 `innerHeight - visualViewport.height > 120` 排除双指缩放，Android 按视口明显缩矮判断），用来去掉被键盘挡住的底部安全区留白，也用来控制横屏标题栏与竖屏辅助条的收起。
 - 手机横屏（`(min-width: 560px) and (max-width: 1000px) and (max-height: 500px) and (pointer: coarse)`）输入时由 `html.kb-open` 配合聚焦状态收起标题栏（限定 560px 下限避免竖屏弹键盘误隐标题栏，Android 按返回收键盘后即使焦点还在标题栏也能恢复），不要只用 `:has(textarea:focus)` 或裸高度媒体查询。顶部派出的 Agent 条带在非输入态由主对话右上角菜单里的双端独立开关控制。

@@ -144,3 +144,30 @@ test("terminal keys never touch the edge, and take no more height where they had
     assert.equal(gap, expected, label);
   }
 });
+
+for (const [mode, device] of [
+  ["screen", TOOLBAR_HIDDEN],
+  ["log", TOOLBAR_HIDDEN],
+  ["log", { ua: ANDROID, width: 568, height: 120 }],
+]) {
+  test(`landscape keyboard keeps ${mode} above the keys and controls visible at ${device.width ?? 874}px`, async (t) => {
+    const { page } = await openBar(t, mode === "screen" ? "keys" : "log", device);
+    await page.locator(mode === "screen" ? "#term-kbd" : "#input").click();
+    // Safari only shrinks the visual viewport. Android already resized the layout.
+    await page.evaluate(() => {
+      document.documentElement.classList.add("kb-open");
+      document.documentElement.style.setProperty("--vh", "120px", "important");
+    });
+    const bounds = await measureSettled(page, "#viewer, #keys, #composer", ([viewer, keys, composer]) => {
+      const active = viewer.querySelector("." + viewer.dataset.mode);
+      return {
+        content: active.getBoundingClientRect().bottom,
+        keys: keys.getBoundingClientRect().top,
+        controls: Math.max(keys.getBoundingClientRect().bottom, composer.getBoundingClientRect().bottom),
+        view: viewer.parentElement.getBoundingClientRect().bottom,
+      };
+    });
+    assert.ok(bounds.content <= bounds.keys, JSON.stringify(bounds));
+    assert.ok(bounds.controls <= bounds.view && bounds.view === 120, JSON.stringify(bounds));
+  });
+}

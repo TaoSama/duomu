@@ -155,15 +155,25 @@
   .composer .cbox > * { flex: 1 0 100%; min-width: 0; }
   .composer .cbox > .opt-link-bar { flex: 1 1 calc(100% - 16px); }
   .composer .cbox > .prompt-buttons-dock { flex: none; width: auto; margin: 0; padding: 0 0 0 6px; border: 0; }
+  /* The log key row needs the one-line layout even while writing. */
+  html.kb-open #viewer[data-mode="log"] ~ .composer .cbox > .composer-editor,
   .composer .cbox > .composer-editor { flex: 1 1 170px; }
+  html.kb-open #viewer[data-mode="log"] ~ .composer .cbox > .cbar,
   .composer .cbox > .cbar { flex: 0 1 auto; padding: 2px 6px 2px 0; }
   .composer textarea, .composer-link-preview { padding: 11px 8px 11px 14px; }
   .composer textarea::placeholder { white-space: nowrap; }
   #super-composer:not(.is-writing, :has(textarea:not(:placeholder-shown))) .cbar :is(.cbar-label, .pick:not(#t-router)) { display: none; }
-  @media (max-width: 700px) { #super-composer:not(.is-writing, :has(textarea:not(:placeholder-shown))) .cbar .chips { max-width: 104px; } }
+  @media (max-width: 700px) {
+    html.kb-open #viewer[data-mode="log"] ~ .composer .cbar .chips,
+    #super-composer:not(.is-writing, :has(textarea:not(:placeholder-shown))) .cbar .chips { max-width: 104px; }
+  }
   .composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) .cbox > .composer-editor { flex: 1 0 100%; order: -1; }
   .composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) .cbox > .prompt-buttons-dock { padding-block: 6px; }
   .composer:is(.is-writing, :has(textarea:not(:placeholder-shown))) .cbox > .cbar { flex: 1 1 170px; }
+
+  /* Absolute children cannot shrink below their padding when the viewer collapses. */
+  html.kb-open #viewer > :is(.screen, .log) { padding-block: 0; }
+  html.kb-open #viewer[data-mode="log"] ~ .composer { padding-block: 2px; }
 
   /* Android leaves about 99px above the keyboard: one line is all that fits. */
   @media (max-height: 140px) {
