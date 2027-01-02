@@ -36,9 +36,6 @@ html #app #v-duomu.is-focus-read #super-composer > :not(#super-jump):not(#focus-
 }
 
 /* ── Collapse button at top-right of #super-composer .cbox ── */
-#super-composer {
-  z-index: 14;
-}
 #super-composer > .cbox {
   position: relative;
 }
