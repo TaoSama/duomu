@@ -323,8 +323,9 @@ duomuApp.register(function* (shared) {
     },
     leaveLink: shared.leaveInboxLink,
     useDraft: shared.markInboxReminderUsed,
-    editDraft: (id, text) => (0, shared.editReminderDraft)(id, text),
-    draftClaim: (id, text) => (0, shared.reminderClaim)(id, text),
+    editDraft: (id, text, rev) => (0, shared.editReminderDraft)(id, text, rev),
+    draftClaim: (id, text, rev) => (0, shared.reminderClaim)(id, text, rev),
+    draftState: (id) => (0, shared.reminderDraftState)?.(id) || null,
     handOffOnce: (...args) => (0, shared.handOffOnce)(...args),
   });
   const inboxFileDrafts = new Map();

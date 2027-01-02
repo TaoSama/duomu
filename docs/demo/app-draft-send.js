@@ -9,6 +9,7 @@ duomuApp.register(function* (shared) {
     get syncDraftSends() { return syncDraftSends; },
     get editReminderDraft() { return editReminderDraft; },
     get noteReminderDraft() { return noteReminderDraft; },
+    get reminderDraftState() { return (id) => saved.get(id) || null; },
     get flushReminderDrafts() { return flushReminderDrafts; },
     get discardReminderDraft() { return discardReminderDraft; },
     get reminderClaim() { return reminderClaim; },
@@ -308,20 +309,22 @@ duomuApp.register(function* (shared) {
   function noteReminderDraft(id, reminder) {
     saved.set(id, { text: heldText({ draft: reminder.draft, discarded: reminder.send?.state === "discarded" }), rev: reminder.text_rev || 0 });
   }
-  function editReminderDraft(id, raw) {
+  function editReminderDraft(id, raw, baseRev) {
     const text = raw?.trim() || "";
-    if (!id || (!edits.has(id) && saved.get(id)?.text === text)) return;
+    const known = saved.get(id);
+    const stale = baseRev != null && known && known.rev !== baseRev;
+    if (!id || (!edits.has(id) && !stale && known?.text === text)) return;
     clearTimeout(edits.get(id)?.timer);
-    edits.set(id, { text, timer: setTimeout(() => void flushReminderDrafts(), SAVE_DELAY_MS) });
+    edits.set(id, { text, baseRev, timer: setTimeout(() => void flushReminderDrafts(), SAVE_DELAY_MS) });
     if (!text) void flushReminderDrafts(); // an emptied draft must not be sent from the chat
   }
   const discardReminderDraft = (id) => editReminderDraft(id, "");
   // What an inbox send of text says about the draft of message id: the text is
   // saved first, and the hub refuses a send that names an older one.
-  async function reminderClaim(id, raw) {
+  async function reminderClaim(id, raw, baseRev) {
     if (!id) return {};
     const text = raw.trim();
-    editReminderDraft(id, text);
+    editReminderDraft(id, text, baseRev);
     await flushReminderDrafts(id);
     if (edits.has(id) || saved.get(id)?.text !== text) throw new Error(tx("draft.unsaved", "刚才的修改还没存上，没有发出"));
     return { reminder_entry_id: id, draft_text_rev: saved.get(id).rev };
@@ -340,13 +343,14 @@ duomuApp.register(function* (shared) {
     const edit = edits.get(id);
     if (!edit) return;
     const { text } = edit, done = () => { if (edits.get(id) === edit) edits.delete(id); };
+    let rev = edit.baseRev ?? saved.get(id)?.rev ?? 0;
     const post = () => (0, shared.api)("/api/inbox/reminder", { hub: false, keepalive: true,
-      body: { id, ...(text ? { draft: text } : { discard: true }), text_rev: saved.get(id)?.rev || 0 } });
+      body: { id, ...(text ? { draft: text } : { discard: true }), text_rev: rev } });
     try {
       const { text_rev } = await post().catch((err) => {
         const now = err.code === "draft_changed" && err.data;
         if (!now || unanswered.get(id) !== heldText(now)) throw err;
-        saved.set(id, { text: unanswered.get(id), rev: now.text_rev }); // the change there was ours
+        saved.set(id, { text: unanswered.get(id), rev: rev = now.text_rev }); // the change there was ours
         return post();
       });
       saved.set(id, { text, rev: text_rev || 0 });
