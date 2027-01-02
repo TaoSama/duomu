@@ -428,10 +428,113 @@ func TestLarkGuardContextHintByMode(t *testing.T) {
 			t.Fatalf("unexpected owner larkx worker prompt:\n%s", ownerWorker)
 		}
 		ownerDoc := render("worker-1", larkDelivery{actor: larkOwner, mode: larkOwner, isDoc: true}, &Trigger{
-			ID: "t-ow-wk", Source: larkSource, Thread: "ext:larkx:chat1", WaitForConvWorker: true,
+			ID: "t-ow-doc", Source: larkSource, Thread: "ext:larkx:doc:1", WaitForConvWorker: true,
 		})
-		if ownerDoc != ownerWorker {
-			t.Fatalf("the owner's document prompt differs from the chat one:\n%s", ownerDoc)
+		ownerDocTrigger := render("worker-1", larkDelivery{actor: larkOwner, mode: larkOwner}, &Trigger{
+			ID: "t-ow-doc-tr", Source: larkSource, Thread: "ext:larkx:doc:1", WaitForConvWorker: true,
+			LarkRequest: &larkRequest{
+				Actor: larkOwner,
+				Doc: &larkDocReplyRoute{
+					Source:  extproto.LarkDocSource{Account: "feishu:u1", Token: "dox1", FeedID: "f1"},
+					Comment: "c1",
+					Reply:   "r1",
+				},
+			},
+		})
+		wantSendRule := strings.ReplaceAll(larkOwnerSendRule, "{{BIN}}", "duomu")
+		wantLimits := larkOwnerLimits(larkOwnerPrompt)
+		for name, docPrompt := range map[string]string{"isDoc": ownerDoc, "docTrigger": ownerDocTrigger} {
+			mustInclude(t, docPrompt,
+				wantLimits,
+				wantSendRule,
+				"`duomu spawn`",
+				"You are this document's dedicated assistant. Duomu sends your last message this turn back to the comment thread that triggered it.",
+				"Write in the owner's language. If they write in Chinese, everything you write must be in Chinese.",
+				"After pushing a branch, also record it with `duomu report`.",
+				"duomu ext do larkx read_doc_comments",
+			)
+			for _, forbid := range []string{
+				"duomu context",
+				"<at user_id=",
+				"To mention someone",
+				"Do not send messages yourself",
+				"Do not merge to main or release on your own",
+				"You are this chat's dedicated assistant",
+				larkOwnerImageFallback,
+				larkDataRules,
+			} {
+				if strings.Contains(docPrompt, forbid) {
+					t.Fatalf("owner document prompt (%s) must not contain %q:\n%s", name, forbid, docPrompt)
+				}
+			}
+		}
+		mustInclude(t, ownerDocTrigger,
+			"duomu ext do larkx read_doc_comments --arg account=feishu:u1 --arg token=dox1 --arg feed_id=f1",
+			"--arg comment=ID",
+		)
+		aiqDoc := render("worker-1", larkDelivery{actor: larkMember, mode: larkRestricted, isDoc: true}, &Trigger{
+			ID: "t-aiq-doc", Source: larkSource, Thread: "ext:larkx:doc:1", WaitForConvWorker: true,
+			LarkRequest: &larkRequest{Actor: larkMember, OtherTrigger: true, Doc: &larkDocReplyRoute{Comment: "c1", Reply: "r2"}},
+		})
+		mustInclude(t, aiqDoc,
+			larkRestrictedRules,
+			"You are this document's dedicated assistant. Duomu sends your last message this turn back to the comment thread that triggered it.",
+			"Write in the requester's language.",
+			"Do not send messages yourself.",
+		)
+		for _, forbid := range []string{"duomu context", "<at user_id=", larkOwnerRules, wantSendRule} {
+			if strings.Contains(aiqDoc, forbid) {
+				t.Fatalf("member /aiq document prompt must not contain %q:\n%s", forbid, aiqDoc)
+			}
+		}
+		memberDoc := render("worker-1", larkDelivery{actor: larkMember, mode: larkRestricted, isDoc: true}, &Trigger{
+			ID: "t-mem-doc", Source: larkSource, Thread: "ext:larkx:doc:1", WaitForConvWorker: true,
+			LarkRequest: &larkRequest{Actor: larkMember, Doc: &larkDocReplyRoute{Comment: "c1", Reply: "r3"}},
+		})
+		mustInclude(t, memberDoc,
+			larkRestrictedRules,
+			"You are this document's dedicated assistant. Duomu sends your last message this turn back to the comment thread that triggered it.",
+			"Do not send messages yourself.",
+		)
+		for _, forbid := range []string{"duomu context", "<at user_id=", wantSendRule} {
+			if strings.Contains(memberDoc, forbid) {
+				t.Fatalf("member document prompt must not contain %q:\n%s", forbid, memberDoc)
+			}
+		}
+		// Passed-on document watch events carry only WatchOriginChatKind="doc"
+		// with no LarkRequest.Doc route; ext_outbox refuses doc replies without
+		// a route, so these must keep the exact non-Doc branch from main.
+		watchDocOwnerTr := &Trigger{
+			ID:                  "t-watch-doc-owner",
+			Source:              watchSource,
+			WatchOriginSource:   larkSource,
+			WatchOriginThread:   "ext:larkx:doc:1",
+			WatchOriginChatKind: "doc",
+			LarkRequest:         &larkRequest{Actor: larkOwner},
+		}
+		watchDocOwnerRouter := render(routerName, larkDelivery{actor: larkOwner, mode: larkOwner}, watchDocOwnerTr)
+		mustInclude(t, watchDocOwnerRouter,
+			larkPassedOnRules,
+			larkOwnerImageFallback,
+			"to reply to the original Feishu message.",
+		)
+		for _, forbid := range []string{"the original Feishu document comment thread", "duomu context", wantSendRule} {
+			if strings.Contains(watchDocOwnerRouter, forbid) {
+				t.Fatalf("passed-on doc rule (router) must not contain %q:\n%s", forbid, watchDocOwnerRouter)
+			}
+		}
+		watchDocOwnerWorkerTr := *watchDocOwnerTr
+		watchDocOwnerWorkerTr.WaitForConvWorker = true
+		watchDocOwnerWorker := render("worker-1", larkDelivery{toAssistant: true, actor: larkOwner, mode: larkOwner}, &watchDocOwnerWorkerTr)
+		mustInclude(t, watchDocOwnerWorker,
+			larkPassedOnRules,
+			"You are this chat's dedicated assistant. Duomu sends your last message back to this chat.",
+			"Do not send messages yourself.",
+		)
+		for _, forbid := range []string{"You are this document's dedicated assistant", wantSendRule} {
+			if strings.Contains(watchDocOwnerWorker, forbid) {
+				t.Fatalf("passed-on doc rule (worker) must not contain %q:\n%s", forbid, watchDocOwnerWorker)
+			}
 		}
 		ownerRouter := render(routerName, larkDelivery{actor: larkOwner, mode: larkOwner}, &Trigger{
 			ID: "t-ow-rt", Source: larkSource, Thread: "ext:larkx:chat1",
