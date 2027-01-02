@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -390,7 +391,7 @@ func TestHASwitchTwiceAtOnce(t *testing.T) {
 				for at, more := 1, true; more; at++ {
 					r.answer = nil
 					for want := map[string]string{"drill": "primary", "failback": "fenced"}[action]; r.primary.ha.Role() != want; {
-						if r.primary.ha.Role() == "fenced" && r.standby.ha.Role() != "primary" && len(r.pageActions()) == 0 {
+						if r.primary.ha.Role() == "fenced" && r.standby.ha.Role() != "primary" && !slices.Contains(r.pageActions(), "drill") {
 							// Previous iteration stopped at unproven promote_sent: verify
 							// automatic switch-back is refused, then manually release for
 							// the next loop iteration.
