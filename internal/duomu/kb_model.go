@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 )
 
 // kbModelExecutor is the narrow boundary all KB generation lanes call. The
@@ -25,6 +26,11 @@ type kbModelRequest struct {
 
 	responsesOutput kbResponsesOutput
 	responseDetails *smallModelResponseDetails
+
+	// sideFailure is set for work that can wait. The requests that share it
+	// count as one failure for the alert, and for no more than that: a channel
+	// others use as well isn't left or cooled because of them.
+	sideFailure *sync.Once
 }
 
 // errKBModelUnbound means no organization model is configured. The lane stays
@@ -117,6 +123,17 @@ func (e *kbSmallModelExecutor) CompleteJSON(ctx context.Context, req kbModelRequ
 		fault = &smallModelCallError{message: "模型返回的内容不符合要求", failure: smallModelCallInvalidReply}
 	}
 	if sent && !errors.Is(err, errKBModelUnbound) && !isContextCanceledOnly(ctx.Err()) {
+		if req.sideFailure != nil {
+			req.sideFailure.Do(func() {
+				noted := err
+				if newKBModelFault(fault) != nil { // told without it, nothing acts on the failure
+					noted = &smallModelRemoteError{raw: sanitizeSmallModelError(err, apiKey, prov.ProxyURL, smallModelAlertRawErrMax),
+						safe: summarizeSmallModelErrorForNotice(err, apiKey, prov.ProxyURL)}
+				}
+				e.observeOutcome(prov, model, apiKey, settings.Machine, route.ID, noted, nil)
+			})
+			return nil, withKBModelResponse(err, call.responseDetails)
+		}
 		var modelFault *kbModelFault
 		if route.ID != "" {
 			modelFault = newKBModelFault(fault)

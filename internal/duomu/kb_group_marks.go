@@ -26,6 +26,10 @@ const (
 	// The model is unsure of a few entries and says one thing now and another
 	// next time. Asked this often, it has to allow an entry every time.
 	kbGroupCheckVotes = 4
+	// An entry the model answers for every time but leaves out this often is
+	// withheld for good, until its text, the list or the question changes.
+	kbGroupCheckMisses = 3
+	kbGroupUnanswered  = "unanswered" // kept like a category
 	// Fewer at a time than votes: the rest of the knowledge base and the main
 	// chat use the same model.
 	kbGroupCheckParallel = 3
@@ -54,6 +58,9 @@ var kbGroupCategories = map[string]string{
 
 // kbGroupModelReason is what the log tells of a refusal by the model.
 func kbGroupModelReason(reason string) string {
+	if reason == kbGroupUnanswered {
+		return kbGroupNoAnswer
+	}
 	if category := kbGroupCategories[reason]; category != "" {
 		return kbGroupModelRefused + "：" + category
 	}
@@ -82,6 +89,7 @@ type kbGroupTodo struct {
 
 type kbGroupRetry struct {
 	failed int
+	missed int // times the model answered, but not for this entry
 	after  time.Time
 }
 
@@ -162,6 +170,12 @@ func (e *kbEngine) checkGroupEntries(ctx context.Context) error {
 	now := e.clock()
 	todo = slices.DeleteFunc(todo, func(u kbGroupTodo) bool { return now.Before(u.after) })
 	slices.SortStableFunc(todo, func(a, b kbGroupTodo) int { return cmp.Compare(a.failed, b.failed) })
+	missed, asked := 0, 0
+	defer func() {
+		if missed > 0 {
+			log.Printf("knowledge-base: check entries for colleagues: the model left out %d of %d", missed, asked)
+		}
+	}()
 	for len(todo) > 0 && ctx.Err() == nil && e.canRun() && e.group.block.Load() == block {
 		// One bad entry must not keep the others waiting: what failed together
 		// is asked again in smaller batches.
@@ -175,6 +189,18 @@ func (e *kbEngine) checkGroupEntries(ctx context.Context) error {
 		// After a channel failure the entries wait for the next channel.
 		if errors.Is(err, errKBModelUnbound) || kbWaitsForChannel(err) || ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if err == nil {
+			asked += len(batch)
+			for i, u := range batch {
+				if _, ok := reasons[u.ref]; ok {
+					continue
+				}
+				missed++
+				if batch[i].missed++; batch[i].missed >= kbGroupCheckMisses {
+					reasons[u.ref] = kbGroupUnanswered
+				}
+			}
 		}
 		if err := e.saveGroupMarks(ctx, batch, reasons); err != nil {
 			return err
@@ -284,7 +310,7 @@ func (e *kbEngine) askGroupReasons(ctx context.Context, policy *kbGroupPolicy, b
 	}
 	req := kbModelRequest{
 		Lane: kbLaneGroupCheck, System: system, User: string(user),
-		MaxTokens: kbGroupCheckTokens, responsesOutput: kbGroupCheckOutput,
+		MaxTokens: kbGroupCheckTokens, responsesOutput: kbGroupCheckOutput, sideFailure: new(sync.Once),
 	}
 	votes, errs := make([]map[string]string, kbGroupCheckVotes), make([]error, kbGroupCheckVotes)
 	var failed atomic.Bool
@@ -363,7 +389,7 @@ func (e *kbEngine) saveGroupMarks(ctx context.Context, batch []kbGroupTodo, reas
 	for _, u := range batch {
 		reason, answered := reasons[u.ref]
 		if !answered {
-			e.group.retry[u.digest] = kbGroupRetry{failed: u.failed + 1, after: now.Add(kbGroupBackoff(u.failed))}
+			e.group.retry[u.digest] = kbGroupRetry{failed: u.failed + 1, missed: u.missed, after: now.Add(kbGroupBackoff(u.failed))}
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO kb_group_marks(ref,digest,reason,marked_at) VALUES(?,?,?,?)`,

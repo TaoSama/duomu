@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -315,5 +316,66 @@ func TestKBGroupCategoriesMatchThePrompt(t *testing.T) {
 	}
 	if listed != len(kbGroupCategories) {
 		t.Errorf("the prompt lists %d categories, the log knows %d", listed, len(kbGroupCategories))
+	}
+}
+
+// A model that answers but leaves entries out costs a limited number of calls:
+// each entry is asked for in three batches at most, and then stays withheld.
+func TestKBGroupChecksGiveUpOnMissingAnswers(t *testing.T) {
+	r := newKBGroupCheckRig(t)
+	start := time.Now()
+	now := start
+	r.sp.kb.clock = func() time.Time { return now }
+	var lines [][2]string
+	for i := range 300 {
+		lines = append(lines, [2]string{kbGroupChatID("open"), fmt.Sprintf("压测第%d轮", i)})
+	}
+	r.project("clean", "压测", lines...)
+	var calls []kbModelRequest
+	answers := false
+	r.sp.kb.executor = kbGroupModel(&calls, func(kbGroupCheckItem) (string, bool) { return "", answers })
+	var logged strings.Builder
+	previous := log.Writer()
+	log.SetOutput(&logged)
+	defer log.SetOutput(previous)
+	for now.Sub(start) < 3*24*time.Hour {
+		if err := r.check(); err != nil {
+			t.Fatal(err)
+		}
+		if now.Sub(start) < 2*time.Hour {
+			now = now.Add(kbGroupCheckEvery)
+		} else {
+			now = now.Add(kbGroupCheckMaxWait)
+		}
+	}
+	// Batches of 40, 20 and 10.
+	if want := (8 + 15 + 30) * kbGroupCheckVotes; len(calls) != want {
+		t.Errorf("%d calls in three days, want %d", len(calls), want)
+	}
+	if got := strings.Count(logged.String(), "the model left out 300 of 300"); got != kbGroupCheckMisses {
+		t.Errorf("logged %d times:\n%s", got, logged.String())
+	}
+	if left := *r.sp.kb.group.pending.Load(); left != 0 {
+		t.Errorf("%d left", left)
+	}
+	if got := r.search("压测"); strings.Contains(got, "第3轮") {
+		t.Errorf("search = %s", got)
+	}
+	if _, raw := r.lastLog(); !strings.Contains(raw, kbGroupNoAnswer) {
+		t.Errorf("log = %s", raw)
+	}
+
+	// A changed text or list is a new question.
+	answers, calls = true, nil
+	r.exec(`UPDATE kb_project_log SET entry_text='压测改过了' WHERE entry_text='压测第3轮'`)
+	if err := r.check(); err != nil || len(calls) != kbGroupCheckVotes {
+		t.Fatalf("%v, %d calls", err, len(calls))
+	}
+	if got := r.search("压测"); !strings.Contains(got, "压测改过了") {
+		t.Errorf("search = %s", got)
+	}
+	r.list(`,{"text":"新词语","mention":true}`)
+	if err := r.check(); err != nil || len(calls) != (1+8)*kbGroupCheckVotes {
+		t.Errorf("%v, %d calls after a new list", err, len(calls))
 	}
 }
