@@ -98,6 +98,22 @@
     };
   }
 
+  function formatTestResultText(result) {
+    if (!result) return "";
+    if (result.ok) {
+      if (typeof result.latency_ms === "number") {
+        const replyPart = result.reply ? ` · ${result.reply}` : "";
+        return tx("sm.testOk", { ms: result.latency_ms, reply: replyPart }, `连通成功 · ${result.latency_ms}ms${replyPart}`);
+      }
+      return result.text || "";
+    }
+    if (result.rawError != null) {
+      const errText = result.rawError ? (globalThis.DuomuI18n?.localizeServerText?.(result.rawError) ?? result.rawError) : "error";
+      return tx("sm.testFail", { err: errText }, `连通失败：${errText}`);
+    }
+    return result.text || "";
+  }
+
   function renderPanel(state) {
     const providers = state.providers || [];
     const refCounts = state.refCounts || {};
@@ -170,7 +186,7 @@
       ? `<div class="mt-test-status bad" role="alert" data-sm-fetch-error>${esc(state.fetchError)}</div>`
       : "";
     const testBox = state.testResult
-      ? `<div class="mt-test-status ${state.testResult.ok ? "ok" : "bad"}" role="status">${esc(state.testResult.text)}</div>`
+      ? `<div class="mt-test-status ${state.testResult.ok ? "ok" : "bad"}" role="status">${esc(formatTestResultText(state.testResult))}</div>`
       : "";
 
     const keyPh = d.has_api_key && !d.clear_api_key
@@ -581,15 +597,13 @@
                 },
               });
               if (res.ok) {
-                const replyPart = res.reply ? ` · ${res.reply}` : "";
-                state.testResult = { ok: true, text: tx("sm.testOk", { ms: res.latency_ms ?? 0, reply: replyPart }, `连通成功 · ${res.latency_ms ?? 0}ms${replyPart}`) };
+                state.testResult = { ok: true, latency_ms: res.latency_ms ?? 0, reply: res.reply || "" };
               } else {
-                const errText = res.error ? (globalThis.DuomuI18n?.localizeServerText?.(res.error) ?? res.error) : "error";
-                state.testResult = { ok: false, text: tx("sm.testFail", { err: errText }, `连通失败：${errText}`) };
+                state.testResult = { ok: false, rawError: res.error || "" };
               }
               draw();
             } catch (err) {
-              state.testResult = { ok: false, text: tx("sm.testFail", { err: err.message }, `连通失败：${err.message}`) };
+              state.testResult = { ok: false, rawError: err.message || "error" };
               draw();
             } finally {
               deps.busy(btn, false);

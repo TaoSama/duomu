@@ -443,6 +443,7 @@ func (sm *smallModelHost) callProtocol(ctx context.Context, call smallModelCall)
 		var cause error
 		msg := err.Error()
 		if errors.Is(err, errSmallModelTruncated) {
+			failure = smallModelCallTruncated
 			cause = err
 			msg = strings.TrimPrefix(msg, errSmallModelTruncated.Error()+": ")
 			logSmallModelTruncation(proto, model, maxTokens, err, raw)
@@ -664,14 +665,16 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 		}
 		text, perr := parseSmallModelReply(proto, raw, call.responseDetails)
 		if perr != nil {
+			failure := smallModelCallInvalidReply
 			var cause error
 			msg := perr.Error()
 			if errors.Is(perr, errSmallModelTruncated) {
+				failure = smallModelCallTruncated
 				cause = perr
 				msg = strings.TrimPrefix(msg, errSmallModelTruncated.Error()+": ")
 				logSmallModelTruncation(proto, model, maxTokens, perr, raw)
 			}
-			return "", &smallModelCallError{message: scrubSmallModelSecrets(msg, apiKey, proxyURL), failure: smallModelCallInvalidReply, cause: cause}
+			return "", &smallModelCallError{message: scrubSmallModelSecrets(msg, apiKey, proxyURL), failure: failure, cause: cause}
 		}
 		if text != "" && onDelta != nil {
 			if werr := onDelta(text); werr != nil {
@@ -721,16 +724,18 @@ func (sm *smallModelHost) callProtocolStream(ctx context.Context, call smallMode
 			}
 		}
 		if perr != nil {
+			failure := smallModelCallInvalidReply
 			cause := error(nil)
 			msg := perr.Error()
 			if errors.Is(perr, errSmallModelTruncated) {
+				failure = smallModelCallTruncated
 				cause = perr
 				msg = strings.TrimPrefix(msg, errSmallModelTruncated.Error()+": ")
 				logSmallModelTruncation(proto, model, maxTokens, perr, nil)
 			}
 			streamErr = &smallModelCallError{
 				message: scrubSmallModelSecrets(msg, apiKey, proxyURL),
-				failure: smallModelCallInvalidReply,
+				failure: failure,
 				cause:   cause,
 			}
 			return streamErr
@@ -916,7 +921,7 @@ func (st *smallModelStreamState) finishError(proto string) error {
 			truncErr := smallModelTruncationErr(st.finishReason)
 			return &smallModelCallError{
 				message: strings.TrimPrefix(truncErr.Error(), errSmallModelTruncated.Error()+": "),
-				failure: smallModelCallInvalidReply,
+				failure: smallModelCallTruncated,
 				cause:   truncErr,
 			}
 		}
@@ -925,7 +930,7 @@ func (st *smallModelStreamState) finishError(proto string) error {
 			truncErr := smallModelTruncationErr(st.stopReason)
 			return &smallModelCallError{
 				message: strings.TrimPrefix(truncErr.Error(), errSmallModelTruncated.Error()+": "),
-				failure: smallModelCallInvalidReply,
+				failure: smallModelCallTruncated,
 				cause:   truncErr,
 			}
 		}

@@ -138,7 +138,7 @@ func daySummaryFailure(err error) string {
 		return "offline"
 	case smallModelCallModelNotFound:
 		return "model"
-	case smallModelCallInvalidJSON, smallModelCallInvalidReply:
+	case smallModelCallInvalidJSON, smallModelCallInvalidReply, smallModelCallTruncated:
 		return "reply"
 	}
 	switch code := call.httpStatus; {

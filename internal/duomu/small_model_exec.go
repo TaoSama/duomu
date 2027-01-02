@@ -77,6 +77,7 @@ const (
 	smallModelCallUnattributedTimeout
 	smallModelCallLocalRequest
 	smallModelCallNodeIncompatible
+	smallModelCallTruncated
 )
 
 type smallModelCallError struct {

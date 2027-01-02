@@ -195,7 +195,7 @@ func isSmallModelCapabilityError(err error) bool {
 	if errors.As(err, &callErr) {
 		switch callErr.failure {
 		case smallModelCallTimeout, smallModelCallUnattributedTimeout, smallModelCallInvalidJSON, smallModelCallInvalidReply,
-			smallModelCallModelNotFound, smallModelCallMachineOffline, smallModelCallNetwork,
+			smallModelCallTruncated, smallModelCallModelNotFound, smallModelCallMachineOffline, smallModelCallNetwork,
 			smallModelCallTunnelTimeout, smallModelCallTunnelDisconnect:
 			return false
 		}
@@ -387,6 +387,8 @@ func summarizeSmallModelErrorForNotice(err error, apiKey, proxyURL string) strin
 			return "返回不是合法 JSON"
 		case smallModelCallInvalidReply:
 			return "返回内容无法解析"
+		case smallModelCallTruncated:
+			return "输出未完成被截断"
 		}
 		if callErr.httpStatus != 0 {
 			return smallModelHTTPStatusSummary(callErr.httpStatus)

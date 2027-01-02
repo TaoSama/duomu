@@ -107,7 +107,7 @@ func kbJobFailure(cause error, at int64) kbJobDiagnostic {
 				d.Code = kbJobErrorTimeout
 			case smallModelCallInvalidJSON:
 				d.Code = kbJobErrorInvalidJSON
-			case smallModelCallInvalidReply:
+			case smallModelCallInvalidReply, smallModelCallTruncated:
 				d.Code = kbJobErrorInvalidResult
 			case smallModelCallNetwork:
 				d.Code = kbJobErrorNetwork
