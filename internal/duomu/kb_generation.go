@@ -117,12 +117,12 @@ func (in *kbIngest) scheduleGeneration() error {
 	singlePass := in.engine.singlePassExtract()
 	// Always include 'topic' in the candidate lane list. In legacy mode keep the
 	// standard cooldown guard; in single-pass mode restrict it strictly to
-	// archives whose in-flight legacy compression needs its one-time topic
-	// distill (compress_mode='legacy_needs_distill') so mode switches never lose
-	// in-progress work and never backfill history.
+	// archives whose pending legacy summary needs its one-time topic distill
+	// (compress_mode='legacy_needs_distill'), honoring the same 12h cooldown so
+	// upgrades never cause startup spikes and never lose cooldown summaries.
 	topicGuard := `COALESCE(em.distill_at,0)=0 OR (COALESCE(em.distill_mark,'')<>o.output_hash AND em.distill_at<=?)`
 	if singlePass {
-		topicGuard = `COALESCE(em.compress_mode,'')='` + kbCompressModeLegacyNeedsDistill + `' AND COALESCE(em.distill_mark,'')<>o.output_hash AND ? IS NOT NULL`
+		topicGuard = `COALESCE(em.compress_mode,'')='` + kbCompressModeLegacyNeedsDistill + `' AND COALESCE(em.distill_mark,'')<>o.output_hash AND (COALESCE(em.distill_at,0)=0 OR em.distill_at<=?)`
 	}
 	_, err := in.engine.db.Exec(`INSERT OR IGNORE INTO kb_jobs
 		(job_id,lane,object_id,dedupe_key,status,input_hash,created_at,updated_at)
